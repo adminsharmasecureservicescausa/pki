@@ -22,6 +22,8 @@ import java.util.Enumeration;
 
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
@@ -35,10 +37,10 @@ import com.netscape.certsrv.common.OpDef;
 import com.netscape.certsrv.common.ScopeDef;
 import com.netscape.certsrv.logging.AuditEvent;
 import com.netscape.certsrv.logging.ILogger;
-import com.netscape.certsrv.ocsp.IOCSPAuthority;
 import com.netscape.certsrv.ocsp.IOCSPStore;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ConfigStore;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.ocsp.OCSPAuthority;
 
 /**
@@ -46,14 +48,17 @@ import com.netscape.ocsp.OCSPAuthority;
  * Authority. This servlet is responsible to serve OCSP
  * administrative operations such as configuration parameter
  * updates.
- *
- * @version $Revision$, $Date$
  */
+@WebServlet(
+        name = "ocspocsp",
+        urlPatterns = "/ocsp",
+        initParams = {
+                @WebInitParam(name="ID",       value="ocspocsp"),
+                @WebInitParam(name="AuthzMgr", value="BasicAclAuthz")
+        }
+)
 public class OCSPAdminServlet extends AdminServlet {
 
-    /**
-     *
-     */
     private static final long serialVersionUID = -3349635369730415767L;
 
     protected static final String PROP_ENABLED = "enabled";
@@ -244,6 +249,10 @@ public class OCSPAdminServlet extends AdminServlet {
     private void setDefaultStore(HttpServletRequest req,
             HttpServletResponse resp)
             throws ServletException, IOException, EBaseException {
+
+        OCSPEngine engine = OCSPEngine.getInstance();
+        Auditor auditor = engine.getAuditor();
+
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
 
@@ -252,7 +261,7 @@ public class OCSPAdminServlet extends AdminServlet {
         try {
             String id = req.getParameter(Constants.RS_ID);
 
-            mOCSP.getConfigStore().putString(IOCSPAuthority.PROP_DEF_STORE_ID,
+            mOCSP.getConfigStore().putString(OCSPAuthority.PROP_DEF_STORE_ID,
                     id);
             commit(true);
 
@@ -263,7 +272,7 @@ public class OCSPAdminServlet extends AdminServlet {
                         ILogger.SUCCESS,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             sendResponse(SUCCESS, null, null, resp);
         } catch (EBaseException eAudit1) {
@@ -274,7 +283,7 @@ public class OCSPAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit1;
@@ -286,7 +295,7 @@ public class OCSPAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit2;
@@ -298,7 +307,7 @@ public class OCSPAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit3;
@@ -334,6 +343,10 @@ public class OCSPAdminServlet extends AdminServlet {
     private void setOCSPStoresConfig(HttpServletRequest req,
             HttpServletResponse resp)
             throws ServletException, IOException, EBaseException {
+
+        OCSPEngine engine = OCSPEngine.getInstance();
+        Auditor auditor = engine.getAuditor();
+
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
 
@@ -375,7 +388,7 @@ public class OCSPAdminServlet extends AdminServlet {
                         ILogger.SUCCESS,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             sendResponse(SUCCESS, null, null, resp);
         } catch (EBaseException eAudit1) {
@@ -386,7 +399,7 @@ public class OCSPAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit1;
@@ -398,7 +411,7 @@ public class OCSPAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit2;
@@ -410,7 +423,7 @@ public class OCSPAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit3;
@@ -422,9 +435,9 @@ public class OCSPAdminServlet extends AdminServlet {
             throws ServletException, IOException, EBaseException {
         NameValuePairs params = new NameValuePairs();
         ConfigStore config = mOCSP.getConfigStore();
-        String defStore = config.getString(IOCSPAuthority.PROP_DEF_STORE_ID);
-        ConfigStore SubStore = config.getSubStore(IOCSPAuthority.PROP_STORE, ConfigStore.class);
-        Enumeration<String> enumStores = SubStore.getSubStoreNames();
+        String defStore = config.getString(OCSPAuthority.PROP_DEF_STORE_ID);
+        ConfigStore SubStore = config.getSubStore(OCSPAuthority.PROP_STORE, ConfigStore.class);
+        Enumeration<String> enumStores = SubStore.getSubStoreNames().elements();
 
         while (enumStores.hasMoreElements()) {
             String storeName = enumStores.nextElement();
@@ -450,18 +463,24 @@ public class OCSPAdminServlet extends AdminServlet {
     }
 
     private void getSigningAlgConfig(NameValuePairs params) {
-        params.put(Constants.PR_DEFAULT_ALGORITHM,
-                mOCSP.getDefaultAlgorithm());
+
+        String defaultAlgorithm = mOCSP.getDefaultAlgorithm();
+        logger.info("OCSPAdminServlet: Default algorithm: " + defaultAlgorithm);
+        params.put(Constants.PR_DEFAULT_ALGORITHM, defaultAlgorithm);
+
         String[] algorithms = mOCSP.getOCSPSigningAlgorithms();
         StringBuffer algorStr = new StringBuffer();
 
+        logger.info("OCSPAdminServlet: Signing algorithms:");
         for (int i = 0; i < algorithms.length; i++) {
-            if (i == 0)
-                algorStr.append(algorithms[i]);
-            else
+            logger.info("OCSPAdminServlet: - " + algorithms[i]);
+
+            if (i > 0) {
                 algorStr.append(":");
+            }
             algorStr.append(algorithms[i]);
         }
+
         params.put(Constants.PR_ALL_ALGORITHMS, algorStr.toString());
     }
 
@@ -483,6 +502,9 @@ public class OCSPAdminServlet extends AdminServlet {
     private void setGeneralConfig(HttpServletRequest req,
             HttpServletResponse resp) throws ServletException,
             IOException, EBaseException {
+
+        OCSPEngine engine = OCSPEngine.getInstance();
+        Auditor auditor = engine.getAuditor();
 
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
@@ -510,7 +532,7 @@ public class OCSPAdminServlet extends AdminServlet {
                         ILogger.SUCCESS,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             sendResponse(SUCCESS, null, null, resp);
         } catch (EBaseException eAudit1) {
@@ -521,7 +543,7 @@ public class OCSPAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit1;
@@ -533,7 +555,7 @@ public class OCSPAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit2;

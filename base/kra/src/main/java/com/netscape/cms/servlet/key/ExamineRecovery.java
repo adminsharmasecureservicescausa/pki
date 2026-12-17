@@ -25,6 +25,8 @@ import java.util.Locale;
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
 import javax.servlet.ServletOutputStream;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
@@ -35,7 +37,6 @@ import org.dogtagpki.server.kra.KRAEngineConfig;
 
 import com.netscape.certsrv.authorization.EAuthzAccessDenied;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
 import com.netscape.cms.servlet.base.CMSServlet;
 import com.netscape.cms.servlet.common.CMSRequest;
 import com.netscape.cms.servlet.common.CMSTemplate;
@@ -49,9 +50,21 @@ import com.netscape.kra.KeyRecoveryAuthority;
 
 /**
  * View the Key Recovery Request
- *
- * @version $Revision$, $Date$
  */
+@WebServlet(
+        name = "kraKRAExamineRecovery",
+        urlPatterns = "/agent/kra/examineRecovery",
+        initParams = {
+                @WebInitParam(name="GetClientCert", value="true"),
+                @WebInitParam(name="AuthzMgr",      value="BasicAclAuthz"),
+                @WebInitParam(name="authority",     value="kra"),
+                @WebInitParam(name="interface",     value="agent"),
+                @WebInitParam(name="templatePath",  value="/agent/kra/examineRecovery.template"),
+                @WebInitParam(name="ID",            value="kraKRAExamineRecovery"),
+                @WebInitParam(name="AuthMgr",       value="certUserDBAuthMgr"),
+                @WebInitParam(name="resourceID",    value="certServer.kra.key")
+        }
+)
 public class ExamineRecovery extends CMSServlet {
 
     /**
@@ -80,8 +93,9 @@ public class ExamineRecovery extends CMSServlet {
     @Override
     public void init(ServletConfig sc) throws ServletException {
         super.init(sc);
-        mService = (KeyRecoveryAuthority) mAuthority;
-        mFormPath = "/" + mAuthority.getId() + "/" + TPL_FILE;
+        KRAEngine engine = KRAEngine.getInstance();
+        mService = engine.getKRA();
+        mFormPath = "/kra/" + TPL_FILE;
 
         mTemplates.remove(CMSRequest.SUCCESS);
         if (mOutputTemplatePath != null)
@@ -191,7 +205,7 @@ public class ExamineRecovery extends CMSServlet {
      * Recovers a key. The p12 will be protected by the password
      * provided by the administrator.
      */
-    private void process(IArgBlock header, String recoveryID, HttpServletRequest req) throws EBaseException {
+    private void process(ArgBlock header, String recoveryID, HttpServletRequest req) throws EBaseException {
 
         KRAEngine engine = KRAEngine.getInstance();
         KRAEngineConfig cs = engine.getConfig();
@@ -213,7 +227,7 @@ public class ExamineRecovery extends CMSServlet {
             header.addStringValue("serialNumber", keyID);
             header.addStringValue("recoveryID", recoveryID);
 
-            KeyRepository mKeyDB = ((KeyRecoveryAuthority) mAuthority).getKeyRepository();
+            KeyRepository mKeyDB = engine.getKeyRepository();
             KeyRecord rec = mKeyDB.readKeyRecord(new
                     BigInteger(keyID));
             KeyRecordParser.fillRecordIntoArg(rec, header);

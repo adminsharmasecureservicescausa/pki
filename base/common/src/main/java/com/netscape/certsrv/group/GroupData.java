@@ -18,13 +18,13 @@
 
 package com.netscape.certsrv.group;
 
-import javax.ws.rs.FormParam;
-
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonInclude.Include;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.netscape.certsrv.common.Constants;
 import com.netscape.certsrv.util.JSONSerializer;
+import com.netscape.certsrv.util.Param;
 
 /**
  * @author Endi S. Dewata
@@ -38,6 +38,7 @@ public class GroupData implements JSONSerializer {
 
     String description;
 
+    @JsonProperty("id")
     public String getID() {
         return id;
     }
@@ -46,6 +47,7 @@ public class GroupData implements JSONSerializer {
         this.id = id;
     }
 
+    @JsonProperty("GroupID")
     public String getGroupID() {
         return groupID;
     }
@@ -54,7 +56,8 @@ public class GroupData implements JSONSerializer {
         this.groupID = groupID;
     }
 
-    @FormParam(Constants.PR_GROUP_DESC)
+    @Param(Constants.PR_GROUP_DESC)
+    @JsonProperty("Description")
     public String getDescription() {
         return description;
     }

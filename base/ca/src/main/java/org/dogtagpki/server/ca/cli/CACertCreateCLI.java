@@ -9,21 +9,24 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.PrintStream;
 import java.math.BigInteger;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.security.KeyPair;
+import java.security.SecureRandom;
 import java.util.Date;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
 import org.apache.commons.codec.binary.Hex;
-import org.apache.tomcat.util.net.jss.TomcatJSS;
-import org.dogtag.util.cert.CertUtil;
 import org.dogtagpki.cli.CLI;
 import org.dogtagpki.cli.CLIException;
 import org.dogtagpki.cli.CommandCLI;
+import org.dogtagpki.jss.tomcat.TomcatJSS;
 import org.dogtagpki.server.ca.CAConfig;
 import org.dogtagpki.server.ca.CAEngineConfig;
-import org.dogtagpki.util.logging.PKILogger;
-import org.dogtagpki.util.logging.PKILogger.Level;
+import org.dogtagpki.util.cert.CRMFUtil;
+import org.dogtagpki.util.cert.CertUtil;
 import org.mozilla.jss.asn1.SEQUENCE;
 import org.mozilla.jss.crypto.CryptoToken;
 import org.mozilla.jss.crypto.PrivateKey;
@@ -51,15 +54,22 @@ import com.netscape.cmscore.apps.DatabaseConfig;
 import com.netscape.cmscore.base.ConfigStorage;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.base.FileConfigStorage;
+import com.netscape.cmscore.dbs.CertRecord;
 import com.netscape.cmscore.dbs.CertificateRepository;
 import com.netscape.cmscore.dbs.DBSubsystem;
-import com.netscape.cmscore.dbs.Repository;
+import com.netscape.cmscore.dbs.Repository.IDGenerator;
+import com.netscape.cmscore.ldapconn.LDAPAuthenticationConfig;
 import com.netscape.cmscore.ldapconn.LDAPConfig;
+import com.netscape.cmscore.ldapconn.LDAPConnectionConfig;
+import com.netscape.cmscore.ldapconn.LdapAuthInfo;
 import com.netscape.cmscore.ldapconn.PKISocketConfig;
+import com.netscape.cmscore.ldapconn.PKISocketFactory;
 import com.netscape.cmscore.request.CertRequestRepository;
 import com.netscape.cmscore.request.Request;
+import com.netscape.cmscore.security.SecureRandomConfig;
+import com.netscape.cmscore.security.SecureRandomFactory;
 import com.netscape.cmsutil.crypto.CryptoUtil;
-import com.netscape.cmsutil.password.IPasswordStore;
+import com.netscape.cmsutil.password.PasswordStore;
 import com.netscape.cmsutil.password.PasswordStoreConfig;
 
 /**
@@ -76,12 +86,32 @@ public class CACertCreateCLI extends CommandCLI {
     @Override
     public void createOptions() {
 
+        super.createOptions();
+
         Option option = new Option(null, "request", true, "Request ID");
         option.setArgName("ID");
         options.addOption(option);
 
-        option = new Option(null, "profile", true, "Profile ID");
-        option.setArgName("ID");
+        option = new Option(null, "request-type", true, "Certificate request type: pkcs10 (default), crmf");
+        option.setArgName("format");
+        options.addOption(option);
+
+        option = new Option(null, "csr", true, "CSR path");
+        option.setArgName("path");
+        options.addOption(option);
+
+        option = new Option(null, "csr-format", true, "CSR format: PEM (default), DER");
+        option.setArgName("format");
+        options.addOption(option);
+
+        option = new Option(null, "dns-names", true, "Comma-separated list of DNS names");
+        option.setArgName("names");
+        options.addOption(option);
+
+        options.addOption(null, "adjust-validity", false, "Adjust validity");
+
+        option = new Option(null, "profile", true, "Bootstrap profile path");
+        option.setArgName("path");
         options.addOption(option);
 
         option = new Option(null, "type", true, "Certificate type: selfsign (default), local");
@@ -116,29 +146,52 @@ public class CACertCreateCLI extends CommandCLI {
         option.setArgName("path");
         options.addOption(option);
 
-        options.addOption("v", "verbose", false, "Run in verbose mode.");
-        options.addOption(null, "debug", false, "Run in debug mode.");
-        options.addOption(null, "help", false, "Show help message.");
+        options.addOption(null, "import-cert", false, "Import certificate into CA database.");
     }
 
     @Override
     public void execute(CommandLine cmd) throws Exception {
 
-        if (cmd.hasOption("debug")) {
-            PKILogger.setLevel(PKILogger.Level.DEBUG);
-
-        } else if (cmd.hasOption("verbose")) {
-            PKILogger.setLevel(Level.INFO);
+        String value = cmd.getOptionValue("request");
+        RequestId requestID = null;
+        if (value != null) {
+            requestID = new RequestId(value);
         }
 
-        String requestID = cmd.getOptionValue("request");
-        if (requestID == null) {
-            throw new CLIException("Missing request ID");
+        String requestType = cmd.getOptionValue("request-type", "pkcs10");
+
+        String csrPath = cmd.getOptionValue("csr");
+        String csrFormat = cmd.getOptionValue("csr-format");
+
+        // load CSR if provided
+        byte[] csrBytes = null;
+        if (csrPath != null) {
+            logger.info("Importing " + csrPath);
+            csrBytes = Files.readAllBytes(Paths.get(csrPath));
+
+            if (csrFormat == null || "PEM".equalsIgnoreCase(csrFormat)) {
+                csrBytes = CertUtil.parseCSR(new String(csrBytes));
+
+            } else if ("DER".equalsIgnoreCase(csrFormat)) {
+                // nothing to do
+
+            } else {
+                throw new Exception("Unsupported CSR format: " + csrFormat);
+            }
         }
 
-        String profileID = cmd.getOptionValue("profile");
-        if (profileID == null) {
-            throw new CLIException("Missing profile ID");
+        value = cmd.getOptionValue("dns-names");
+        String[] dnsNames = null;
+        if (value != null) {
+            dnsNames = value.split(",");
+        }
+
+        value = cmd.getOptionValue("adjust-validity", "false");
+        boolean adjustValidity = Boolean.parseBoolean(value);
+
+        String profilePath = cmd.getOptionValue("profile");
+        if (profilePath == null) {
+            throw new CLIException("Missing bootstrap profile");
         }
 
         String serial = cmd.getOptionValue("serial");
@@ -157,10 +210,10 @@ public class CACertCreateCLI extends CommandCLI {
         tomcatjss.loadConfig();
         tomcatjss.init();
 
-        String catalinaBase = System.getProperty("catalina.base");
+        String instanceDir = CMS.getInstanceDir();
 
         String subsystem = parent.getParent().getName();
-        String confDir = catalinaBase + File.separator + subsystem + File.separator + "conf";
+        String confDir = instanceDir + File.separator + subsystem + File.separator + "conf";
         String configFile = confDir + File.separator + CMS.CONFIG_FILE;
 
         logger.info("Loading " + configFile);
@@ -168,33 +221,68 @@ public class CACertCreateCLI extends CommandCLI {
         CAEngineConfig cs = new CAEngineConfig(storage);
         cs.load();
 
-        String instanceRoot = cs.getInstanceDir();
-        String configurationRoot = cs.getString("configurationRoot");
-        String profilePath = instanceRoot + configurationRoot + profileID;
+        // If the bootstrap profile path is relative (e.g. caCert.profile),
+        // convert it to /var/lib/pki/pki-tomcat/ca/conf/<profile>.
+        // If the bootstrap profile path is absolute, use it as is.
+        Path path = Paths.get(confDir).resolve(profilePath);
 
-        logger.info("Loading " + profilePath);
-        ConfigStorage profileStorage = new FileConfigStorage(profilePath);
+        logger.info("Loading " + path);
+        ConfigStorage profileStorage = new FileConfigStorage(path.toString());
         ConfigStore profileConfig = new ConfigStore(profileStorage);
         profileConfig.load();
+
         BootstrapProfile profile = new BootstrapProfile(cs, profileConfig);
+        String profileIDMapping = profileConfig.getString("profileIDMapping");
 
         DatabaseConfig dbConfig = cs.getDatabaseConfig();
         LDAPConfig ldapConfig = dbConfig.getLDAPConfig();
-        ldapConfig.putInteger("minConns", 1);
+        ldapConfig.setMinConnections(0);
 
         PKISocketConfig socketConfig = cs.getSocketConfig();
 
         PasswordStoreConfig psc = cs.getPasswordStoreConfig();
-        IPasswordStore passwordStore = IPasswordStore.create(psc);
+        PasswordStore passwordStore = CMS.createPasswordStore(psc);
+
+        SecureRandomConfig secureRandomConfig = cs.getJssSubsystemConfig().getSecureRandomConfig();
+        SecureRandom secureRandom = SecureRandomFactory.create(secureRandomConfig);
+
+        LDAPConnectionConfig connConfig = ldapConfig.getConnectionConfig();
+        LDAPAuthenticationConfig authConfig = ldapConfig.getAuthenticationConfig();
+
+        PKISocketFactory socketFactory = new PKISocketFactory();
+        socketFactory.setSecure(connConfig.isSecure());
+        if (LdapAuthInfo.LDAP_SSLCLIENTAUTH_STR.equals(authConfig.getAuthType())) {
+            socketFactory.setClientCertNickname(authConfig.getClientCertNickname());
+        }
+        socketFactory.init(socketConfig);
 
         DBSubsystem dbSubsystem = new DBSubsystem();
-        dbSubsystem.init(dbConfig, ldapConfig, socketConfig, passwordStore);
+        dbSubsystem.setEngineConfig(cs);
+        dbSubsystem.setSocketFactory(socketFactory);
+        dbSubsystem.init(dbConfig, ldapConfig, passwordStore);
 
         try {
-            CertRequestRepository requestRepository = new CertRequestRepository(dbSubsystem);
+            // import CSR if provided
+            if (csrBytes != null) {
+                Request request = CACertCLI.importCertRequest(
+                        secureRandom,
+                        dbSubsystem,
+                        requestID,
+                        requestType,
+                        csrBytes,
+                        dnsNames,
+                        profileConfig,
+                        adjustValidity);
+
+                requestID = request.getRequestId();
+                logger.info("Created request record " + requestID.toHexString());
+            }
+
+            // create cert
+            CertRequestRepository requestRepository = new CertRequestRepository(secureRandom, dbSubsystem);
             requestRepository.init();
 
-            Request requestRecord = requestRepository.readRequest(new RequestId(requestID));
+            Request requestRecord = requestRepository.readRequest(requestID);
             if (requestRecord == null) {
                 throw new CLIException("Certificate request not found: " + requestID);
             }
@@ -203,7 +291,7 @@ public class CACertCreateCLI extends CommandCLI {
             logger.info("Request type: " + certRequestType);
 
             String certRequest = requestRecord.getExtDataInString("cert_request");
-            logger.info("Request:\n" + certRequest);
+            logger.debug("Request:\n" + certRequest);
 
             byte[] binCertRequest = CertUtil.parseCSR(certRequest);
 
@@ -211,9 +299,9 @@ public class CACertCreateCLI extends CommandCLI {
             X509Key x509key;
 
             if (certRequestType.equals("crmf")) {
-                SEQUENCE crmfMsgs = CryptoUtil.parseCRMFMsgs(binCertRequest);
-                subjectName = CryptoUtil.getSubjectName(crmfMsgs);
-                x509key = CryptoUtil.getX509KeyFromCRMFMsgs(crmfMsgs);
+                SEQUENCE crmfMsgs = CRMFUtil.parseCRMFMsgs(binCertRequest);
+                subjectName = CRMFUtil.getSubjectName(crmfMsgs);
+                x509key = CRMFUtil.getX509KeyFromCRMFMsgs(crmfMsgs);
 
             } else if (certRequestType.equals("pkcs10")) {
                 PKCS10 pkcs10 = new PKCS10(binCertRequest);
@@ -231,12 +319,9 @@ public class CACertCreateCLI extends CommandCLI {
             X500Name issuerName;
             PrivateKey signingPrivateKey;
 
-            if (certType.equals("selfsign")) {
+            String hexKeyID = cmd.getOptionValue("key-id");
 
-                String hexKeyID = cmd.getOptionValue("key-id");
-                if (hexKeyID == null) {
-                    throw new CLIException("Missing key ID");
-                }
+            if (certType.equals("selfsign") && hexKeyID != null) {
 
                 logger.info("Key ID: " + hexKeyID);
                 logger.info("Key token: " + tokenName);
@@ -279,13 +364,13 @@ public class CACertCreateCLI extends CommandCLI {
 
             logger.info("Issuer: " + issuerName);
 
-            CertificateRepository certificateRepository = new CertificateRepository(dbSubsystem);
+            CertificateRepository certificateRepository = new CertificateRepository(secureRandom, dbSubsystem);
             certificateRepository.init();
 
             BigInteger serialNumber;
 
             if (serial == null) {
-                if (certificateRepository.getIDGenerator() != Repository.RANDOM) {
+                if (certificateRepository.getIDGenerator() != IDGenerator.RANDOM) {
                     throw new CLIException("Unable to generate random certificate ID");
                 }
                 serialNumber = certificateRepository.getNextSerialNumber();
@@ -309,23 +394,33 @@ public class CACertCreateCLI extends CommandCLI {
                     keyAlgorithm,
                     extensions);
 
-            logger.info("Cert info:\n" + certInfo);
+            logger.debug("Cert info:\n" + certInfo);
 
             profile.populate(requestRecord, certInfo);
             requestRepository.updateRequest(requestRecord);
 
-            X509CertImpl certImpl = CryptoUtil.signCert(
+            X509CertImpl cert = CryptoUtil.signCert(
                     signingPrivateKey,
                     certInfo,
                     signingAlgorithm);
 
+            if (cmd.hasOption("import-cert")) {
+                CertRecord certRecord = certificateRepository.createCertRecord(
+                        requestID,
+                        profileIDMapping,
+                        cert);
+
+                certificateRepository.addCertificateRecord(certRecord);
+                logger.info("Created cert record 0x" + cert.getSerialNumber().toString(16));
+            }
+
             byte[] bytes;
 
             if ("PEM".equalsIgnoreCase(certFormat)) {
-                bytes = CertUtil.toPEM(certImpl).getBytes();
+                bytes = CertUtil.toPEM(cert).getBytes();
 
             } else if ("DER".equalsIgnoreCase(certFormat)) {
-                bytes = certImpl.getEncoded();
+                bytes = cert.getEncoded();
 
             } else {
                 throw new CLIException("Unsupported certificate format: " + certFormat);

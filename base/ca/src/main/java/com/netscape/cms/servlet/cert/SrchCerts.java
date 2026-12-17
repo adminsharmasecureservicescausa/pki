@@ -22,17 +22,21 @@ import java.security.PublicKey;
 import java.util.Calendar;
 import java.util.Date;
 import java.util.Enumeration;
+import java.util.Iterator;
 import java.util.Locale;
 import java.util.StringTokenizer;
 
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
 import javax.servlet.ServletOutputStream;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
 import org.dogtagpki.server.authentication.AuthToken;
 import org.dogtagpki.server.authorization.AuthzToken;
+import org.dogtagpki.server.ca.CAConfig;
 import org.dogtagpki.server.ca.CAEngine;
 import org.mozilla.jss.netscape.security.provider.RSAPublicKey;
 import org.mozilla.jss.netscape.security.x509.CRLExtensions;
@@ -46,8 +50,6 @@ import org.mozilla.jss.netscape.security.x509.X509Key;
 import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.authorization.EAuthzAccessDenied;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
-import com.netscape.certsrv.base.ISubsystem;
 import com.netscape.cms.servlet.base.CMSServlet;
 import com.netscape.cms.servlet.common.CMSRequest;
 import com.netscape.cms.servlet.common.CMSTemplate;
@@ -55,7 +57,6 @@ import com.netscape.cms.servlet.common.CMSTemplateParams;
 import com.netscape.cms.servlet.common.ECMSGWException;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ArgBlock;
-import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.dbs.CertRecord;
 import com.netscape.cmscore.dbs.CertificateRepository;
 import com.netscape.cmscore.dbs.RevocationInfo;
@@ -63,9 +64,21 @@ import com.netscape.cmsutil.ldap.LDAPUtil;
 
 /**
  * Search for certificates matching complex query filter
- *
- * @version $Revision$, $Date$
  */
+@WebServlet(
+        name = "caSrchCerts",
+        urlPatterns = "/ee/ca/srchCerts",
+        initParams = {
+                @WebInitParam(name="GetClientCert", value="false"),
+                @WebInitParam(name="AuthzMgr",      value="BasicAclAuthz"),
+                @WebInitParam(name="authority",     value="ca"),
+                @WebInitParam(name="interface",     value="ee"),
+                @WebInitParam(name="templatePath",  value="/ee/ca/srchCert.template"),
+                @WebInitParam(name="ID",            value="caSrchCerts"),
+                @WebInitParam(name="resourceID",    value="certServer.ee.certificates"),
+                @WebInitParam(name="timeLimits",    value="10")
+        }
+)
 public class SrchCerts extends CMSServlet {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(SrchCerts.class);
@@ -106,8 +119,8 @@ public class SrchCerts extends CMSServlet {
         // override success to render own template.
         mTemplates.remove(CMSRequest.SUCCESS);
 
-        ISubsystem sub = mAuthority;
-        ConfigStore authConfig = sub.getConfigStore();
+        CertificateAuthority ca = engine.getCA();
+        CAConfig authConfig = ca.getConfigStore();
 
         if (authConfig != null) {
             try {
@@ -117,14 +130,11 @@ public class SrchCerts extends CMSServlet {
             }
         }
 
-        if (mAuthority instanceof CertificateAuthority) {
-            CertificateAuthority ca = (CertificateAuthority) mAuthority;
 
-            mCertDB = engine.getCertificateRepository();
-            mAuthName = ca.getX500Name();
-        }
+        mCertDB = engine.getCertificateRepository();
+        mAuthName = ca.getX500Name();
 
-        mFormPath = "/" + mAuthority.getId() + "/" + TPL_FILE;
+        mFormPath = "/ca/" + TPL_FILE;
 
         /* Server-Side time limit */
         try {
@@ -585,7 +595,7 @@ public class SrchCerts extends CMSServlet {
     /**
      * Process the key search.
      */
-    private void process(CMSTemplateParams argSet, IArgBlock header,
+    private void process(CMSTemplateParams argSet, ArgBlock header,
             String filter, String revokeAll,
             int maxResults, int timeLimit,
             HttpServletRequest req, HttpServletResponse resp,
@@ -611,12 +621,12 @@ public class SrchCerts extends CMSServlet {
                     + "filter=" + filter + " maxreturns=" + maxResults + " timelimit=" + timeLimit);
 
             // Do the search with the optional sortAtribute field, giving an assured list of certs sorted by serialno
-            Enumeration<CertRecord> e = mCertDB.searchCertificates(filter, maxResults, timeLimit, "serialno");
+            Iterator<CertRecord> e = mCertDB.searchCertificates(filter, timeLimit, 0, maxResults);
 
             int count = 0;
 
-            while (e != null && e.hasMoreElements()) {
-                CertRecord rec = e.nextElement();
+            while (e != null && e.hasNext()) {
+                CertRecord rec = e.next();
 
                 if (rec != null) {
                     count++;
@@ -643,7 +653,6 @@ public class SrchCerts extends CMSServlet {
             CMS.getLogMessage("CMSGW_ERROR_LISTCERTS", e.toString());
             throw e;
         }
-        return;
     }
 
     private String insertCurrentTime(String filter) {
@@ -669,7 +678,7 @@ public class SrchCerts extends CMSServlet {
     /**
      * Fills cert record into argument block.
      */
-    private void fillRecordIntoArg(CertRecord rec, IArgBlock rarg)
+    private void fillRecordIntoArg(CertRecord rec, ArgBlock rarg)
             throws EBaseException {
 
         X509CertImpl xcert = rec.getCertificate();
@@ -679,7 +688,7 @@ public class SrchCerts extends CMSServlet {
         }
     }
 
-    private void fillX509RecordIntoArg(CertRecord rec, IArgBlock rarg)
+    private void fillX509RecordIntoArg(CertRecord rec, ArgBlock rarg)
             throws EBaseException {
 
         X509CertImpl cert = rec.getCertificate();

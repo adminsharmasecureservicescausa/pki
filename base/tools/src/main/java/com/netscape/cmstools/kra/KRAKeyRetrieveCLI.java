@@ -8,10 +8,10 @@ import java.nio.file.Paths;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
-import org.dogtagpki.cli.CommandCLI;
 import org.mozilla.jss.crypto.SymmetricKey;
 import org.mozilla.jss.netscape.security.util.Utils;
 
+import com.netscape.certsrv.client.PKIClient;
 import com.netscape.certsrv.dbs.keydb.KeyId;
 import com.netscape.certsrv.key.Key;
 import com.netscape.certsrv.key.KeyClient;
@@ -20,8 +20,9 @@ import com.netscape.certsrv.key.KeyRecoveryRequest;
 import com.netscape.certsrv.request.RequestId;
 import com.netscape.certsrv.util.JSONSerializer;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
-public class KRAKeyRetrieveCLI extends CommandCLI {
+public class KRAKeyRetrieveCLI extends SubsystemCommandCLI {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(KRAKeyRetrieveCLI.class);
 
@@ -40,6 +41,9 @@ public class KRAKeyRetrieveCLI extends CommandCLI {
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
+
         Option option = new Option(null, "keyID", true, "Key Identifier for the secret to be recovered.");
         option.setArgName("Key Identifier");
         options.addOption(option);
@@ -67,6 +71,9 @@ public class KRAKeyRetrieveCLI extends CommandCLI {
         option = new Option(null, "transport", true, "Transport certificate nickname.");
         option.setArgName("Nickname");
         options.addOption(option);
+
+        option = new Option(null, "oaep", false, "Use OAEP key wrap algorithm.");
+        options.addOption(option);
     }
 
     @Override
@@ -85,6 +92,8 @@ public class KRAKeyRetrieveCLI extends CommandCLI {
         MainCLI mainCLI = (MainCLI) getRoot();
         mainCLI.init();
 
+        PKIClient client = getPKIClient();
+
         KeyData keyData = null;
         Key key = null;
 
@@ -96,8 +105,9 @@ public class KRAKeyRetrieveCLI extends CommandCLI {
             String outputFilePath = cmd.getOptionValue("output");
             String outputDataFile = cmd.getOptionValue("output-data");
             String transportNickname = cmd.getOptionValue("transport");
-
-            KeyClient keyClient = keyCLI.getKeyClient(transportNickname);
+            boolean useOAEP = cmd.hasOption("oaep");
+            KeyClient keyClient = keyCLI.getKeyClient(client, transportNickname);
+            keyClient.setUseOAEP(useOAEP);
 
             if (requestFile != null) {
                 Path path = Paths.get(requestFile);
@@ -175,7 +185,12 @@ public class KRAKeyRetrieveCLI extends CommandCLI {
             if (outputDataFile != null) {
 
                 byte[] data;
-                if (clientEncryption) { // store encrypted data
+
+                String base64pkcs12Data = key.getP12Data();
+                if (base64pkcs12Data != null) {
+                    data = Utils.base64decode(base64pkcs12Data);
+
+                } else if (clientEncryption) { // store encrypted data
                     data = key.getEncryptedData();
 
                 } else { // store unencrypted data
@@ -224,16 +239,15 @@ public class KRAKeyRetrieveCLI extends CommandCLI {
     }
 
     public void printKeyData(Key key) {
-        if (clientEncryption) {
+        String base64pkcs12Data = key.getP12Data();
+        if (base64pkcs12Data != null) {
+            System.out.println("  Key data in PKCS12 format: " + base64pkcs12Data);
+        } else if (clientEncryption) {
             if (key.getEncryptedData() != null)
                 System.out.println("  Encrypted Data:" + Utils.base64encode(key.getEncryptedData(), false));
         } else {
             if (key.getData() !=  null)
                 System.out.println("  Actual archived data: " + Utils.base64encode(key.getData(), false));
-        }
-
-        if (key.getP12Data() != null) {
-            System.out.println("  Key data in PKCS12 format: " + key.getP12Data());
         }
     }
 }

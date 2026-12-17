@@ -17,13 +17,20 @@
 // --- END COPYRIGHT BLOCK ---
 package com.netscape.ca;
 
+import java.math.BigInteger;
 import java.util.Arrays;
+import java.util.TreeMap;
+import java.util.TreeSet;
 
+import org.dogtagpki.server.ca.AuthorityRecord;
 import org.dogtagpki.server.ca.CAEngine;
+import org.dogtagpki.server.ca.rest.base.AuthorityRepository;
+import org.mozilla.jss.netscape.security.x509.X500Name;
 
 import com.netscape.certsrv.ca.AuthorityID;
 import com.netscape.certsrv.ca.ECAException;
-import com.netscape.certsrv.ldap.ELdapException;
+import com.netscape.certsrv.dbs.DBException;
+import com.netscape.certsrv.util.AsyncLoader;
 import com.netscape.cmsutil.ldap.LDAPUtil;
 
 import netscape.ldap.LDAPAttribute;
@@ -42,7 +49,45 @@ public class AuthorityMonitor implements Runnable {
 
     private boolean running = true;
 
+    public AsyncLoader loader = new AsyncLoader(10 /* 10s timeout */);
+    public boolean foundHostCA;
+
+    // Track authority updates to avoid race conditions and unnecessary reloads due to replication
+    public TreeMap<AuthorityID, BigInteger> entryUSNs = new TreeMap<>();
+    public TreeMap<AuthorityID, String> nsUniqueIds = new TreeMap<>();
+
+    // Track authority deletions
+    public TreeSet<String> deletedNsUniqueIds = new TreeSet<>();
+
     public AuthorityMonitor() {
+    }
+
+    public void init() throws Exception {
+
+        new Thread(this, "AuthorityMonitor").start();
+
+        CAEngine engine = CAEngine.getInstance();
+        try {
+            logger.info("AuthorityMonitor: Waiting for authorities to load");
+            // block until the expected number of authorities
+            // have been loaded (based on numSubordinates of
+            // container entry), or watchdog times it out (in case
+            // numSubordinates is larger than the number of entries
+            // we can see, e.g. replication conflict entries).
+            loader.awaitLoadDone();
+
+        } catch (InterruptedException e) {
+            logger.warn("AuthorityMonitor: Caught InterruptedException "
+                    + "while waiting for initial load of authorities.");
+            logger.warn("AuthorityMonitor: You may have replication conflict entries or "
+                    + "extraneous data under " + engine.getAuthorityBaseDN());
+        }
+
+        if (!foundHostCA) {
+            logger.debug("AuthorityMonitor: No entry for host authority");
+            logger.debug("AuthorityMonitor: Adding entry for host authority");
+            addCA(engine.addHostAuthorityEntry(), engine.getCA());
+        }
     }
 
     @Override
@@ -82,7 +127,7 @@ public class AuthorityMonitor implements Runnable {
                  * the load lock so that we can continue to service
                  * requests while LDAP is down.
                  */
-                engine.getLoader().startLoading();
+                loader.startLoading();
 
                 while (running && results.hasMoreElements()) {
 
@@ -100,7 +145,7 @@ public class AuthorityMonitor implements Runnable {
                          * watchdog timer to interrupt waiting threads after it
                          * times out.
                          */
-                        engine.getLoader().setNumItems(Integer.valueOf(entry.getAttribute("numSubordinates").getStringValueArray()[0]));
+                        loader.setNumItems(Integer.valueOf(entry.getAttribute("numSubordinates").getStringValueArray()[0]));
                         continue;
                     }
 
@@ -120,7 +165,7 @@ public class AuthorityMonitor implements Runnable {
                     if (!Arrays.asList(objectClasses).contains("authority")) {
                         /* It is not a LWCA entry; ignore it.  But it does
                          * contribute to numSubordinates so increment the loader. */
-                        engine.getLoader().increment();
+                        loader.increment();
                         continue;
                     }
 
@@ -137,7 +182,7 @@ public class AuthorityMonitor implements Runnable {
                         switch (changeType) {
                         case LDAPPersistSearchControl.ADD:
                             logger.debug("AuthorityMonitor: ADD");
-                            engine.readAuthority(entry);
+                            readAuthority(entry);
                             break;
                         case LDAPPersistSearchControl.DELETE:
                             logger.debug("AuthorityMonitor: DELETE");
@@ -146,7 +191,7 @@ public class AuthorityMonitor implements Runnable {
                         case LDAPPersistSearchControl.MODIFY:
                             logger.debug("AuthorityMonitor: MODIFY");
                             // TODO how do we handle authorityID change?
-                            engine.readAuthority(entry);
+                            readAuthority(entry);
                             break;
                         case LDAPPersistSearchControl.MODDN:
                             logger.debug("AuthorityMonitor: MODDN");
@@ -159,12 +204,12 @@ public class AuthorityMonitor implements Runnable {
 
                     } else {
                         logger.debug("AuthorityMonitor: immediate result");
-                        engine.readAuthority(entry);
-                        engine.getLoader().increment();
+                        readAuthority(entry);
+                        loader.increment();
                     }
                 }
 
-            } catch (ELdapException e) {
+            } catch (DBException e) {
 
                 logger.warn("AuthorityMonitor: Failed to get LDAPConnection: " + e.getMessage(), e);
                 logger.warn("AuthorityMonitor: Retrying in 1 second.");
@@ -210,11 +255,11 @@ public class AuthorityMonitor implements Runnable {
             LDAPAttribute attr = entry.getAttribute("authorityID");
             if (attr != null) {
                 AuthorityID aid = new AuthorityID(attr.getStringValueArray()[0]);
-                engine.removeCA(aid);
+                removeCA(aid);
             }
 
         } else if (!wasMonitored && isMonitored) {
-            engine.readAuthority(entry);
+            readAuthority(entry);
         }
     }
 
@@ -226,7 +271,7 @@ public class AuthorityMonitor implements Runnable {
         if (attr != null)
             nsUniqueId = attr.getStringValueArray()[0];
 
-        if (CAEngine.deletedNsUniqueIds.remove(nsUniqueId)) {
+        if (deletedNsUniqueIds.remove(nsUniqueId)) {
             logger.debug("handleDELETE: delete was already effected");
             return;
         }
@@ -244,15 +289,117 @@ public class AuthorityMonitor implements Runnable {
                 return;  // shouldn't happen
 
             try {
-                ca.deleteAuthorityNSSDB();
+                engine.deleteAuthorityNSSDB(ca);
             } catch (ECAException e) {
                 // log and carry on
                 logger.warn("Caught exception attempting to delete NSSDB material "
                     + "for authority '" + aid + "': " + e.getMessage(), e);
             }
 
-            engine.removeCA(aid);
+            removeCA(aid);
         }
+    }
+
+    public synchronized void readAuthority(LDAPEntry entry) throws Exception {
+
+        logger.info("AuthorityMonitor: Loading authority record " + entry.getDN());
+
+        CAEngine engine = CAEngine.getInstance();
+        AuthorityRepository authorityRepository = engine.getAuthorityRepository();
+        AuthorityRecord record;
+        try {
+            record = authorityRepository.getAuthorityRecord(entry);
+        } catch (Exception e) {
+            logger.warn("Unable to load authority record: " + e.getMessage(), e);
+            return;
+        }
+
+        String nsUniqueID = record.getNSUniqueID();
+        if (deletedNsUniqueIds.contains(nsUniqueID)) {
+            logger.warn("AuthorityMonitor: ignoring entry with nsUniqueId '"
+                    + nsUniqueID + "' due to deletion");
+            return;
+        }
+
+        AuthorityID authorityID = record.getAuthorityID();
+        X500Name authorityDN = record.getAuthorityDN();
+        String description = record.getDescription();
+
+        // Determine if it is the host authority's entry, by
+        // comparing DNs.  DNs must be serialized in case different
+        // encodings are used for AVA values, e.g. PrintableString
+        // from LDAP vs UTF8String in certificate.
+
+        CertificateAuthority hostCA = engine.getCA();
+
+        if (authorityDN.toString().equals(hostCA.getX500Name().toString())) {
+            logger.info("AuthorityMonitor: Updating host CA");
+            foundHostCA = true;
+
+            logger.info("AuthorityMonitor: - ID: " + authorityID);
+            hostCA.setAuthorityID(authorityID);
+
+            logger.info("AuthorityMonitor: - description: " + description);
+            hostCA.setAuthorityDescription(description);
+
+            addCA(authorityID, hostCA);
+
+            return;
+        }
+
+        BigInteger newEntryUSN = record.getEntryUSN();
+        logger.debug("AuthorityMonitor: new entryUSN: " + newEntryUSN);
+
+        if (newEntryUSN == null) {
+            logger.debug("AuthorityMonitor: no entryUSN");
+            if (!engine.entryUSNPluginEnabled()) {
+                logger.warn("AuthorityMonitor: dirsrv USN plugin is not enabled; skipping entry");
+                logger.warn("Lightweight authority entry has no"
+                        + " entryUSN attribute and USN plugin not enabled;"
+                        + " skipping.  Enable dirsrv USN plugin.");
+                return;
+
+            }
+
+            logger.debug("AuthorityMonitor: dirsrv USN plugin is enabled; continuing");
+            // entryUSN plugin is enabled, but no entryUSN attribute. We
+            // can proceed because future modifications will result in the
+            // entryUSN attribute being added.
+        }
+
+        BigInteger knownEntryUSN = entryUSNs.get(authorityID);
+        if (newEntryUSN != null && knownEntryUSN != null) {
+            logger.debug("AuthorityMonitor: known entryUSN: " + knownEntryUSN);
+            if (newEntryUSN.compareTo(knownEntryUSN) <= 0) {
+                logger.debug("AuthorityMonitor: data is current");
+                return;
+            }
+        }
+
+        try {
+            CertificateAuthority ca = engine.createCA(record);
+
+            addCA(authorityID, ca);
+            entryUSNs.put(authorityID, newEntryUSN);
+            nsUniqueIds.put(authorityID, nsUniqueID);
+
+        } catch (Exception e) {
+            logger.warn("AuthorityMonitor: Error initializing lightweight CA: " + e.getMessage(), e);
+        }
+    }
+
+    public void addCA(AuthorityID aid, CertificateAuthority ca) {
+        CAEngine engine = CAEngine.getInstance();
+        engine.addCA(aid, ca);
+    }
+
+    public void removeCA(AuthorityID aid) {
+
+        CAEngine engine = CAEngine.getInstance();
+        engine.removeCA(aid);
+
+        entryUSNs.remove(aid);
+        nsUniqueIds.remove(aid);
     }
 
     /**
@@ -265,5 +412,6 @@ public class AuthorityMonitor implements Runnable {
      */
     public void shutdown() {
         running = false;
+        loader.shutdown();
     }
 }

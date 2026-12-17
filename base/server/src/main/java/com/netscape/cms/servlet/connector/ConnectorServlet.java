@@ -58,7 +58,6 @@ import com.netscape.certsrv.connector.IPKIMessage;
 import com.netscape.certsrv.logging.AuditEvent;
 import com.netscape.certsrv.logging.AuditFormat;
 import com.netscape.certsrv.logging.ILogger;
-import com.netscape.certsrv.logging.LogEvent;
 import com.netscape.certsrv.logging.event.CertRequestProcessedEvent;
 import com.netscape.certsrv.request.RequestId;
 import com.netscape.certsrv.request.RequestStatus;
@@ -70,6 +69,7 @@ import com.netscape.cmscore.authentication.AuthSubsystem;
 import com.netscape.cmscore.base.ArgBlock;
 import com.netscape.cmscore.connector.HttpPKIMessage;
 import com.netscape.cmscore.connector.HttpRequestEncoder;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.request.Request;
 import com.netscape.cmscore.request.RequestQueue;
 
@@ -101,7 +101,7 @@ public class ConnectorServlet extends CMSServlet {
     public void init(ServletConfig sc) throws ServletException {
         super.init(sc);
 
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
         mConfig = sc;
         String authority = sc.getInitParameter(PROP_AUTHORITY);
 
@@ -140,7 +140,7 @@ public class ConnectorServlet extends CMSServlet {
 
         logger.info("ConnectorServlet: Processing request for " + request.getRequestURI());
 
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
         boolean running_state = engine.isInRunningState();
 
         if (!running_state) {
@@ -328,11 +328,7 @@ public class ConnectorServlet extends CMSServlet {
 
     public static boolean isProfileRequest(Request request) {
         String profileId = request.getExtDataInString(Request.PROFILE_ID);
-
-        if (profileId == null || profileId.equals(""))
-            return false;
-        else
-            return true;
+        return profileId != null && !profileId.equals("");
     }
 
     public void normalizeProfileRequest(Request request) {
@@ -340,7 +336,6 @@ public class ConnectorServlet extends CMSServlet {
         // x509certinfo from ra into request
         X509CertInfo info = null;
         ByteArrayOutputStream byteStream;
-        CMSEngine engine = CMS.getCMSEngine();
 
         try {
             info = request.getExtDataInCertInfo(Request.REQUEST_CERTINFO);
@@ -452,7 +447,8 @@ public class ConnectorServlet extends CMSServlet {
             auditRequesterID = ILogger.UNIDENTIFIED;
         }
 
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
 
         IPKIMessage replymsg = null;
 
@@ -462,7 +458,7 @@ public class ConnectorServlet extends CMSServlet {
             logger.debug(method + "srcid =" + srcid);
 
             // find request in request queue and return result.
-            RequestId thisreqid = queue.findRequestBySourceId(srcid);
+            RequestId thisreqid = requestRepository.findRequestBySourceId(srcid);
             Request thisreq = null;
 
             if (thisreqid != null) {
@@ -486,45 +482,44 @@ public class ConnectorServlet extends CMSServlet {
                                 auditRequestType,
                                 auditRequesterID);
 
-                    audit(auditMessage);
+                    auditor.log(auditMessage);
 
                     // NOTE:  The signed audit event
                     //        LOGGING_SIGNED_AUDIT_PROFILE_CERT_REQUEST
                     //        does not yet matter at this point!
 
                     throw new EBaseException(errormsg);
+                }
+                String errormsg = "Found request " + thisreqid + " for " + srcid;
+                // for Server-Side Keygen, it could be the 2nd trip
+                // where stage was Request.SSK_STAGE_KEYGEN going on
+                // Request.SSK_STAGE_KEY_RETRIEVE
+                String sskKeygenStage = thisreq.getExtDataInString(Request.SSK_STAGE);
+                if (sskKeygenStage!= null && sskKeygenStage.equalsIgnoreCase(Request.SSK_STAGE_KEYGEN)) {
+                    logger.debug("ConnectorServlet:processRequest: Stage=" + sskKeygenStage);
                 } else {
-                    String errormsg = "Found request " + thisreqid + " for " + srcid;
-                    // for Server-Side Keygen, it could be the 2nd trip
-                    // where stage was Request.SSK_STAGE_KEYGEN going on
-                    // Request.SSK_STAGE_KEY_RETRIEVE
-                    String sskKeygenStage = thisreq.getExtDataInString(Request.SSK_STAGE);
-                    if (sskKeygenStage!= null && sskKeygenStage.equalsIgnoreCase(Request.SSK_STAGE_KEYGEN)) {
-                        logger.debug("ConnectorServlet:processRequest: Stage=" + sskKeygenStage);
-                    } else {
 
-                        logger.debug(method + errormsg);
+                    logger.debug(method + errormsg);
 
-                        replymsg = new HttpPKIMessage();
-                        replymsg.fromRequest(thisreq);
+                    replymsg = new HttpPKIMessage();
+                    replymsg.fromRequest(thisreq);
 
-                        // store a message in the signed audit log file
-                        auditMessage = CMS.getLogMessage(
-                                    AuditEvent.INTER_BOUNDARY,
-                                    auditSubjectID,
-                                    ILogger.SUCCESS,
-                                    auditProtectionMethod,
-                                    auditRequestType,
-                                    auditRequesterID);
+                    // store a message in the signed audit log file
+                    auditMessage = CMS.getLogMessage(
+                                AuditEvent.INTER_BOUNDARY,
+                                auditSubjectID,
+                                ILogger.SUCCESS,
+                                auditProtectionMethod,
+                                auditRequestType,
+                                auditRequesterID);
 
-                        audit(auditMessage);
+                    auditor.log(auditMessage);
 
-                        // NOTE:  The signed audit event
-                        //        LOGGING_SIGNED_AUDIT_PROFILE_CERT_REQUEST
-                        //        does not yet matter at this point!
+                    // NOTE:  The signed audit event
+                    //        LOGGING_SIGNED_AUDIT_PROFILE_CERT_REQUEST
+                    //        does not yet matter at this point!
 
-                        return replymsg;
-                    }
+                    return replymsg;
                 }
             }
 
@@ -602,7 +597,7 @@ public class ConnectorServlet extends CMSServlet {
                             auditProfileID(),
                             auditCertificateSubjectName);
 
-                    audit(auditMessage);
+                    auditor.log(auditMessage);
                 } catch (CertificateException e) {
                     logger.warn("ConnectorServlet: processRequest " + e.getMessage(), e);
 
@@ -615,7 +610,7 @@ public class ConnectorServlet extends CMSServlet {
                             auditProfileID(),
                             auditCertificateSubjectName);
 
-                    audit(auditMessage);
+                    auditor.log(auditMessage);
                 } catch (IOException e) {
                     logger.warn("ConnectorServlet: processRequest " + e.getMessage(), e);
 
@@ -628,7 +623,7 @@ public class ConnectorServlet extends CMSServlet {
                             auditProfileID(),
                             auditCertificateSubjectName);
 
-                    audit(auditMessage);
+                    auditor.log(auditMessage);
                 }
             }
 
@@ -673,7 +668,7 @@ public class ConnectorServlet extends CMSServlet {
 
                     if (x509cert != null) {
 
-                        audit(CertRequestProcessedEvent.createSuccessEvent(
+                        auditor.log(CertRequestProcessedEvent.createSuccessEvent(
                                 auditSubjectID,
                                 auditRequesterID,
                                 ILogger.SIGNED_AUDIT_ACCEPTANCE,
@@ -681,7 +676,7 @@ public class ConnectorServlet extends CMSServlet {
 
                     } else {
 
-                        audit(CertRequestProcessedEvent.createFailureEvent(
+                        auditor.log(CertRequestProcessedEvent.createFailureEvent(
                                 auditSubjectID,
                                 auditRequesterID,
                                 ILogger.SIGNED_AUDIT_REJECTION,
@@ -721,7 +716,7 @@ public class ConnectorServlet extends CMSServlet {
                             auditRequestType,
                             auditRequesterID);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 // NOTE:  The signed audit event
                 //        LOGGING_SIGNED_AUDIT_PROFILE_CERT_REQUEST
@@ -917,7 +912,7 @@ public class ConnectorServlet extends CMSServlet {
                             auditRequestType,
                             auditRequesterID);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
             } catch (IOException e) {
                 logger.warn("ConnectorServlet: process " + e.getMessage(), e);
 
@@ -930,7 +925,7 @@ public class ConnectorServlet extends CMSServlet {
                             auditRequestType,
                             auditRequesterID);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
             } catch (CertificateException e) {
                 logger.warn("ConnectorServlet: process " + e.getMessage(), e);
 
@@ -943,7 +938,7 @@ public class ConnectorServlet extends CMSServlet {
                             auditRequestType,
                             auditRequesterID);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
             } catch (Exception e) {
                 logger.warn("ConnectorServlet: process " + e.getMessage(), e);
 
@@ -956,7 +951,7 @@ public class ConnectorServlet extends CMSServlet {
                             auditRequestType,
                             auditRequesterID);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
             } finally {
                 SessionContext.releaseContext();
             }
@@ -976,7 +971,7 @@ public class ConnectorServlet extends CMSServlet {
                         auditRequestType,
                         auditRequesterID);
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // NOTE:  The signed audit event
             //        LOGGING_SIGNED_AUDIT_PROFILE_CERT_REQUEST
@@ -995,25 +990,6 @@ public class ConnectorServlet extends CMSServlet {
     @Override
     public String getServletInfo() {
         return INFO;
-    }
-
-    /**
-     * Signed Audit Log
-     *
-     * This method is inherited by all extended "CMSServlet"s,
-     * and is called to store messages to the signed audit log.
-     * <P>
-     *
-     * @param msg signed audit log message
-     */
-    @Override
-    protected void audit(String msg) {
-        signedAuditLogger.log(msg);
-    }
-
-    @Override
-    protected void audit(LogEvent event) {
-        signedAuditLogger.log(event);
     }
 
     /**

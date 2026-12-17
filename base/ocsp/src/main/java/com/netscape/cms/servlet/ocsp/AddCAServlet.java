@@ -25,11 +25,14 @@ import java.util.Locale;
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
 import javax.servlet.ServletOutputStream;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
 import org.dogtagpki.server.authentication.AuthToken;
 import org.dogtagpki.server.authorization.AuthzToken;
+import org.dogtagpki.server.ocsp.OCSPEngine;
 import org.mozilla.jss.netscape.security.util.Cert;
 
 import com.netscape.certsrv.base.EBaseException;
@@ -43,15 +46,29 @@ import com.netscape.cms.servlet.common.CMSTemplate;
 import com.netscape.cms.servlet.common.CMSTemplateParams;
 import com.netscape.cms.servlet.common.ECMSGWException;
 import com.netscape.cmscore.apps.CMS;
+import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.base.ArgBlock;
 import com.netscape.cmscore.dbs.CRLIssuingPointRecord;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.ocsp.OCSPAuthority;
 
 /**
  * Configure the CA to respond to OCSP requests for a CA
- *
- * @version $Revision$ $Date$
  */
+@WebServlet(
+        name = "ocspAddCA",
+        urlPatterns = "/agent/ocsp/addCA",
+        initParams = {
+                @WebInitParam(name="GetClientCert", value="true"),
+                @WebInitParam(name="AuthzMgr",      value="BasicAclAuthz"),
+                @WebInitParam(name="interface",     value="agent"),
+                @WebInitParam(name="authority",     value="ocsp"),
+                @WebInitParam(name="ID",            value="ocspAddCA"),
+                @WebInitParam(name="AuthMgr",       value="certUserDBAuthMgr"),
+                @WebInitParam(name="resourceID",    value="certServer.ocsp.ca"),
+                @WebInitParam(name="templatePath",  value="/agent/ocsp/addCA.template")
+        }
+)
 public class AddCAServlet extends CMSServlet {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(AddCAServlet.class);
@@ -79,9 +96,11 @@ public class AddCAServlet extends CMSServlet {
         super.init(sc);
         // override success to display own output.
 
-        mFormPath = "/" + mAuthority.getId() + "/" + TPL_FILE;
+        mFormPath = "/ocsp/" + TPL_FILE;
         mTemplates.remove(CMSRequest.SUCCESS);
-        mOCSPAuthority = (OCSPAuthority) mAuthority;
+
+        OCSPEngine engine = OCSPEngine.getInstance();
+        mOCSPAuthority = engine.getOCSP();
 
         if (mOutputTemplatePath != null)
             mFormPath = mOutputTemplatePath;
@@ -105,6 +124,10 @@ public class AddCAServlet extends CMSServlet {
             throws EBaseException {
         HttpServletRequest req = cmsReq.getHttpReq();
         HttpServletResponse resp = cmsReq.getHttpResp();
+
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
+
         String auditSubjectID = auditSubjectID();
         String auditCA = ILogger.SIGNED_AUDIT_EMPTY_VALUE;
         String auditCASubjectDN = ILogger.SIGNED_AUDIT_EMPTY_VALUE;
@@ -152,7 +175,7 @@ public class AddCAServlet extends CMSServlet {
 
         if (b64 == null) {
 
-            audit(OCSPAddCARequestEvent.createFailureEvent(
+            auditor.log(OCSPAddCARequestEvent.createFailureEvent(
                     auditSubjectID));
 
             throw new ECMSGWException(CMS.getUserMessage(getLocale(req), "CMS_GW_MISSING_CA_CERT"));
@@ -160,13 +183,13 @@ public class AddCAServlet extends CMSServlet {
 
         auditCA = Cert.normalizeCertStr(Cert.stripCertBrackets(b64.trim()));
 
-        audit(OCSPAddCARequestEvent.createSuccessEvent(
+        auditor.log(OCSPAddCARequestEvent.createSuccessEvent(
                 auditSubjectID,
                 auditCA));
 
         if (b64.indexOf(Cert.HEADER) == -1) {
 
-            audit(OCSPAddCARequestProcessedEvent.createFailureEvent(
+            auditor.log(OCSPAddCARequestProcessedEvent.createFailureEvent(
                     auditSubjectID,
                     auditCASubjectDN));
 
@@ -174,7 +197,7 @@ public class AddCAServlet extends CMSServlet {
         }
         if (b64.indexOf(Cert.FOOTER) == -1) {
 
-            audit(OCSPAddCARequestProcessedEvent.createFailureEvent(
+            auditor.log(OCSPAddCARequestProcessedEvent.createFailureEvent(
                     auditSubjectID,
                     auditCASubjectDN));
 
@@ -192,14 +215,13 @@ public class AddCAServlet extends CMSServlet {
             if (cert == null) {
                 logger.warn("AddCAServlet::process() - cert is null!");
 
-                audit(OCSPAddCARequestProcessedEvent.createFailureEvent(
+                auditor.log(OCSPAddCARequestProcessedEvent.createFailureEvent(
                         auditSubjectID,
                         auditCASubjectDN));
 
                 throw new EBaseException("cert is null");
-            } else {
-                certs = new X509Certificate[1];
             }
+            certs = new X509Certificate[1];
 
             certs[0] = cert;
             leafCert = cert;
@@ -218,7 +240,7 @@ public class AddCAServlet extends CMSServlet {
                 auditCASubjectDN = leafCert.getSubjectDN().getName();
             } catch (Exception e) {
 
-                audit(OCSPAddCARequestProcessedEvent.createFailureEvent(
+                auditor.log(OCSPAddCARequestProcessedEvent.createFailureEvent(
                         auditSubjectID,
                         auditCASubjectDN));
 
@@ -240,7 +262,7 @@ public class AddCAServlet extends CMSServlet {
                 rec.set(CRLIssuingPointRecord.ATTR_CA_CERT, leafCert.getEncoded());
             } catch (Exception e) {
 
-                audit(OCSPAddCARequestProcessedEvent.createFailureEvent(
+                auditor.log(OCSPAddCARequestProcessedEvent.createFailureEvent(
                         auditSubjectID,
                         auditCASubjectDN));
 
@@ -249,7 +271,7 @@ public class AddCAServlet extends CMSServlet {
             defStore.addCRLIssuingPoint(leafCert.getSubjectDN().getName(), rec);
             logger.info("Added CA certificate " + leafCert.getSubjectDN().getName());
 
-            audit(OCSPAddCARequestProcessedEvent.createSuccessEvent(
+            auditor.log(OCSPAddCARequestProcessedEvent.createSuccessEvent(
                     auditSubjectID,
                     auditCASubjectDN));
         }

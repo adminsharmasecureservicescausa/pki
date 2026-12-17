@@ -39,6 +39,7 @@ import java.security.NoSuchAlgorithmException;
 import java.security.NoSuchProviderException;
 import java.security.PrivateKey;
 import java.security.Provider;
+import java.security.Security;
 import java.security.Signature;
 import java.security.SignatureException;
 import java.text.ParseException;
@@ -62,24 +63,26 @@ import org.mozilla.jss.crypto.ObjectNotFoundException;
 import org.mozilla.jss.crypto.TokenException;
 import org.mozilla.jss.crypto.X509Certificate;
 import org.mozilla.jss.netscape.security.util.Utils;
+import org.mozilla.jss.pkcs11.PK11PrivKey;
 import org.mozilla.jss.util.Base64OutputStream;
 
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.IExtendedPluginInfo;
-import com.netscape.certsrv.base.ISubsystem;
+import com.netscape.certsrv.base.Subsystem;
 import com.netscape.certsrv.common.Constants;
 import com.netscape.certsrv.common.NameValuePairs;
 import com.netscape.certsrv.logging.AuditEvent;
 import com.netscape.certsrv.logging.ELogException;
-import com.netscape.certsrv.logging.ILogEvent;
-import com.netscape.certsrv.logging.ILogEventListener;
 import com.netscape.certsrv.logging.ILogger;
+import com.netscape.certsrv.logging.LogEvent;
+import com.netscape.certsrv.logging.LogEventListener;
 import com.netscape.certsrv.logging.LogSource;
 import com.netscape.certsrv.logging.SignedAuditEvent;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.apps.EngineConfig;
 import com.netscape.cmscore.base.ConfigStore;
+import com.netscape.cmscore.logging.Auditor;
+import com.netscape.cmscore.logging.LoggerConfig;
 
 import netscape.ldap.client.JDAPAVA;
 import netscape.ldap.client.JDAPFilter;
@@ -95,27 +98,9 @@ import netscape.ldap.client.JDAPFilterSubString;
  *
  * @version $Revision$, $Date$
  **/
-public class LogFile implements ILogEventListener, IExtendedPluginInfo {
+public class LogFile extends LogEventListener implements IExtendedPluginInfo {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(LogFile.class);
-    private static Logger signedAuditLogger = SignedAuditLogger.getLogger();
-
-    public static final String PROP_TYPE = "type";
-    public static final String PROP_REGISTER = "register";
-    public static final String PROP_ON = "enable";
-    public static final String PROP_TRACE = "trace";
-    public static final String PROP_SIGNED_AUDIT_LOG_SIGNING = "logSigning";
-    public static final String PROP_SIGNED_AUDIT_CERT_NICKNAME =
-                              "signedAuditCertNickname";
-    public static final String PROP_SIGNED_AUDIT_SELECTED_EVENTS = "events";
-    public static final String PROP_SIGNED_AUDIT_MANDATORY_EVENTS = "mandatory.events";
-    public static final String PROP_SIGNED_AUDIT_FILTERS = "filters";
-
-    public static final String PROP_LEVEL = "level";
-    static final String PROP_FILE_NAME = "fileName";
-    static final String PROP_LAST_HASH_FILE_NAME = "lastHashFileName";
-    static final String PROP_BUFFER_SIZE = "bufferSize";
-    static final String PROP_FLUSH_INTERVAL = "flushInterval";
 
     private final static String LOG_SIGNED_AUDIT_EXCEPTION =
                                "LOG_SIGNED_AUDIT_EXCEPTION_1";
@@ -131,29 +116,19 @@ public class LogFile implements ILogEventListener, IExtendedPluginInfo {
     protected SimpleDateFormat mLogFileDateFormat = new SimpleDateFormat(DATE_PATTERN);
 
     /**
-     * The default output stream buffer size in bytes
-     */
-    static final int BUFFER_SIZE = 512;
-
-    /**
-     * The default output flush interval in seconds
-     */
-    static final int FLUSH_INTERVAL = 5;
-
-    /**
      * The log file
      */
-    protected File mFile = null;
+    protected File mFile;
 
     /**
      * The log file name
      */
-    protected String mFileName = null;
+    protected String mFileName;
 
     /**
      * The log file output stream
      */
-    protected BufferedWriter mLogWriter = null;
+    protected BufferedWriter mLogWriter;
 
     /**
      * The log date entry format pattern
@@ -178,12 +153,12 @@ public class LogFile implements ILogEventListener, IExtendedPluginInfo {
     /**
      * The output buffer size in bytes
      */
-    protected int mBufferSize = BUFFER_SIZE;
+    protected int mBufferSize = LoggerConfig.DEFAULT_BUFFER_SIZE;
 
     /**
      * The output buffer flush interval
      */
-    protected int mFlushInterval = FLUSH_INTERVAL;
+    protected int mFlushInterval = LoggerConfig.DEFAULT_FLUSH_INTERVAL;
 
     /**
      * The number of unflushed bytes
@@ -193,7 +168,7 @@ public class LogFile implements ILogEventListener, IExtendedPluginInfo {
     /**
      * The output buffer flush interval thread
      */
-    private Thread mFlushThread = null;
+    private Thread mFlushThread;
 
     /**
      * The mandatory log event types
@@ -213,7 +188,7 @@ public class LogFile implements ILogEventListener, IExtendedPluginInfo {
     /**
      * The eventType that this log is triggered
      */
-    protected String mType = null;
+    protected String mType;
 
     /**
      * The log is turned on/off
@@ -248,6 +223,9 @@ public class LogFile implements ILogEventListener, IExtendedPluginInfo {
      */
     protected long mLevel = 1;
 
+    private PrivateKey mSigningKey;
+    private Signature mSignature;
+
     /**
      * Constructor for a LogFile.
      *
@@ -256,57 +234,55 @@ public class LogFile implements ILogEventListener, IExtendedPluginInfo {
     }
 
     @Override
-    public void init(ISubsystem owner, ConfigStore config) throws EBaseException {
+    public void init(Subsystem owner, LoggerConfig config) throws EBaseException {
         mConfig = config;
 
         try {
-            mOn = config.getBoolean(PROP_ON, true);
+            mOn = config.getEnable();
         } catch (EBaseException e) {
             throw new ELogException(CMS.getUserMessage("CMS_BASE_GET_PROPERTY_FAILED",
-                    config.getName() + "." + PROP_ON));
+                    config.getName() + "." + LoggerConfig.ENABLE));
         }
 
         try {
-            mLogSigning = config.getBoolean(PROP_SIGNED_AUDIT_LOG_SIGNING,
-                                            false);
+            mLogSigning = config.getLogSigning();
         } catch (EBaseException e) {
             throw new ELogException(CMS.getUserMessage("CMS_BASE_GET_PROPERTY_FAILED",
-                    config.getName() + "." + PROP_SIGNED_AUDIT_LOG_SIGNING));
+                    config.getName() + "." + LoggerConfig.LOG_SIGNING));
         }
 
         if (mOn && mLogSigning) {
             try {
-                mSAuditCertNickName = config.getString(
-                                          PROP_SIGNED_AUDIT_CERT_NICKNAME);
+                mSAuditCertNickName = config.getSignedAuditCertNickname();
                 logger.debug("LogFile: audit log signing enabled. signedAuditCertNickname: " + mSAuditCertNickName);
             } catch (EBaseException e) {
                 throw new ELogException(CMS.getUserMessage("CMS_BASE_GET_PROPERTY_FAILED",
                         config.getName() + "."
-                                         + PROP_SIGNED_AUDIT_CERT_NICKNAME));
+                                         + LoggerConfig.CERT_NICKNAME));
             }
             if (mSAuditCertNickName == null ||
                     mSAuditCertNickName.trim().equals("")) {
                 throw new ELogException(CMS.getUserMessage(
                         "CMS_BASE_GET_PROPERTY_FAILED",
                         config.getName() + "."
-                                + PROP_SIGNED_AUDIT_CERT_NICKNAME));
+                                + LoggerConfig.CERT_NICKNAME));
             }
         }
 
         // mandatory events
-        String mandatoryEventsList = config.getString(PROP_SIGNED_AUDIT_MANDATORY_EVENTS, "");
+        String mandatoryEventsList = config.getMandatoryEvents();
         for (String event : StringUtils.split(mandatoryEventsList, ", ")) {
             mandatoryEvents.add(event);
         }
 
         // selected events
-        String selectedEventsList = config.getString(PROP_SIGNED_AUDIT_SELECTED_EVENTS, "");
+        String selectedEventsList = config.getSelectedEvents();
         for (String event : StringUtils.split(selectedEventsList, ", ")) {
             selectedEvents.add(event);
         }
 
         logger.debug("Event filters:");
-        ConfigStore filterStore = config.getSubStore(PROP_SIGNED_AUDIT_FILTERS, ConfigStore.class);
+        ConfigStore filterStore = config.getFilters();
         for (Enumeration<String> e = filterStore.getPropertyNames(); e.hasMoreElements(); ) {
             String eventType = e.nextElement();
 
@@ -329,18 +305,19 @@ public class LogFile implements ILogEventListener, IExtendedPluginInfo {
         // subsequent component initialization are signed properly
         if (mOn && mLogSigning) {
 
+            Auditor auditor = engine.getAuditor();
             try {
                 logger.debug("LogFile: setting up log signing");
                 setupSigning();
 
-                signedAuditLogger.log(CMS.getLogMessage(
+                auditor.log(CMS.getLogMessage(
                         AuditEvent.AUDIT_LOG_STARTUP,
                         ILogger.SYSTEM_UID,
                         ILogger.SUCCESS));
 
             } catch (EBaseException e) {
-
-                signedAuditLogger.log(CMS.getLogMessage(
+                logger.error("Unable to set up log signing: " + e.getMessage(), e);
+                auditor.log(CMS.getLogMessage(
                         AuditEvent.AUDIT_LOG_STARTUP,
                         ILogger.SYSTEM_UID,
                         ILogger.FAILURE));
@@ -400,7 +377,7 @@ public class LogFile implements ILogEventListener, IExtendedPluginInfo {
 
     private static boolean mInSignedAuditLogFailureMode = false;
 
-    private static synchronized void shutdownCMS() {
+    private synchronized void shutdownCMS() {
         if (mInSignedAuditLogFailureMode == false) {
 
             // Set signed audit log failure mode true
@@ -410,7 +387,6 @@ public class LogFile implements ILogEventListener, IExtendedPluginInfo {
 
             logger.error("LogFile: Disabling subsystem due to signed logging failure");
 
-            CMSEngine engine = CMS.getCMSEngine();
             engine.disableSubsystem();
         }
     }
@@ -420,9 +396,8 @@ public class LogFile implements ILogEventListener, IExtendedPluginInfo {
      *
      * @param config The property config store to find values in
      */
-    public void init(ConfigStore config) throws IOException, EBaseException {
+    public void init(LoggerConfig config) throws IOException, EBaseException {
 
-        CMSEngine engine = CMS.getCMSEngine();
         EngineConfig cs = engine.getConfig();
 
         String fileName = null;
@@ -431,34 +406,34 @@ public class LogFile implements ILogEventListener, IExtendedPluginInfo {
 
         mConfig = config;
 
-        mTrace = config.getBoolean(PROP_TRACE, false);
-        mType = config.getString(PROP_TYPE, "system");
-        mRegister = config.getBoolean(PROP_REGISTER, true);
+        mTrace = config.getTrace();
+        mType = config.getType();
+        mRegister = config.getRegister();
 
         if (mOn) {
             if (mRegister) {
-                Logger.getLogger().getLogQueue().addLogEventListener(this);
+                LogQueue.getInstance().addLogEventListener(this);
             }
         } else {
             // shutdown the listener, remove the listener
             if (mRegister) {
-                Logger.getLogger().getLogQueue().removeLogEventListener(this);
+                LogQueue.getInstance().removeLogEventListener(this);
                 shutdown();
             }
         }
 
-        mLevel = config.getInteger(PROP_LEVEL, 3);
+        mLevel = config.getLevel();
 
         try {
-            String subsystem = cs.getType().toLowerCase();
-            String instID = cs.getInstanceID();
+            String subsystem = engine.getID();
+            String instID = CMS.getInstanceID();
 
             // build the default signedAudit file name
             signedAuditDefaultFileName = subsystem + "_" + instID + "_" + "audit";
 
         } catch (Exception e2) {
             String message = CMS.getUserMessage("CMS_BASE_GET_PROPERTY_FAILED",
-                    config.getName() + "." + PROP_FILE_NAME);
+                    config.getName() + "." + LoggerConfig.FILE_NAME);
             logger.error("LogFile: " + message + ": " + e2.getMessage(), e2);
             throw new ELogException(message, e2);
         }
@@ -478,17 +453,16 @@ public class LogFile implements ILogEventListener, IExtendedPluginInfo {
         }
 
         try {
-            fileName = config.getString(PROP_FILE_NAME, defaultFileName);
+            fileName = config.getFilename(defaultFileName);
         } catch (EBaseException e) {
             String message = CMS.getUserMessage("CMS_BASE_GET_PROPERTY_FAILED",
-                    config.getName() + "." + PROP_FILE_NAME);
+                    config.getName() + "." + LoggerConfig.FILE_NAME);
             logger.error("LogFile: " + message + ": " + e.getMessage(), e);
             throw new ELogException(message, e);
         }
 
         if (mOn) {
-            init(fileName, config.getInteger(PROP_BUFFER_SIZE, BUFFER_SIZE),
-                    config.getInteger(PROP_FLUSH_INTERVAL, FLUSH_INTERVAL));
+            init(fileName, config.getBufferSize(), config.getFlushInterval());
         }
     }
 
@@ -519,46 +493,45 @@ public class LogFile implements ILogEventListener, IExtendedPluginInfo {
         open();
     }
 
-    private PrivateKey mSigningKey = null;
-    private Signature mSignature = null;
-
     private void setupSigning() throws EBaseException {
         try {
 
-            Provider[] providers = java.security.Security.getProviders();
-            int ps = providers.length;
-            for (int i = 0; i < ps; i++) {
-                logger.debug("LogFile: provider " + i + "= " + providers[i].getName());
+            logger.debug("LogFile: Security providers:");
+            for (Provider provider : Security.getProviders()) {
+                logger.debug("LogFile: - " + provider.getName());
             }
 
             CryptoManager cm = CryptoManager.getInstance();
 
-            // find CertServer's private key
+            logger.debug("LogFile: Loading signing cert: " + mSAuditCertNickName);
             X509Certificate cert = cm.findCertByNickname(mSAuditCertNickName);
-            if (cert != null) {
-                logger.debug("LogFile: setupSignig(): found cert:" + mSAuditCertNickName);
-            } else {
-                logger.warn("LogFile: setupSignig(): cert not found:" + mSAuditCertNickName);
-            }
-            mSigningKey = cm.findPrivKeyByCert(cert);
 
-            String sigAlgorithm;
-            if (mSigningKey.getAlgorithm().equalsIgnoreCase("RSA")) {
-                sigAlgorithm = "SHA-256/RSA";
-            } else if (mSigningKey.getAlgorithm().equalsIgnoreCase("EC")) {
-                sigAlgorithm = "SHA-256/EC";
+            if (cert == null) {
+                throw new ObjectNotFoundException("Certificate not found: " + mSAuditCertNickName);
+            }
+
+            mSigningKey = cm.findPrivKeyByCert(cert);
+            String keyAlgorithm = mSigningKey.getAlgorithm();
+            String signatureAlgorithm;
+
+            if (keyAlgorithm.equalsIgnoreCase("RSA")) {
+                signatureAlgorithm = "SHA-256/RSA";
+
+            } else if (keyAlgorithm.equalsIgnoreCase("EC")) {
+                signatureAlgorithm = "SHA-256/EC";
+
+            } else if (keyAlgorithm.equalsIgnoreCase("ML-DSA")) {
+                signatureAlgorithm = keyAlgorithm;
+
             } else {
-                throw new NoSuchAlgorithmException("Unknown private key type");
+                throw new NoSuchAlgorithmException("Unsupported signing key algorithm: " + keyAlgorithm);
             }
 
             CryptoToken savedToken = cm.getThreadToken();
             try {
-                CryptoToken keyToken =
-                        ((org.mozilla.jss.pkcs11.PK11PrivKey) mSigningKey)
-                                .getOwningToken();
+                CryptoToken keyToken = ((PK11PrivKey) mSigningKey).getOwningToken();
                 cm.setThreadToken(keyToken);
-                mSignature = java.security.Signature.getInstance(sigAlgorithm,
-                        CRYPTO_PROVIDER);
+                mSignature = Signature.getInstance(signatureAlgorithm, CRYPTO_PROVIDER);
             } finally {
                 cm.setThreadToken(savedToken);
             }
@@ -600,18 +573,23 @@ public class LogFile implements ILogEventListener, IExtendedPluginInfo {
         }
     }
 
-    private static void setupSigningFailure(String logMessageCode, Exception e)
+    private void setupSigningFailure(String logMessageCode, Exception e)
             throws EBaseException {
+
+        String message = logMessageCode;
         try {
-            System.err.println(CMS.getLogMessage(logMessageCode));
+            message = CMS.getLogMessage(logMessageCode);
+            System.err.println(message);
         } catch (Exception e2) {
             // don't allow an exception while printing to the console
             // prevent us from running the rest of this function.
             e2.printStackTrace();
         }
-        e.printStackTrace();
+        logger.error(message + ": " + e.getMessage(), e);
+
         shutdownCMS();
-        throw new EBaseException(e.toString());
+
+        throw new EBaseException(message + ": " + e.getMessage(), e);
     }
 
     /**
@@ -678,6 +656,7 @@ public class LogFile implements ILogEventListener, IExtendedPluginInfo {
             return;
         }
 
+        Auditor auditor = engine.getAuditor();
         sigBytes = mSignature.sign();
         mSignature.initSign(mSigningKey);
 
@@ -693,7 +672,7 @@ public class LogFile implements ILogEventListener, IExtendedPluginInfo {
                 ILogger.SUCCESS,
                 base64Encode(sigBytes));
 
-        ILogEvent ev = signedAuditLogger.create(
+        LogEvent ev = auditor.create(
                 ILogger.LL_SECURITY,
                 auditMessage,
                 o,
@@ -703,16 +682,16 @@ public class LogFile implements ILogEventListener, IExtendedPluginInfo {
     }
 
     private static String getLastSignature(File f) throws IOException {
-        BufferedReader r = new BufferedReader(new FileReader(f));
-        String lastSig = null;
-        String curLine = null;
-        while ((curLine = r.readLine()) != null) {
-            if (curLine.indexOf("AUDIT_LOG_SIGNING") != -1) {
-                lastSig = curLine;
+        try (BufferedReader r = new BufferedReader(new FileReader(f))) {
+            String lastSig = null;
+            String curLine = null;
+            while ((curLine = r.readLine()) != null) {
+                if (curLine.indexOf("AUDIT_LOG_SIGNING") != -1) {
+                    lastSig = curLine;
+                }
             }
+            return lastSig;
         }
-        r.close();
-        return lastSig;
     }
 
     /**
@@ -825,6 +804,7 @@ public class LogFile implements ILogEventListener, IExtendedPluginInfo {
 
         logger.info("Destroying LogFile(" + mFileName + ")");
 
+        Auditor auditor = engine.getAuditor();
         String auditMessage = null;
 
         setFlushInterval(0);
@@ -835,7 +815,7 @@ public class LogFile implements ILogEventListener, IExtendedPluginInfo {
                            ILogger.SYSTEM_UID,
                            ILogger.SUCCESS);
 
-        signedAuditLogger.log(auditMessage);
+        auditor.log(auditMessage);
 
         close();
     }
@@ -906,7 +886,7 @@ public class LogFile implements ILogEventListener, IExtendedPluginInfo {
      *
      * @param event The log event
      */
-    protected synchronized void doLog(ILogEvent event) throws ELogException {
+    protected synchronized void doLog(LogEvent event) throws ELogException {
         doLog(event, false);
     }
 
@@ -920,7 +900,7 @@ public class LogFile implements ILogEventListener, IExtendedPluginInfo {
      * by subclasses, so you can call it and know that it will do exactly
      * what you see below.
      */
-    private synchronized void doLog(ILogEvent event, boolean noFlush)
+    private synchronized void doLog(LogEvent event, boolean noFlush)
             throws ELogException {
 
         String entry = logEvt2String(event);
@@ -937,105 +917,104 @@ public class LogFile implements ILogEventListener, IExtendedPluginInfo {
             }
             throw new ELogException(message);
 
-        } else {
-            try {
-                mLogWriter.write(entry, 0/*offset*/, entry.length());
+        }
+        try {
+            mLogWriter.write(entry, 0/*offset*/, entry.length());
 
-                if (mLogSigning == true) {
-                    if (mSignature != null) {
-                        // include newline for calculating MAC
-                        mSignature.update(entry.getBytes("UTF-8"));
-                    } else {
-                        logger.warn("LogFile: missing audit log signature");
-                    }
+            if (mLogSigning == true) {
+                if (mSignature != null) {
+                    // include newline for calculating MAC
+                    mSignature.update(entry.getBytes("UTF-8"));
+                } else {
+                    logger.warn("LogFile: missing audit log signature");
                 }
-                if (mTrace) {
-                    CharArrayWriter cw = new CharArrayWriter(200);
-                    PrintWriter pw = new PrintWriter(cw);
-                    Exception e = new Exception();
-                    e.printStackTrace(pw);
-                    char[] c = cw.toCharArray();
-                    cw.close();
-                    pw.close();
+            }
+            if (mTrace) {
+                CharArrayWriter cw = new CharArrayWriter(200);
+                PrintWriter pw = new PrintWriter(cw);
+                Exception e = new Exception();
+                e.printStackTrace(pw);
+                char[] c = cw.toCharArray();
+                cw.close();
+                pw.close();
 
-                    CharArrayReader cr = new CharArrayReader(c);
-                    LineNumberReader lr = new LineNumberReader(cr);
+                CharArrayReader cr = new CharArrayReader(c);
+                LineNumberReader lr = new LineNumberReader(cr);
 
-                    String text = null;
-                    String method = null;
-                    String fileAndLine = null;
-                    if (lr.ready()) {
+                String text = null;
+                String method = null;
+                String fileAndLine = null;
+                if (lr.ready()) {
+                    text = lr.readLine();
+                    do {
                         text = lr.readLine();
-                        do {
-                            text = lr.readLine();
-                        } while (text.indexOf("logging") != -1);
-                        int p = text.indexOf("(");
-                        fileAndLine = text.substring(p);
+                    } while (text.indexOf("logging") != -1);
+                    int p = text.indexOf("(");
+                    fileAndLine = text.substring(p);
 
-                        String classandmethod = text.substring(0, p);
-                        int q = classandmethod.lastIndexOf(".");
-                        method = classandmethod.substring(q + 1);
-                        mLogWriter.write(fileAndLine, 0/*offset*/, fileAndLine.length());
-                        mLogWriter.write(" ", 0/*offset*/, " ".length());
-                        mLogWriter.write(method, 0/*offset*/, method.length());
-                    }
+                    String classandmethod = text.substring(0, p);
+                    int q = classandmethod.lastIndexOf(".");
+                    method = classandmethod.substring(q + 1);
+                    mLogWriter.write(fileAndLine, 0/*offset*/, fileAndLine.length());
+                    mLogWriter.write(" ", 0/*offset*/, " ".length());
+                    mLogWriter.write(method, 0/*offset*/, method.length());
                 }
-                mLogWriter.newLine();
+            }
+            mLogWriter.newLine();
 
-                if (mLogSigning == true) {
-                    if (mSignature != null) {
-                        mSignature.update(LINE_SEP_BYTE);
-                    } else {
-                        logger.warn("LogFile: missing audit log signature");
-                    }
-                }
-
-            } catch (IOException e) {
-                String message = CMS.getUserMessage("CMS_LOG_WRITE_FAILED", mFileName, entry, e.getMessage());
-                logger.error("LogFile: " + message);
-                System.err.println(message);
-                if (mLogSigning) {
-                    // Failed to write to audit log, shut down CMS
-                    e.printStackTrace();
-                    shutdownCMS();
-                }
-
-            } catch (IllegalStateException e) {
-                String message = CMS.getLogMessage(LOG_SIGNED_AUDIT_EXCEPTION, e.getMessage());
-                logger.error("LogFile: " + message, e);
-                System.err.println(Thread.currentThread().getName() + ": " + message);
-
-            } catch (GeneralSecurityException gse) {
-                // DJN: handle error
-                String message = CMS.getLogMessage(LOG_SIGNED_AUDIT_EXCEPTION, gse.getMessage());
-                logger.error("LogFile: " + message, gse);
-                System.err.println(Thread.currentThread().getName() + ": " + message);
-
-            } catch (Exception ee) { // Make darn sure we got everything
-                String message = CMS.getLogMessage(LOG_SIGNED_AUDIT_EXCEPTION, ee.getMessage());
-                logger.error("LogFile: " + message, ee);
-                System.err.println(Thread.currentThread().getName() + ": " + message);
-
-                if (mLogSigning) {
-                    // Failed to write to audit log, shut down CMS
-                    ee.printStackTrace();
-                    shutdownCMS();
+            if (mLogSigning == true) {
+                if (mSignature != null) {
+                    mSignature.update(LINE_SEP_BYTE);
+                } else {
+                    logger.warn("LogFile: missing audit log signature");
                 }
             }
 
-            // XXX
-            // Although length will be in Unicode dual-bytes, the PrintWriter
-            // will only print out 1 byte per character.  I suppose this could
-            // be dependent on the encoding of your log file, but it ain't that
-            // smart yet.  Also, add one for the newline. (hmm, on NT, CR+LF)
-            int nBytes = entry.length() + 1;
-
-            mBytesWritten += nBytes;
-            mBytesUnflushed += nBytes;
-
-            if (mBufferSize > 0 && mBytesUnflushed > mBufferSize && !noFlush) {
-                flush();
+        } catch (IOException e) {
+            String message = CMS.getUserMessage("CMS_LOG_WRITE_FAILED", mFileName, entry, e.getMessage());
+            logger.error("LogFile: " + message);
+            System.err.println(message);
+            if (mLogSigning) {
+                // Failed to write to audit log, shut down CMS
+                e.printStackTrace();
+                shutdownCMS();
             }
+
+        } catch (IllegalStateException e) {
+            String message = CMS.getLogMessage(LOG_SIGNED_AUDIT_EXCEPTION, e.getMessage());
+            logger.error("LogFile: " + message, e);
+            System.err.println(Thread.currentThread().getName() + ": " + message);
+
+        } catch (GeneralSecurityException gse) {
+            // DJN: handle error
+            String message = CMS.getLogMessage(LOG_SIGNED_AUDIT_EXCEPTION, gse.getMessage());
+            logger.error("LogFile: " + message, gse);
+            System.err.println(Thread.currentThread().getName() + ": " + message);
+
+        } catch (Exception ee) { // Make darn sure we got everything
+            String message = CMS.getLogMessage(LOG_SIGNED_AUDIT_EXCEPTION, ee.getMessage());
+            logger.error("LogFile: " + message, ee);
+            System.err.println(Thread.currentThread().getName() + ": " + message);
+
+            if (mLogSigning) {
+                // Failed to write to audit log, shut down CMS
+                ee.printStackTrace();
+                shutdownCMS();
+            }
+        }
+
+        // XXX
+        // Although length will be in Unicode dual-bytes, the PrintWriter
+        // will only print out 1 byte per character.  I suppose this could
+        // be dependent on the encoding of your log file, but it ain't that
+        // smart yet.  Also, add one for the newline. (hmm, on NT, CR+LF)
+        int nBytes = entry.length() + 1;
+
+        mBytesWritten += nBytes;
+        mBytesUnflushed += nBytes;
+
+        if (mBufferSize > 0 && mBytesUnflushed > mBufferSize && !noFlush) {
+            flush();
         }
     }
 
@@ -1045,7 +1024,7 @@ public class LogFile implements ILogEventListener, IExtendedPluginInfo {
      * @param ev The event to be logged.
      */
     @Override
-    public void log(ILogEvent ev) throws ELogException {
+    public void log(LogEvent ev) throws ELogException {
 
         if (!mOn || mLevel > ev.getLevel()) {
             return;
@@ -1224,14 +1203,12 @@ public class LogFile implements ILogEventListener, IExtendedPluginInfo {
         return !eval(event, f);
     }
 
-    public String logEvt2String(ILogEvent ev) {
+    public String logEvt2String(LogEvent ev) {
         String entry = null;
 
         // Hmm.. multiple threads could hit this and reset the time.
         // Do we care?
         mDate.setTime(ev.getTimeStamp());
-
-        CMSEngine engine = CMS.getCMSEngine();
 
         // XXX
         // This should follow the Common Log Format which still needs
@@ -1504,21 +1481,21 @@ public class LogFile implements ILogEventListener, IExtendedPluginInfo {
     public Vector<String> getDefaultParams() {
         Vector<String> v = new Vector<>();
 
-        v.addElement(PROP_TYPE + "=");
-        v.addElement(PROP_ON + "=");
-        v.addElement(PROP_LEVEL + "=");
-        v.addElement(PROP_FILE_NAME + "=");
-        v.addElement(PROP_BUFFER_SIZE + "=");
-        v.addElement(PROP_FLUSH_INTERVAL + "=");
+        v.addElement(LoggerConfig.TYPE + "=");
+        v.addElement(LoggerConfig.ENABLE + "=");
+        v.addElement(LoggerConfig.LEVEL + "=");
+        v.addElement(LoggerConfig.FILE_NAME + "=");
+        v.addElement(LoggerConfig.BUFFER_SIZE + "=");
+        v.addElement(LoggerConfig.FLUSH_INTERVAL + "=");
 
         // needs to find a way to determine what type you want. if this
         // is not for the signed audit type, then we should not show the
         // following parameters.
         //if( mType.equals( ILogger.PROP_SIGNED_AUDIT ) ) {
-        v.addElement(PROP_SIGNED_AUDIT_LOG_SIGNING + "=");
-        v.addElement(PROP_SIGNED_AUDIT_CERT_NICKNAME + "=");
-        v.addElement(PROP_SIGNED_AUDIT_MANDATORY_EVENTS + "=");
-        v.addElement(PROP_SIGNED_AUDIT_SELECTED_EVENTS + "=");
+        v.addElement(LoggerConfig.LOG_SIGNING + "=");
+        v.addElement(LoggerConfig.CERT_NICKNAME + "=");
+        v.addElement(LoggerConfig.MANDATORY_EVENTS + "=");
+        v.addElement(LoggerConfig.SELECTED_EVENTS + "=");
         //}
 
         return v;
@@ -1531,49 +1508,49 @@ public class LogFile implements ILogEventListener, IExtendedPluginInfo {
         try {
 
             if (mType == null) {
-                v.addElement(PROP_TYPE + "=");
+                v.addElement(LoggerConfig.TYPE + "=");
             } else {
-                v.addElement(PROP_TYPE + "=" +
-                        mConfig.getString(PROP_TYPE));
+                v.addElement(LoggerConfig.TYPE + "=" +
+                        mConfig.getString(LoggerConfig.TYPE));
             }
-            v.addElement(PROP_ON + "=" + String.valueOf(mOn));
+            v.addElement(LoggerConfig.ENABLE + "=" + String.valueOf(mOn));
             if (mLevel == 0)
-                v.addElement(PROP_LEVEL + "=" + ILogger.LL_DEBUG_STRING);
+                v.addElement(LoggerConfig.LEVEL + "=" + ILogger.LL_DEBUG_STRING);
             else if (mLevel == 1)
-                v.addElement(PROP_LEVEL + "=" + ILogger.LL_INFO_STRING);
+                v.addElement(LoggerConfig.LEVEL + "=" + ILogger.LL_INFO_STRING);
             else if (mLevel == 2)
-                v.addElement(PROP_LEVEL + "=" + ILogger.LL_WARN_STRING);
+                v.addElement(LoggerConfig.LEVEL + "=" + ILogger.LL_WARN_STRING);
             else if (mLevel == 3)
-                v.addElement(PROP_LEVEL + "=" + ILogger.LL_FAILURE_STRING);
+                v.addElement(LoggerConfig.LEVEL + "=" + ILogger.LL_FAILURE_STRING);
             else if (mLevel == 4)
-                v.addElement(PROP_LEVEL + "=" + ILogger.LL_MISCONF_STRING);
+                v.addElement(LoggerConfig.LEVEL + "=" + ILogger.LL_MISCONF_STRING);
             else if (mLevel == 5)
-                v.addElement(PROP_LEVEL + "=" + ILogger.LL_CATASTRPHE_STRING);
+                v.addElement(LoggerConfig.LEVEL + "=" + ILogger.LL_CATASTRPHE_STRING);
             else if (mLevel == 6)
-                v.addElement(PROP_LEVEL + "=" + ILogger.LL_SECURITY_STRING);
+                v.addElement(LoggerConfig.LEVEL + "=" + ILogger.LL_SECURITY_STRING);
 
             if (mFileName == null) {
-                v.addElement(PROP_FILE_NAME + "=");
+                v.addElement(LoggerConfig.FILE_NAME + "=");
             } else {
-                v.addElement(PROP_FILE_NAME + "=" +
+                v.addElement(LoggerConfig.FILE_NAME + "=" +
                         mFileName);
             }
-            v.addElement(PROP_BUFFER_SIZE + "=" + mBufferSize);
-            v.addElement(PROP_FLUSH_INTERVAL + "=" + mFlushInterval / 1000);
+            v.addElement(LoggerConfig.BUFFER_SIZE + "=" + mBufferSize);
+            v.addElement(LoggerConfig.FLUSH_INTERVAL + "=" + mFlushInterval / 1000);
 
             if ((mType != null) && mType.equals(ILogger.PROP_SIGNED_AUDIT)) {
-                v.addElement(PROP_SIGNED_AUDIT_LOG_SIGNING + "="
+                v.addElement(LoggerConfig.LOG_SIGNING + "="
                             + String.valueOf(mLogSigning));
 
                 if (mSAuditCertNickName == null) {
-                    v.addElement(PROP_SIGNED_AUDIT_CERT_NICKNAME + "=");
+                    v.addElement(LoggerConfig.CERT_NICKNAME + "=");
                 } else {
-                    v.addElement(PROP_SIGNED_AUDIT_CERT_NICKNAME + "="
+                    v.addElement(LoggerConfig.CERT_NICKNAME + "="
                                 + mSAuditCertNickName);
                 }
 
-                v.addElement(PROP_SIGNED_AUDIT_MANDATORY_EVENTS + "=" + StringUtils.join(mandatoryEvents, ","));
-                v.addElement(PROP_SIGNED_AUDIT_SELECTED_EVENTS + "=" + StringUtils.join(selectedEvents, ","));
+                v.addElement(LoggerConfig.MANDATORY_EVENTS + "=" + StringUtils.join(mandatoryEvents, ","));
+                v.addElement(LoggerConfig.SELECTED_EVENTS + "=" + StringUtils.join(selectedEvents, ","));
             }
         } catch (Exception e) {
         }
@@ -1584,10 +1561,10 @@ public class LogFile implements ILogEventListener, IExtendedPluginInfo {
     public String[] getExtendedPluginInfo() {
         if (mType.equals(ILogger.PROP_SIGNED_AUDIT)) {
             String[] params = {
-                    PROP_TYPE
+                    LoggerConfig.TYPE
                             + ";choice(transaction,signedAudit,system);The log event type this instance is listening to",
-                    PROP_ON + ";boolean;Turn on the listener",
-                    PROP_LEVEL + ";choice(" + ILogger.LL_DEBUG_STRING + "," +
+                    LoggerConfig.ENABLE + ";boolean;Turn on the listener",
+                    LoggerConfig.LEVEL + ";choice(" + ILogger.LL_DEBUG_STRING + "," +
                             ILogger.LL_INFO_STRING + "," +
                             ILogger.LL_WARN_STRING + "," +
                             ILogger.LL_FAILURE_STRING + "," +
@@ -1595,51 +1572,50 @@ public class LogFile implements ILogEventListener, IExtendedPluginInfo {
                             ILogger.LL_CATASTRPHE_STRING + "," +
                             ILogger.LL_SECURITY_STRING
                             + ");Only log message with level higher than this filter will be written by this listener",
-                    PROP_FILE_NAME + ";string;The name of the file the log is written to",
-                    PROP_BUFFER_SIZE + ";integer;The size of the buffer to receive log messages in kilobytes(KB)",
-                    PROP_FLUSH_INTERVAL
+                    LoggerConfig.FILE_NAME + ";string;The name of the file the log is written to",
+                    LoggerConfig.BUFFER_SIZE + ";integer;The size of the buffer to receive log messages in kilobytes(KB)",
+                    LoggerConfig.FLUSH_INTERVAL
                             + ";integer;The maximum time in seconds before the buffer is flushed to the file",
                     IExtendedPluginInfo.HELP_TOKEN +
                             ";configuration-logrules-logfile",
                     IExtendedPluginInfo.HELP_TEXT +
                             ";Write the log messages to a file",
-                    PROP_SIGNED_AUDIT_LOG_SIGNING +
+                    LoggerConfig.LOG_SIGNING +
                             ";boolean;Enable audit logs to be signed",
-                    PROP_SIGNED_AUDIT_CERT_NICKNAME +
+                    LoggerConfig.CERT_NICKNAME +
                             ";string;The nickname of the certificate to be used to sign audit logs",
-                    PROP_SIGNED_AUDIT_MANDATORY_EVENTS +
+                    LoggerConfig.MANDATORY_EVENTS +
                             ";string;A comma-separated list of strings used to specify mandatory signed audit log events",
-                    PROP_SIGNED_AUDIT_SELECTED_EVENTS +
+                    LoggerConfig.SELECTED_EVENTS +
                             ";string;A comma-separated list of strings used to specify selected signed audit log events"
             };
 
             return params;
-        } else {
-            // mType.equals( ILogger.PROP_AUDIT )  ||
-            // mType.equals( ILogger.PROP_SYSTEM )
-            String[] params = {
-                    PROP_TYPE
-                            + ";choice(transaction,signedAudit,system);The log event type this instance is listening to",
-                    PROP_ON + ";boolean;Turn on the listener",
-                    PROP_LEVEL + ";choice(" + ILogger.LL_DEBUG_STRING + "," +
-                            ILogger.LL_INFO_STRING + "," +
-                            ILogger.LL_WARN_STRING + "," +
-                            ILogger.LL_FAILURE_STRING + "," +
-                            ILogger.LL_MISCONF_STRING + "," +
-                            ILogger.LL_CATASTRPHE_STRING + "," +
-                            ILogger.LL_SECURITY_STRING
-                            + ");Only log message with level higher than this filter will be written by this listener",
-                    PROP_FILE_NAME + ";string;The name of the file the log is written to",
-                    PROP_BUFFER_SIZE + ";integer;The size of the buffer to receive log messages in kilobytes(KB)",
-                    PROP_FLUSH_INTERVAL
-                            + ";integer;The maximum time in seconds before the buffer is flushed to the file",
-                    IExtendedPluginInfo.HELP_TOKEN +
-                            ";configuration-logrules-logfile",
-                    IExtendedPluginInfo.HELP_TEXT +
-                            ";Write the log messages to a file"
-            };
-
-            return params;
         }
+        // mType.equals( ILogger.PROP_AUDIT )  ||
+        // mType.equals( ILogger.PROP_SYSTEM )
+        String[] params = {
+                LoggerConfig.TYPE
+                        + ";choice(transaction,signedAudit,system);The log event type this instance is listening to",
+                LoggerConfig.ENABLE + ";boolean;Turn on the listener",
+                LoggerConfig.LEVEL + ";choice(" + ILogger.LL_DEBUG_STRING + "," +
+                        ILogger.LL_INFO_STRING + "," +
+                        ILogger.LL_WARN_STRING + "," +
+                        ILogger.LL_FAILURE_STRING + "," +
+                        ILogger.LL_MISCONF_STRING + "," +
+                        ILogger.LL_CATASTRPHE_STRING + "," +
+                        ILogger.LL_SECURITY_STRING
+                        + ");Only log message with level higher than this filter will be written by this listener",
+                LoggerConfig.FILE_NAME + ";string;The name of the file the log is written to",
+                LoggerConfig.BUFFER_SIZE + ";integer;The size of the buffer to receive log messages in kilobytes(KB)",
+                LoggerConfig.FLUSH_INTERVAL
+                        + ";integer;The maximum time in seconds before the buffer is flushed to the file",
+                IExtendedPluginInfo.HELP_TOKEN +
+                        ";configuration-logrules-logfile",
+                IExtendedPluginInfo.HELP_TEXT +
+                        ";Write the log messages to a file"
+        };
+
+        return params;
     }
 }

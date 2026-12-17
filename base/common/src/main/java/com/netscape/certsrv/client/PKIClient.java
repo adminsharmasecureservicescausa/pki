@@ -21,26 +21,41 @@ package com.netscape.certsrv.client;
 import java.io.File;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
-import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
 
-import javax.ws.rs.client.Entity;
-import javax.ws.rs.client.WebTarget;
-import javax.ws.rs.core.GenericType;
-import javax.ws.rs.core.MediaType;
-import javax.ws.rs.core.MultivaluedMap;
-import javax.ws.rs.core.Response;
-import javax.ws.rs.core.Response.Status.Family;
-import javax.ws.rs.core.Response.StatusType;
-
+import org.apache.http.Consts;
+import org.apache.http.HttpEntity;
+import org.apache.http.HttpStatus;
+import org.apache.http.NameValuePair;
+import org.apache.http.StatusLine;
+import org.apache.http.client.entity.EntityBuilder;
+import org.apache.http.client.entity.UrlEncodedFormEntity;
+import org.apache.http.client.methods.CloseableHttpResponse;
+import org.apache.http.client.methods.HttpDelete;
+import org.apache.http.client.methods.HttpGet;
+import org.apache.http.client.methods.HttpPatch;
+import org.apache.http.client.methods.HttpPost;
+import org.apache.http.client.methods.HttpPut;
+import org.apache.http.client.utils.URIBuilder;
+import org.apache.http.entity.ContentType;
+import org.apache.http.util.EntityUtils;
 import org.dogtagpki.common.Info;
 import org.dogtagpki.common.InfoClient;
-import org.jboss.resteasy.client.jaxrs.ProxyBuilder;
 import org.mozilla.jss.ssl.SSLCertificateApprovalCallback;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.netscape.certsrv.base.ClientConnectionException;
+import com.netscape.certsrv.base.MimeType;
 import com.netscape.certsrv.base.PKIException;
-import com.netscape.certsrv.util.CryptoProvider;
+import com.netscape.certsrv.base.ResourceNotFoundException;
+import com.netscape.certsrv.base.UnauthorizedException;
+import com.netscape.certsrv.util.JSONSerializer;
 
 
 public class PKIClient implements AutoCloseable {
@@ -51,35 +66,25 @@ public class PKIClient implements AutoCloseable {
 
     public ClientConfig config;
     public PKIConnection connection;
-    public MediaType messageFormat;
-    public CryptoProvider crypto;
+    public String apiVersion;
     public InfoClient infoClient;
     public Info info;
-
-    Collection<Integer> rejectedCertStatuses = new HashSet<>();
-    Collection<Integer> ignoredCertStatuses = new HashSet<>();
-
-    // List to prevent displaying the same warnings/errors again.
-    Collection<Integer> statuses = new HashSet<>();
+    public URI basicURI;
+    private String defaultMimeType;
 
     public PKIClient(ClientConfig config) throws Exception {
-        this(config, null, null);
+        this(config, null);
     }
 
-    public PKIClient(ClientConfig config, CryptoProvider crypto) throws Exception {
-        this(config, crypto, null);
+    public PKIClient(ClientConfig config, SSLCertificateApprovalCallback callback) throws Exception {
+        this(config, "v2", callback);
     }
 
-    public PKIClient(ClientConfig config, CryptoProvider crypto, SSLCertificateApprovalCallback callback) throws Exception {
+    public PKIClient(ClientConfig config, String apiVersion, SSLCertificateApprovalCallback callback) throws Exception {
         this.config = config;
-        this.crypto = crypto;
+        this.apiVersion = apiVersion;
 
         connection = new PKIConnection(config);
-
-        if (callback == null) {
-            callback = new PKICertificateApprovalCallback(this);
-        }
-
         connection.setCallback(callback);
 
         String messageFormat = config.getMessageFormat();
@@ -89,22 +94,15 @@ public class PKIClient implements AutoCloseable {
             throw new Error("Unsupported message format: " + messageFormat);
         }
 
-        this.messageFormat = MediaType.valueOf("application/" + messageFormat);
+        this.defaultMimeType = "application/" + messageFormat;
     }
 
-    public MediaType getMessageFormat() {
-        return messageFormat;
+    public String getAPIVersion() {
+        return apiVersion;
     }
 
-    public <T> T createProxy(String path, Class<T> clazz) throws Exception {
-
-        WebTarget target = connection.target(path);
-
-        ProxyBuilder<T> builder = ProxyBuilder.builder(clazz, target);
-        builder.defaultConsumes(messageFormat);
-        builder.defaultProduces(messageFormat);
-
-        return builder.build();
+    public String getDefaultMimeType() {
+        return defaultMimeType;
     }
 
     public String getSubsystem() {
@@ -114,77 +112,137 @@ public class PKIClient implements AutoCloseable {
     /**
     * Marshall request object with custom mapping if available.
     */
-   public Object marshall(Object request) throws Exception {
+   public String marshall(Object request) throws Exception {
 
        Class<?> clazz = request.getClass();
-
+       Object result = null;
        try {
-           if (MediaType.APPLICATION_XML_TYPE.isCompatible(messageFormat)) {
+           if (MimeType.APPLICATION_XML.equals(defaultMimeType)) {
                Method method = clazz.getMethod("toXML");
-               request = method.invoke(request);
+               result = method.invoke(request);
 
-           } else if (MediaType.APPLICATION_JSON_TYPE.isCompatible(messageFormat)) {
+           } else if (MimeType.APPLICATION_JSON.equals(defaultMimeType)) {
                Method method = clazz.getMethod("toJSON");
-               request = method.invoke(request);
+               result = method.invoke(request);
 
            } else {
-               throw new Exception("Unsupported request format: " + messageFormat);
+               throw new Exception("Unsupported request format: " + defaultMimeType);
            }
 
        } catch (NoSuchMethodException e) {
-           logger.info("PKIClient: " + clazz.getSimpleName() + " has no custom mapping for " + messageFormat);
+           logger.info("PKIClient: " + clazz.getSimpleName() + " has no custom mapping for " + defaultMimeType);
 
        } catch (Exception e) {
            logger.error("PKIClient: Unable to marshall request: " + e.getMessage(), e);
            throw e;
        }
 
-       return request;
+       if (result instanceof String res) {
+           return res;
+       }
+       return null;
    }
 
     /**
      * Unmarshall response object using custom mapping if available.
      */
-    public <T> T unmarshall(Response response, Class<T> clazz) throws Exception {
+    public <T> T unmarshall(HttpEntity entity, Class<T> clazz) throws Exception {
 
-        MediaType responseFormat = response.getMediaType();
+        if (entity == null) {
+            return null;
+        }
 
+        String response = EntityUtils.toString(entity, StandardCharsets.UTF_8);
+        if (response == null || response.isBlank()) {
+            return null;
+        }
+
+        if (clazz.isInstance(response)) {
+            return clazz.cast(response);
+        }
+        if (clazz.isInstance(response.getBytes())) {
+            return clazz.cast(response.getBytes());
+        }
+
+        String contentType = null;
+        if (entity.getContentType() != null) {
+            contentType = entity.getContentType().getValue().split(";")[0].trim();
+        }
         try {
-            if (MediaType.APPLICATION_XML_TYPE.isCompatible(responseFormat)) {
+            if (MimeType.APPLICATION_XML.equals(contentType)) {
                 Method method = clazz.getMethod("fromXML", String.class);
-                String xml = response.readEntity(String.class);
-                return (T) method.invoke(null, xml);
-
-            } else if (MediaType.APPLICATION_JSON_TYPE.isCompatible(responseFormat)) {
-                // TODO: support custom JSON mapping
-                // Method method = clazz.getMethod("fromJSON", String.class);
-                // String json = response.readEntity(String.class);
-                // return (T) method.invoke(null, json);
+                return (T) method.invoke(null, response);
             }
 
+            if (MimeType.APPLICATION_JSON.equals(contentType)) {
+                return JSONSerializer.fromJSON(response, clazz);
+            }
         } catch (NoSuchMethodException e) {
-            logger.info("PKIClient: " + clazz.getSimpleName() + " has no custom mapping for " + responseFormat);
+            logger.info("PKIClient: " + clazz.getSimpleName() + " has no custom mapping for " + entity.getContentType());
 
         } catch (Exception e) {
             logger.error("PKIClient: Unable to unmarshall response: " + e.getMessage(), e);
             throw e;
         }
-
-        return response.readEntity(clazz);
+        return null;
     }
 
-    public void handleErrorResponse(Response response) throws Exception {
+    public <T> Collection<T> unmarshallCollection(HttpEntity entity, Class<T> clazz) throws Exception {
 
-        MediaType contentType = response.getMediaType();
-
-        if (!MediaType.APPLICATION_XML_TYPE.isCompatible(contentType)
-                && !MediaType.APPLICATION_JSON_TYPE.isCompatible(contentType)) {
-
-            StatusType status = response.getStatusInfo();
-            throw new PKIException(status.getStatusCode(), status.getReasonPhrase());
+        if (entity == null) {
+            return null;
         }
 
-        PKIException.Data data = unmarshall(response, PKIException.Data.class);
+        String response = EntityUtils.toString(entity);
+
+        String contentType = null;
+        if (entity.getContentType() != null) {
+            contentType = entity.getContentType().getValue().split(";")[0].trim();
+        }
+        try {
+            if (MimeType.APPLICATION_XML.equals(contentType)) {
+                //TODO: Add the mapping after fix XML generation  on server side
+//                Method method = clazz.getMethod("fromXML", String.class);
+//                return (T) method.invoke(null, response);
+            }
+
+            if (MimeType.APPLICATION_JSON.equals(contentType)) {
+                ObjectMapper mapper = new ObjectMapper();
+                return mapper.readValue(response, mapper.getTypeFactory().constructCollectionType(ArrayList.class, clazz));
+            }
+//        } catch (NoSuchMethodException e) {
+//            logger.info("PKIClient: " + collectClazz.getSimpleName() + " has no custom mapping for " + entity.getContentType());
+        } catch (Exception e) {
+            logger.error("PKIClient: Unable to unmarshall response: " + e.getMessage(), e);
+            throw e;
+        }
+
+        return null;
+    }
+
+    public void handleErrorResponse(CloseableHttpResponse httpResp) throws Exception {
+        HttpEntity entity = httpResp.getEntity();
+        String contentType = null;
+        if (entity != null && entity.getContentType() != null) {
+            contentType = entity.getContentType().getValue().split(";")[0].trim();
+        }
+
+        if (entity == null ||
+                (!MimeType.APPLICATION_XML.equals(contentType) &&
+                        !MimeType.APPLICATION_JSON.equals(contentType))) {
+
+            StatusLine status = httpResp.getStatusLine();
+            switch (status.getStatusCode()) {
+            case HttpStatus.SC_UNAUTHORIZED:
+                throw new UnauthorizedException(status.getReasonPhrase());
+            case HttpStatus.SC_NOT_FOUND:
+                throw new ResourceNotFoundException(status.getReasonPhrase());
+            default:
+                throw new PKIException(status.getStatusCode(), status.getReasonPhrase());
+            }
+        }
+
+        PKIException.Data data = unmarshall(entity, PKIException.Data.class);
         String className = data.getClassName();
 
         Class<? extends PKIException> exceptionClass =
@@ -196,43 +254,55 @@ public class PKIClient implements AutoCloseable {
         throw constructor.newInstance(data);
     }
 
-    public <T> T getEntity(Response response, Class<T> clazz) throws Exception {
+    public <T> HttpEntity entity(T object) throws Exception {
+        if (object instanceof byte[] raw) {
+            return EntityBuilder.create()
+                    .setBinary(raw)
+                    .build();
+        }
+
+        if (object instanceof String text) {
+            //TODO: This is not a json/xml object but v1 API mapping is not working if set to text
+            //      Can be removed when v1 APIs dropped
+            return EntityBuilder.create()
+                    .setContentType(ContentType.create(defaultMimeType))
+                    .setText(text)
+                    .build();
+        }
+
+        byte[] bytes = marshall(object).getBytes(StandardCharsets.UTF_8);
+
+        return EntityBuilder.create()
+                .setContentType(ContentType.create(defaultMimeType))
+                .setBinary(bytes)
+                .build();
+    }
+
+    public <T> T getEntity(CloseableHttpResponse httpResp, Class<T> clazz) throws Exception {
         try {
-            Family family = response.getStatusInfo().getFamily();
-
-            if (family.equals(Family.CLIENT_ERROR) || family.equals(Family.SERVER_ERROR)) {
-                handleErrorResponse(response);
+            int status = httpResp.getStatusLine().getStatusCode();
+            if (status >= HttpStatus.SC_BAD_REQUEST) {
+                handleErrorResponse(httpResp);
                 return null;
             }
 
-            if (!response.hasEntity()) {
-                return null;
-            }
-
-            return unmarshall(response, clazz);
+            return unmarshall(httpResp.getEntity(), clazz);
 
         } finally {
-            response.close();
+            httpResp.close();
         }
     }
 
-    public <T> T getEntity(Response response, GenericType<T> clazz) throws Exception {
+    public <T> Collection<T> getEntities(CloseableHttpResponse  httpResp, Class<T> clazz) throws Exception {
         try {
-            Family family = response.getStatusInfo().getFamily();
-
-            if (family.equals(Family.CLIENT_ERROR) || family.equals(Family.SERVER_ERROR)) {
-                handleErrorResponse(response);
+            int status = httpResp.getStatusLine().getStatusCode();
+            if (status >= HttpStatus.SC_BAD_REQUEST) {
+                handleErrorResponse(httpResp);
                 return null;
             }
-
-            if (!response.hasEntity()) {
-                return null;
-            }
-
-            return response.readEntity(clazz);
-
+            return unmarshallCollection(httpResp.getEntity(), clazz);
         } finally {
-            response.close();
+            httpResp.close();
         }
     }
 
@@ -240,40 +310,148 @@ public class PKIClient implements AutoCloseable {
         return config;
     }
 
-    public CryptoProvider getCrypto() {
-        return crypto;
-    }
-
-    public void setCrypto(CryptoProvider crypto) {
-        this.crypto = crypto;
-    }
-
     public PKIConnection getConnection() {
         return connection;
     }
 
-    public Response get(String path) throws Exception {
-        return connection.target(path).request().get();
+    public URIBuilder target(String path, Map<String, Object> params) {
+        URIBuilder uriBuilder = new URIBuilder(connection.getTarget());
+        if (path != null) {
+            String fullPath;
+            String uriPath = uriBuilder.getPath();
+            if (uriPath == null || uriPath.isBlank()) {
+                fullPath = path;
+            } else {
+                if (uriPath.endsWith("/") && path.startsWith("/")) {
+                    fullPath = uriPath + path.substring(1);
+                } else if (uriPath.endsWith("/") || path.startsWith("/")) {
+                    fullPath = uriPath + path;
+                } else {
+                    fullPath = uriPath + "/" + path;
+                }
+            }
+            uriBuilder.setPath(fullPath);
+        }
+        if (params != null) {
+            for (String name : params.keySet()) {
+                Object value = params.get(name);
+                if (value == null) continue;
+                uriBuilder.addParameter(name, value.toString());
+            }
+        }
+        return uriBuilder;
     }
 
     public <T> T get(String path, Class<T> responseType) throws Exception {
-        return connection.target(path).request().get(responseType);
+        return get(path, null, responseType);
     }
 
-    public Response post(String path) throws Exception {
-        return connection.target(path).request().post(null);
+    public <T> T get(String path, Map<String, Object> params, Class<T> responseType) throws Exception {
+        URIBuilder target = target(path, params);
+        HttpGet httpGET = new HttpGet(target.build());
+        CloseableHttpResponse httpResp = null;
+        try {
+            httpResp = connection.getHttpClient().execute(httpGET);
+        } catch (Exception ex) {
+            throw new ClientConnectionException(ex);
+        }
+        return getEntity(httpResp, responseType);
+    }
+
+    public <T> Collection<T> getCollection(String path, Map<String, Object> params, Class<T> responseType) throws Exception {
+        URIBuilder target = target(path, params);
+        HttpGet httpGET = new HttpGet(target.build());
+        CloseableHttpResponse httpResp = null;
+        try {
+            httpResp = connection.getHttpClient().execute(httpGET);
+        } catch (Exception ex) {
+            throw new ClientConnectionException(ex);
+        }
+        return getEntities(httpResp, responseType);
     }
 
     public <T> T post(String path, Class<T> responseType) throws Exception {
-        return connection.target(path).request().post(null, responseType);
+        return post(path, (Map<String, Object>) null, responseType);
     }
 
-    public Response post(String path, MultivaluedMap<String, String> content) throws Exception {
-        return connection.target(path).request().post(Entity.form(content));
+    public <T> T post(String path, Map<String, Object> params, Class<T> responseType) throws Exception {
+        return post(path, params, null, responseType);
     }
 
-    public <T> T post(String path, MultivaluedMap<String, String> content, Class<T> responseType) throws Exception {
-        return connection.target(path).request().post(Entity.form(content), responseType);
+    public <T> T post(String path, Map<String, Object> params, HttpEntity entity, Class<T> responseType) throws Exception {
+        URIBuilder target = target(path, params);
+        HttpPost httpPOST = new HttpPost(target.build());
+        if (entity != null) {
+            httpPOST.setEntity(entity);
+        }
+        CloseableHttpResponse httpResp = null;
+        try {
+            httpResp = connection.getHttpClient().execute(httpPOST);
+        } catch (Exception ex) {
+            throw new ClientConnectionException(ex);
+        }
+        return getEntity(httpResp, responseType);
+    }
+
+    public <T> T post(String path, List<NameValuePair> content, Class<T> responseType) throws Exception {
+        URIBuilder target = target(path, null);
+        UrlEncodedFormEntity entity = new UrlEncodedFormEntity(content, Consts.UTF_8);
+        HttpPost httpPOST = new HttpPost(target.build());
+        httpPOST.setEntity(entity);
+        CloseableHttpResponse httpResp = null;
+        try {
+            httpResp = connection.getHttpClient().execute(httpPOST);
+        } catch (Exception ex) {
+            throw new ClientConnectionException(ex);
+        }
+        return getEntity(httpResp, responseType);
+    }
+
+    public <T> T put(String path, Map<String, Object> params, HttpEntity entity, Class<T> responseType) throws Exception {
+        URIBuilder target = target(path, params);
+        HttpPut httpPUT = new HttpPut(target.build());
+        if (entity != null) {
+            httpPUT.setEntity(entity);
+        }
+        CloseableHttpResponse httpResp = null;
+        try {
+            httpResp = connection.getHttpClient().execute(httpPUT);
+        } catch (Exception ex) {
+            throw new ClientConnectionException(ex);
+        }
+        return getEntity(httpResp, responseType);
+    }
+
+    public <T> T patch(String path, Map<String, Object> params, HttpEntity entity, Class<T> responseType) throws Exception {
+        URIBuilder target = target(path, params);
+        HttpPatch httpPATCH = new HttpPatch(target.build());
+        if (entity != null) {
+            httpPATCH.setEntity(entity);
+        }
+        CloseableHttpResponse httpResp = null;
+        try {
+            httpResp = connection.getHttpClient().execute(httpPATCH);
+        } catch (Exception ex) {
+            throw new ClientConnectionException(ex);
+        }
+        return getEntity(httpResp, responseType);
+    }
+
+    public <T> T delete(String path, Class<T> responseType) throws Exception {
+        return delete(path, null, responseType);
+    }
+
+    public <T> T delete(String path, Map<String, Object> params, Class<T> responseType) throws Exception {
+        URIBuilder target = target(path, params);
+        HttpDelete httpDELETE = new HttpDelete(target.build());
+        CloseableHttpResponse httpResp = null;
+        try {
+            httpResp = connection.getHttpClient().execute(httpDELETE);
+        } catch (Exception ex) {
+            throw new ClientConnectionException(ex);
+        }
+        return getEntity(httpResp, responseType);
+
     }
 
     public Info getInfo() throws Exception {
@@ -282,34 +460,6 @@ public class PKIClient implements AutoCloseable {
             info = infoClient.getInfo();
         }
         return info;
-    }
-
-    public void addRejectedCertStatus(Integer rejectedCertStatus) {
-        rejectedCertStatuses.add(rejectedCertStatus);
-    }
-
-    public void setRejectedCertStatuses(Collection<Integer> rejectedCertStatuses) {
-        this.rejectedCertStatuses.clear();
-        if (rejectedCertStatuses == null) return;
-        this.rejectedCertStatuses.addAll(rejectedCertStatuses);
-    }
-
-    public boolean isRejected(Integer certStatus) {
-        return rejectedCertStatuses.contains(certStatus);
-    }
-
-    public void addIgnoredCertStatus(Integer ignoredCertStatus) {
-        ignoredCertStatuses.add(ignoredCertStatus);
-    }
-
-    public void setIgnoredCertStatuses(Collection<Integer> ignoredCertStatuses) {
-        this.ignoredCertStatuses.clear();
-        if (ignoredCertStatuses == null) return;
-        this.ignoredCertStatuses.addAll(ignoredCertStatuses);
-    }
-
-    public boolean isIgnored(Integer certStatus) {
-        return ignoredCertStatuses.contains(certStatus);
     }
 
     public void setOutput(File output) {

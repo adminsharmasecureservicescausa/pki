@@ -11,13 +11,14 @@ import java.util.Map;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
-import org.dogtagpki.cli.CommandCLI;
 import org.dogtagpki.common.ConfigClient;
 import org.dogtagpki.common.ConfigData;
 
+import com.netscape.certsrv.client.PKIClient;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
-public class ConfigExportCLI extends CommandCLI {
+public class ConfigExportCLI extends SubsystemCommandCLI {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(ConfigExportCLI.class);
 
@@ -35,6 +36,9 @@ public class ConfigExportCLI extends CommandCLI {
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
+
         Option option = new Option(null, "names", true, "Comma-separated list of configuration property names.");
         option.setArgName("names");
         options.addOption(option);
@@ -80,7 +84,8 @@ public class ConfigExportCLI extends CommandCLI {
         MainCLI mainCLI = (MainCLI) getRoot();
         mainCLI.init();
 
-        ConfigClient configClient = configCLI.getConfigClient();
+        PKIClient client = getPKIClient();
+        ConfigClient configClient = configCLI.getConfigClient(client);
         ConfigData config = configClient.getConfig(names, substores, sessionID);
 
         if ("json".equalsIgnoreCase(outputFormat)) {

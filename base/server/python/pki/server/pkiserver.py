@@ -18,9 +18,6 @@
 # All rights reserved.
 #
 
-from __future__ import absolute_import
-from __future__ import print_function
-
 import logging
 import subprocess
 import sys
@@ -38,7 +35,10 @@ if __name__ == '__main__':
     cli = pki.server.cli.PKIServerCLI()
 
     try:
-        cli.execute(sys.argv)
+        cli.create_parser()
+
+        # exclude script name
+        cli.execute(sys.argv[1:])
 
     except KeyboardInterrupt as e:
 
@@ -56,6 +56,10 @@ if __name__ == '__main__':
             print(e.stderr.decode().strip(), file=sys.stderr)
 
         sys.exit(e.returncode)
+
+    except pki.cli.CLIException as e:
+        logger.error(str(e))
+        sys.exit(1)
 
     except Exception as e:  # pylint: disable=broad-except
 

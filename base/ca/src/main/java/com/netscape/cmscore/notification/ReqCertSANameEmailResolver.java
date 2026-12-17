@@ -35,8 +35,7 @@ import org.mozilla.jss.netscape.security.x509.X509CertInfo;
 
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.notification.ENotificationException;
-import com.netscape.certsrv.notification.IEmailResolver;
-import com.netscape.certsrv.notification.IEmailResolverKeys;
+import com.netscape.certsrv.notification.EmailResolver;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.dbs.CertificateRepository;
 import com.netscape.cmscore.request.Request;
@@ -45,17 +44,12 @@ import com.netscape.cmscore.request.Request;
  * An email resolver that first checks the request email, if none,
  * then follows by checking the subjectDN of the certificate, if none,
  * then follows by checking the subjectalternatename extension
- * <p>
  *
  * @author cfu
- * @version $Revision$, $Date$
  */
-public class ReqCertSANameEmailResolver implements IEmailResolver {
+public class ReqCertSANameEmailResolver extends EmailResolver {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(ReqCertSANameEmailResolver.class);
-
-    public static final String KEY_REQUEST = IEmailResolverKeys.KEY_REQUEST;
-    public static final String KEY_CERT = IEmailResolverKeys.KEY_CERT;
 
     // required keys for this resolver to figure out the email address
     //	protected static String[] mRequiredKeys = {KEY_REQUEST, KEY_CERT};
@@ -70,7 +64,7 @@ public class ReqCertSANameEmailResolver implements IEmailResolver {
      * @param keys list of keys used for resolving the email address
      */
     @Override
-    public String getEmail(IEmailResolverKeys keys)
+    public String getEmail(EmailResolverKeys keys)
             throws EBaseException, ENotificationException {
         Request req = (Request) keys.get(KEY_REQUEST);
 
@@ -198,9 +192,8 @@ public class ReqCertSANameEmailResolver implements IEmailResolver {
                                     logger.info("ReqCertSANameEmailResolver: subjectalternatename email used:" + mEmail);
 
                                     break;
-                                } else {
-                                    logger.warn("ReqCertSANameEmailResolver: not an subjectalternatename email");
                                 }
+                                logger.warn("ReqCertSANameEmailResolver: not an subjectalternatename email");
                             }
                         }
                     } catch (IOException e) {
@@ -230,10 +223,8 @@ public class ReqCertSANameEmailResolver implements IEmailResolver {
                 throw new ENotificationException(
                         CMS.getUserMessage("CMS_NOTIFICATION_EMAIL_RESOLVE_FAILED", ": No request id or cert info found"));
             }
-        } else {
-            logger.info("ReqCertSANameEmailResolver: email resolved: " + mEmail);
         }
-
+        logger.info("ReqCertSANameEmailResolver: email resolved: " + mEmail);
         return mEmail;
     }
 

@@ -25,25 +25,27 @@ class AddACMEServerCertProfile(pki.server.upgrade.PKIServerUpgradeScriptlet):
         if subsystem.name != 'ca':
             return
 
+        logger.info('Creating acmeServerCert.cfg')
         path = os.path.join(subsystem.base_dir, 'profiles', 'ca', 'acmeServerCert.cfg')
+        self.backup(path)
 
-        if not os.path.exists(path):
-            logger.info('Creating acmeServerCert.cfg')
-            self.backup(path)
-            instance.copyfile('/usr/share/pki/ca/profiles/ca/acmeServerCert.cfg', path)
+        instance.copyfile(
+            '/usr/share/pki/ca/profiles/ca/acmeServerCert.cfg',
+            path,
+            exist_ok=True)
 
         logger.info('Adding acmeServerCert into profile.list')
         profile_list = subsystem.config.get('profile.list').split(',')
         if 'acmeServerCert' not in profile_list:
             profile_list.append('acmeServerCert')
             profile_list.sort()
-            subsystem.config['profile.list'] = ','.join(profile_list)
+            subsystem.set_config('profile.list', ','.join(profile_list))
 
         logger.info('Adding profile.acmeServerCert.class_id')
-        subsystem.config['profile.acmeServerCert.class_id'] = 'caEnrollImpl'
+        subsystem.set_config('profile.acmeServerCert.class_id', 'caEnrollImpl')
 
         logger.info('Adding profile.acmeServerCert.config')
-        subsystem.config['profile.acmeServerCert.config'] = path
+        subsystem.set_config('profile.acmeServerCert.config', path)
 
         self.backup(subsystem.cs_conf)
         subsystem.save()

@@ -23,12 +23,11 @@ import java.util.Hashtable;
 import java.util.Vector;
 
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.ISubsystem;
+import com.netscape.certsrv.base.Subsystem;
 import com.netscape.certsrv.jobs.EJobsException;
 import com.netscape.certsrv.jobs.JobPlugin;
 import com.netscape.cms.jobs.Job;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.base.ConfigStore;
 
 /**
  * This is a daemon thread that handles scheduled jobs like cron would
@@ -48,7 +47,7 @@ import com.netscape.cmscore.base.ConfigStore;
  * @see JobCron
  * @version $Revision$, $Date$
  */
-public class JobsScheduler implements Runnable, ISubsystem {
+public class JobsScheduler extends Subsystem implements Runnable {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(JobsScheduler.class);
 
@@ -114,23 +113,10 @@ public class JobsScheduler implements Runnable, ISubsystem {
     public Hashtable<String, Job> mJobs = new Hashtable<>();
     private Hashtable<String, Thread> mJobThreads = new Hashtable<>();
 
-    private ConfigStore mConfig;
+    private JobsSchedulerConfig mConfig;
 
     // in milliseconds. daemon wakeup interval, default 1 minute.
     private long mInterval = 0;
-
-    // singleton enforcement
-
-    private static JobsScheduler mInstance = new JobsScheduler();
-
-    public static JobsScheduler getInstance() {
-        return mInstance;
-    }
-
-    // end singleton enforcement.
-
-    private JobsScheduler() {
-    }
 
     /**
      * read from the config file all implementations of Jobs,
@@ -139,10 +125,13 @@ public class JobsScheduler implements Runnable, ISubsystem {
      * the config params have the following formats: jobScheduler.impl.[implementation name].class=[package name]
      * jobScheduler.job.[job name].pluginName=[implementation name] jobScheduler.job.[job name].cron=[crontab format]
      * jobScheduler.job.[job name].[any job specific params]=[values]
-     * @param config jobsScheduler configStore
+     *
+     * @param config Subsystem configuration
+     * @exception Exception Unable to initialize subsystem
      */
-    @Override
-    public void init(ConfigStore config) throws EBaseException, EJobsException {
+    public void init(JobsSchedulerConfig config) throws Exception {
+
+        logger.info("JobsScheduler: Initializing scheduler");
 
         // read in config parameters and set variables
         mConfig = config;
@@ -155,28 +144,33 @@ public class JobsScheduler implements Runnable, ISubsystem {
         } catch (Exception e) {
             i = 1; // default 1 minute
         }
+        logger.info("JobsScheduler: - interval: " + i);
         setInterval(i);
 
-        ConfigStore c = mConfig.getSubStore(PROP_IMPL, ConfigStore.class);
-        Enumeration<String> mImpls = c.getSubStoreNames();
+        JobPluginsConfig pluginsConfig = mConfig.getJobPluginsConfig();
+        Enumeration<String> mImpls = pluginsConfig.getSubStoreNames().elements();
 
         // register all job plugins
         while (mImpls.hasMoreElements()) {
             String id = mImpls.nextElement();
-            String pluginPath = c.getString(id + "." + PROP_CLASS);
+            String pluginPath = pluginsConfig.getString(id + "." + PROP_CLASS);
 
             JobPlugin plugin = new JobPlugin(id, pluginPath);
 
             mJobPlugins.put(id, plugin);
         }
 
+        logger.info("JobsScheduler: Jobs: ");
         // register all jobs
-        c = config.getSubStore(PROP_JOB, ConfigStore.class);
-        Enumeration<String> jobs = c.getSubStoreNames();
+        JobsConfig c = config.getJobsConfig();
+        Enumeration<String> jobs = c.getSubStoreNames().elements();
 
         while (jobs.hasMoreElements()) {
             String jobName = jobs.nextElement();
-            String implName = c.getString(jobName + "." + PROP_PLUGIN);
+            logger.info("JobsScheduler: - " + jobName);
+
+            JobConfig jobConfig = c.getJobConfig(jobName);
+            String implName = jobConfig.getPluginName();
             JobPlugin plugin = mJobPlugins.get(implName);
 
             if (plugin == null) {
@@ -188,9 +182,8 @@ public class JobsScheduler implements Runnable, ISubsystem {
             // instantiate and init the job
             try {
                 Job job = (Job) Class.forName(classPath).getDeclaredConstructor().newInstance();
-                ConfigStore jconfig = c.getSubStore(jobName, ConfigStore.class);
-
-                job.init(this, jobName, implName, jconfig);
+                job.setCMSEngine(engine);
+                job.init(this, jobName, implName, jobConfig);
 
                 // register the job
                 mJobs.put(jobName, job);
@@ -228,6 +221,10 @@ public class JobsScheduler implements Runnable, ISubsystem {
      */
     public Hashtable<String, Job> getInstances() {
         return mJobs;
+    }
+
+    public Job getJob(String id) {
+        return mJobs.get(id);
     }
 
     /**
@@ -305,11 +302,8 @@ public class JobsScheduler implements Runnable, ISubsystem {
             for (Enumeration<Job> e = mJobs.elements(); e.hasMoreElements(); ) {
                 Job job = e.nextElement();
 
-                // is it enabled?
-                ConfigStore cs = job.getConfigStore();
-
                 try {
-                    if (cs.getBoolean(PROP_ENABLED, false) == false)
+                    if (!job.isEnabled())
                         continue;
                 } catch (Exception ex) {
                     continue; // ignore this job
@@ -322,23 +316,29 @@ public class JobsScheduler implements Runnable, ISubsystem {
                 if (isShowTime(job, cal) == true) {
                     //	logger.info("JobsScheduler: show time for: "+job.getId());
 
-                    // if previous thread still alive, skip
-                    Thread jthread = mJobThreads.get(job.getId());
-
-                    if ((jthread == null) || (!jthread.isAlive())) {
-                        Thread jobThread = new Thread(job, job.getId());
-
-                        jobThread.start();
-                        // put into job thread control
-                        mJobThreads.put(job.getId(), jobThread);
-                    } else {
-                        // previous thread still alive, log it
-                        logger.info("JobsScheduler: Job " + job.getId() + " still running...skipping this round");
-                    }
+                    startJob(job.getId());
                 }
             } // for
 
         }
+    }
+
+    public synchronized void startJob(String id) {
+
+        Thread thread = mJobThreads.get(id);
+
+        if (thread != null && thread.isAlive()) {
+            logger.info("JobsScheduler: Job " + id + " still running");
+            return;
+        }
+
+        logger.info("JobsScheduler: Starting job " + id);
+
+        Job job = mJobs.get(id);
+        thread = new Thread(job, id);
+        mJobThreads.put(id, thread);
+
+        thread.start();
     }
 
     /**
@@ -361,11 +361,12 @@ public class JobsScheduler implements Runnable, ISubsystem {
      * Is it time for the job?
      */
     protected boolean isShowTime(Job job, Calendar now) {
-        JobCron jcron = job.getJobCron();
 
+        JobCron jcron = job.getJobCron();
         logger.info("JobsScheduler: jobcron: " + jcron);
+
         if (jcron == null) {
-            // the impossible has happened
+            // unscheduled job
             return false;
         }
 
@@ -429,7 +430,6 @@ public class JobsScheduler implements Runnable, ISubsystem {
      *
      * @return name of the Jobs Scheduler subsystem
      */
-    @Override
     public String getId() {
         return mId;
     }
@@ -441,7 +441,6 @@ public class JobsScheduler implements Runnable, ISubsystem {
      *
      * @param id name to be applied to an Jobs Scheduler subsystem
      */
-    @Override
     public void setId(String id) throws EBaseException {
         mId = id;
     }
@@ -460,7 +459,6 @@ public class JobsScheduler implements Runnable, ISubsystem {
     /**
      * registers the administration servlet with the administration subsystem.
      */
-    @Override
     public void startup() throws EBaseException {
         //remove, already logged from S_ADMIN
         //String infoMsg = "JobsScheduler: subsystem administration Servlet registered";
@@ -471,7 +469,6 @@ public class JobsScheduler implements Runnable, ISubsystem {
      * shuts down Jobs one by one.
      * <P>
      */
-    @Override
     public void shutdown() {
         for (Job job : mJobs.values()) {
             job.stop();
@@ -484,8 +481,7 @@ public class JobsScheduler implements Runnable, ISubsystem {
      *
      * @return configuration store of this subsystem
      */
-    @Override
-    public ConfigStore getConfigStore() {
+    public JobsSchedulerConfig getConfigStore() {
         return mConfig;
     }
 

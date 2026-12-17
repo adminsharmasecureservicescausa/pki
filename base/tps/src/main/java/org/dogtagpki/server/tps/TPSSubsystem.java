@@ -35,7 +35,6 @@ import org.dogtagpki.server.tps.dbs.TPSCertDatabase;
 import org.dogtagpki.server.tps.dbs.TPSCertRecord;
 import org.dogtagpki.server.tps.dbs.TokenDatabase;
 import org.dogtagpki.server.tps.dbs.TokenRecord;
-import org.dogtagpki.server.tps.engine.TPSEngine;
 import org.dogtagpki.server.tps.mapping.MappingResolverManager;
 import org.dogtagpki.tps.TPSConnection;
 import org.dogtagpki.tps.main.TPSException;
@@ -46,7 +45,7 @@ import org.mozilla.jss.crypto.TokenException;
 
 import com.netscape.certsrv.authority.IAuthority;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.ISubsystem;
+import com.netscape.certsrv.base.Subsystem;
 import com.netscape.certsrv.tps.token.TokenStatus;
 import com.netscape.cmscore.base.ConfigStorage;
 import com.netscape.cmscore.base.ConfigStore;
@@ -57,7 +56,7 @@ import com.netscape.cmsutil.crypto.CryptoUtil;
 /**
  * @author Endi S. Dewata <edewata@redhat.com>
  */
-public class TPSSubsystem implements IAuthority {
+public class TPSSubsystem extends Subsystem implements IAuthority {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(TPSSubsystem.class);
 
@@ -65,7 +64,7 @@ public class TPSSubsystem implements IAuthority {
 
     public String id;
     public String nickname;
-    public ISubsystem owner;
+    public Subsystem owner;
     public TPSConfig config;
 
     public ActivityDatabase activityDatabase;
@@ -80,7 +79,6 @@ public class TPSSubsystem implements IAuthority {
     public AuthenticationManager authManager;
     public MappingResolverManager mappingResolverManager;
 
-    public TPSEngine tpsEngine;
     public TokenDB tdb;
 
     public Map<TokenStatus, Collection<TokenStatus>> uiTransitions;
@@ -97,14 +95,13 @@ public class TPSSubsystem implements IAuthority {
     }
 
     @Override
-    public void init(ConfigStore config) throws EBaseException {
+    public void init(ConfigStore config) throws Exception {
 
         logger.info("Initializing TPS subsystem");
 
-        org.dogtagpki.server.tps.TPSEngine engine = org.dogtagpki.server.tps.TPSEngine.getInstance();
-        TPSEngineConfig cs = engine.getConfig();
+        TPSEngine tpsEngine = (TPSEngine) engine;
+        TPSEngineConfig cs = tpsEngine.getConfig();
 
-        this.owner = owner;
         this.config = cs.getTPSConfig();
 
         DBSubsystem dbSubsystem = engine.getDBSubsystem();
@@ -121,10 +118,18 @@ public class TPSSubsystem implements IAuthority {
         tokenDatabase = new TokenDatabase(dbSubsystem, tokenDatabaseDN);
 
         configDatabase = new ConfigDatabase();
+
         authenticatorDatabase = new AuthenticatorDatabase();
+        authenticatorDatabase.setEngineConfig(cs);
+
         connectorDatabase = new ConnectorDatabase();
+        connectorDatabase.setEngineConfig(cs);
+
         profileDatabase = new ProfileDatabase();
+        profileDatabase.setEngineConfig(cs);
+
         profileMappingDatabase = new ProfileMappingDatabase();
+        profileMappingDatabase.setEngineConfig(cs);
 
         ConfigStore defaultConfig;
         try {
@@ -143,9 +148,6 @@ public class TPSSubsystem implements IAuthority {
 
         configureTPSConnection(cs);
         tdb = new TokenDB(this);
-
-        tpsEngine = new TPSEngine();
-        tpsEngine.init();
     }
 
     public Map<TokenStatus, Collection<TokenStatus>> loadTokenStateTransitions(String property, String value) throws EBaseException {
@@ -381,7 +383,7 @@ public class TPSSubsystem implements IAuthority {
     public org.mozilla.jss.crypto.X509Certificate getSubsystemCert() throws EBaseException, NotInitializedException,
             ObjectNotFoundException, TokenException {
 
-        org.dogtagpki.server.tps.TPSEngine engine = org.dogtagpki.server.tps.TPSEngine.getInstance();
+        TPSEngine engine = TPSEngine.getInstance();
         TPSEngineConfig cs = engine.getConfig();
         String nickname = cs.getString("tps.subsystem.nickname", "");
         String tokenname = cs.getString("tps.subsystem.tokenname", "");
@@ -390,10 +392,6 @@ public class TPSSubsystem implements IAuthority {
 
         CryptoManager cm = CryptoManager.getInstance();
         return cm.findCertByNickname(nickname);
-    }
-
-    public TPSEngine getEngine() {
-        return tpsEngine;
     }
 
     public boolean isUITransitionAllowed(TokenRecord tokenRecord, TokenStatus nextState) throws Exception {

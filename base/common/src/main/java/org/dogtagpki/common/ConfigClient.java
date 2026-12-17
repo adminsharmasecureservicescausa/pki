@@ -19,13 +19,14 @@ package org.dogtagpki.common;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
-import javax.ws.rs.core.MultivaluedHashMap;
-import javax.ws.rs.core.MultivaluedMap;
-import javax.ws.rs.core.Response;
-
+import org.apache.http.HttpEntity;
+import org.apache.http.NameValuePair;
+import org.apache.http.message.BasicNameValuePair;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.w3c.dom.Document;
@@ -42,22 +43,17 @@ import com.netscape.cmsutil.xml.XMLObject;
  */
 public class ConfigClient extends Client {
 
-    public final static Logger logger = LoggerFactory.getLogger(ConfigClient.class);
-
-    public ConfigResource resource;
+    public static final String SUCCESS = "0";
+    public static final String FAILURE = "1";
+    public static final String AUTH_FAILURE = "2";
+    public static final Logger logger = LoggerFactory.getLogger(ConfigClient.class);
 
     public ConfigClient(PKIClient client, String subsystem) throws Exception {
         super(client, subsystem, "config");
-        init();
-    }
-
-    public void init() throws Exception {
-        resource = createProxy(ConfigResource.class);
     }
 
     public ConfigData getConfig() throws Exception {
-        Response response = resource.getConfig();
-        return client.getEntity(response, ConfigData.class);
+        return get(ConfigData.class);
     }
 
     public ConfigData getConfig(
@@ -68,18 +64,18 @@ public class ConfigClient extends Client {
 
         logger.info("Getting configuration properties");
 
-        MultivaluedMap<String, String> content = new MultivaluedHashMap<>();
-        content.putSingle("op", "get");
-        content.putSingle("names", names);
-        content.putSingle("substores", substores);
-        content.putSingle("xmlOutput", "true");
-        content.putSingle("sessionID", sessionID);
+        List<NameValuePair> content = new ArrayList<>();
+        content.add(new BasicNameValuePair("op", "get"));
+        content.add(new BasicNameValuePair("names", names));
+        content.add(new BasicNameValuePair("substores", substores));
+        content.add(new BasicNameValuePair("xmlOutput", "true"));
+        content.add(new BasicNameValuePair("sessionID", sessionID));
 
         String response = client.post(
                 subsystem + "/admin/" + subsystem + "/getConfigEntries",
                 content,
                 String.class);
-        logger.debug("Response: " + response);
+        logger.debug("Response:\n" + response);
 
         if (response == null) {
             throw new IOException("Unable to get configuration properties");
@@ -91,11 +87,11 @@ public class ConfigClient extends Client {
         String status = parser.getValue("Status");
         logger.debug("Status: " + status);
 
-        if (status.equals(ConfigResource.AUTH_FAILURE)) {
+        if (AUTH_FAILURE.equals(status)) {
             throw new EAuthException("Authentication failed");
         }
 
-        if (!status.equals(ConfigResource.SUCCESS)) {
+        if (!SUCCESS.equals(status)) {
             String error = parser.getValue("Error");
             throw new IOException(error);
         }
@@ -141,7 +137,7 @@ public class ConfigClient extends Client {
     }
 
     public ConfigData updateConfig(ConfigData configData) throws Exception {
-        Response response = resource.updateConfig(configData);
-        return client.getEntity(response, ConfigData.class);
+        HttpEntity entity = client.entity(configData);
+        return patch(null, null, entity, ConfigData.class);
     }
 }

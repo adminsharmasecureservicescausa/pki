@@ -81,7 +81,7 @@ class SecurityDomainHost(object):
         host.Hostname = json_value['Hostname']
         host.SecurePort = json_value['SecurePort']
         host.SubsystemName = json_value['SubsystemName']
-        host.Port = json_value['Port']
+        host.Port = json_value.get('Port')
 
         return host
 
@@ -241,18 +241,23 @@ class SecurityDomainClient(object):
     a PKIConnection object used to construct this client.
     """
 
-    def __init__(self, connection):
+    def __init__(self, parent):
 
-        self.connection = connection
+        if isinstance(parent, pki.client.PKIConnection):
 
-        self.domain_info_url = '/rest/securityDomain/domainInfo'
-        self.domain_xml_url = '/admin/ca/getDomainXML'
-        self.install_token_url = '/rest/securityDomain/installToken'
+            logger.warning(
+                '%s:%s: The PKIConnection parameter in SecurityDomainClient.__init__() '
+                'has been deprecated. Provide SubsystemClient instead.',
+                inspect.stack()[1].filename, inspect.stack()[1].lineno)
 
-        if connection.subsystem is None:
-            self.domain_info_url = '/ca' + self.domain_info_url
-            self.domain_xml_url = '/ca' + self.domain_xml_url
-            self.install_token_url = '/ca' + self.install_token_url
+            self.subsystem_client = None
+            self.pki_client = None
+            self.connection = parent
+
+        else:
+            self.subsystem_client = parent
+            self.pki_client = self.subsystem_client.parent
+            self.connection = self.pki_client.connection
 
     def get_security_domain_info(self):
         logger.warning(
@@ -269,11 +274,26 @@ class SecurityDomainClient(object):
 
         :returns: pki.system.DomainInfo
         """
+
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/%s/securityDomain/domainInfo' % api_path
+
+        if not self.connection.subsystem:
+            path = '/ca' + path
+
         headers = {
             'Accept': 'application/json'
         }
-        response = self.connection.get(self.domain_info_url, headers=headers)
-        info = DomainInfo.from_json(response.json())
+        response = self.connection.get(path, headers=headers)
+
+        json_response = response.json()
+        logger.debug('Response:\n%s', json.dumps(json_response, indent=4))
+
+        info = DomainInfo.from_json(json_response)
         return info
 
     def get_old_domain_info(self):
@@ -285,7 +305,13 @@ class SecurityDomainClient(object):
 
         :returns: pki.system.DomainInfo
         """
-        response = self.connection.get(self.domain_xml_url)
+
+        path = '/admin/ca/getDomainXML'
+
+        if not self.connection.subsystem:
+            path = '/ca' + path
+
+        response = self.connection.get(path)
         root = ETree.fromstring(response.text)
         domaininfo = ETree.fromstring(root.find("DomainInfo").text)
         info = DomainInfo()
@@ -296,12 +322,43 @@ class SecurityDomainClient(object):
         '''
         :returns: pki.system.InstallToken
         '''
+
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/%s/securityDomain/installToken' % api_path
+
+        if not self.connection.subsystem:
+            path = '/ca' + path
+
         params = {
             'hostname': hostname,
             'subsystem': subsystem
         }
-        response = self.connection.get(self.install_token_url, params=params)
-        return InstallToken.from_json(response.json())
+        response = self.connection.get(path, params=params)
+
+        json_response = response.json()
+        logger.debug('Response:\n%s', json.dumps(json_response, indent=4))
+
+        return InstallToken.from_json(json_response)
+
+    def remove_host(self, hostname, subsystem, port):
+        """
+        Delete a host from the security domain.
+        """
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = f'/{api_path}/securityDomain/hosts/{subsystem}%20{hostname}%20{port}'
+
+        if not self.connection.subsystem:
+            path = '/ca' + path
+
+        self.connection.delete(path)
 
 
 class CertificateSetupRequest(object):
@@ -355,20 +412,32 @@ class SystemConfigClient(object):
     the PKIConnection object used when constructing this object.
     """
 
-    def __init__(self, connection, subsystem=None):
+    def __init__(self, parent, subsystem=None):
 
-        self.connection = connection
+        if isinstance(parent, pki.client.PKIConnection):
 
-        self.create_request_id_url = '/rest/installer/createRequestID'
-        self.create_cert_id_url = '/rest/installer/createCertID'
+            logger.warning(
+                '%s:%s: The PKIConnection parameter in SystemConfigClient.__init__() '
+                'has been deprecated. Provide SubsystemClient instead.',
+                inspect.stack()[1].filename, inspect.stack()[1].lineno)
 
-        if connection.subsystem is None:
+            self.subsystem_client = None
+            self.pki_client = None
+            self.connection = parent
 
-            if subsystem is None:
+            if subsystem:
+                self.subsystem_name = subsystem
+            elif self.connection.subsystem:
+                self.subsystem_name = self.connection.subsystem
+            else:
                 raise Exception('Missing subsystem for SystemConfigClient')
 
-            self.create_request_id_url = '/' + subsystem + self.create_request_id_url
-            self.create_cert_id_url = '/' + subsystem + self.create_cert_id_url
+        else:
+            self.subsystem_client = parent
+            self.pki_client = self.subsystem_client.parent
+            self.connection = self.pki_client.connection
+
+            self.subsystem_name = self.subsystem_client.name
 
     def createRequestID(self, request):
         """
@@ -378,16 +447,30 @@ class SystemConfigClient(object):
         :type request: CertificateSetupRequest
         :return: SystemCertData
         """
+
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/%s/installer/createRequestID' % api_path
+
+        if not self.connection.subsystem:
+            path = '/' + self.subsystem_name + path
+
         data = json.dumps(request, cls=pki.encoder.CustomTypeEncoder)
         headers = {'Content-type': 'application/json',
                    'Accept': 'application/json'}
 
         response = self.connection.post(
-            self.create_request_id_url,
+            path,
             data,
             headers)
 
-        return response.json()
+        json_response = response.json()
+        logger.debug('Response:\n%s', json.dumps(json_response, indent=4))
+
+        return json_response
 
     def createCertID(self, request):
         """
@@ -397,16 +480,30 @@ class SystemConfigClient(object):
         :type request: CertificateSetupRequest
         :return: SystemCertData
         """
+
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/%s/installer/createCertID' % api_path
+
+        if not self.connection.subsystem:
+            path = '/' + self.subsystem_name + path
+
         data = json.dumps(request, cls=pki.encoder.CustomTypeEncoder)
         headers = {'Content-type': 'application/json',
                    'Accept': 'application/json'}
 
         response = self.connection.post(
-            self.create_cert_id_url,
+            path,
             data,
             headers)
 
-        return response.json()
+        json_response = response.json()
+        logger.debug('Response:\n%s', json.dumps(json_response, indent=4))
+
+        return json_response
 
 
 class SystemStatusClient(object):

@@ -18,11 +18,7 @@
 # All rights reserved.
 #
 
-from __future__ import absolute_import
-from __future__ import print_function
-
-import getopt
-import io
+import argparse
 import logging
 import os
 import shutil
@@ -30,6 +26,7 @@ import sys
 import tempfile
 
 import pki.cli
+import pki.server.cli.acl
 import pki.server.cli.audit
 import pki.server.cli.config
 import pki.server.cli.db
@@ -37,7 +34,6 @@ import pki.server.cli.group
 import pki.server.cli.range
 import pki.server.cli.subsystem
 import pki.server.cli.user
-import pki.server.instance
 
 logger = logging.getLogger(__name__)
 
@@ -47,8 +43,10 @@ class KRACLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('kra', 'KRA management commands')
 
+        self.add_module(pki.server.cli.subsystem.SubsystemCreateCLI(self))
         self.add_module(pki.server.cli.subsystem.SubsystemDeployCLI(self))
         self.add_module(pki.server.cli.subsystem.SubsystemUndeployCLI(self))
+        self.add_module(pki.server.cli.subsystem.SubsystemRedeployCLI(self))
         self.add_module(pki.server.cli.audit.AuditCLI(self))
         self.add_module(KRACloneCLI())
         self.add_module(pki.server.cli.config.SubsystemConfigCLI(self))
@@ -56,6 +54,8 @@ class KRACLI(pki.cli.CLI):
         self.add_module(pki.server.cli.group.GroupCLI(self))
         self.add_module(pki.server.cli.range.RangeCLI(self))
         self.add_module(pki.server.cli.user.UserCLI(self))
+        self.add_module(pki.server.cli.acl.SubsystemACLCLI(self))
+        self.add_module(pki.server.cli.sd.SubsystemSDCLI(self))
 
 
 class KRACloneCLI(pki.cli.CLI):
@@ -71,6 +71,32 @@ class KRAClonePrepareCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('prepare', 'Prepare KRA clone')
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument('--pkcs12-file')
+        self.parser.add_argument('--pkcs12-password')
+        self.parser.add_argument('--pkcs12-password-file')
+        self.parser.add_argument(
+            '--no-key',
+            action='store_true')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+
     def print_help(self):
         print('Usage: pki-server kra-clone-prepare [OPTIONS]')
         print()
@@ -84,55 +110,34 @@ class KRAClonePrepareCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=', 'pkcs12-file=', 'pkcs12-password=', 'pkcs12-password-file=',
-                'no-key',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
-        pkcs12_file = None
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
+
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
+
+        instance_name = args.instance
+        pkcs12_file = args.pkcs12_file
+
         pkcs12_password = None
-        no_key = False
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        if args.pkcs12_password:
+            pkcs12_password = args.pkcs12_password
 
-            elif o == '--pkcs12-file':
-                pkcs12_file = a
+        elif args.pkcs12_password_file:
+            with open(args.pkcs12_password_file, 'r', encoding='utf-8') as f:
+                pkcs12_password = f.read()
 
-            elif o == '--pkcs12-password':
-                pkcs12_password = a.encode()
-
-            elif o == '--pkcs12-password-file':
-                with io.open(a, 'rb') as f:
-                    pkcs12_password = f.read()
-
-            elif o == '--no-key':
-                no_key = True
-
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
+        no_key = args.no_key
 
         if not pkcs12_file:
             logger.error('Missing PKCS #12 file')
@@ -144,7 +149,7 @@ class KRAClonePrepareCLI(pki.cli.CLI):
             self.print_help()
             sys.exit(1)
 
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
         if not instance.exists():
             logger.error('Invalid instance %s.', instance_name)
             sys.exit(1)
@@ -156,22 +161,50 @@ class KRAClonePrepareCLI(pki.cli.CLI):
             sys.exit(1)
 
         tmpdir = tempfile.mkdtemp()
+        instance.chown(tmpdir)
 
         try:
-            pkcs12_password_file = os.path.join(tmpdir, 'pkcs12_password.txt')
-            with open(pkcs12_password_file, 'wb') as f:
-                f.write(pkcs12_password)
+            tmp_pkcs12_file = os.path.join(tmpdir, 'certs.p12')
 
             subsystem.export_system_cert(
-                'subsystem', pkcs12_file, pkcs12_password_file, no_key=no_key)
+                'subsystem',
+                tmp_pkcs12_file,
+                pkcs12_password=pkcs12_password,
+                no_key=no_key)
+
             subsystem.export_system_cert(
-                'transport', pkcs12_file, pkcs12_password_file, no_key=no_key, append=True)
+                'transport',
+                tmp_pkcs12_file,
+                pkcs12_password=pkcs12_password,
+                no_key=no_key,
+                append=True)
+
             subsystem.export_system_cert(
-                'storage', pkcs12_file, pkcs12_password_file, no_key=no_key, append=True)
-            subsystem.export_system_cert(
-                'audit_signing', pkcs12_file, pkcs12_password_file, no_key=no_key, append=True)
+                'storage',
+                tmp_pkcs12_file,
+                pkcs12_password=pkcs12_password,
+                no_key=no_key,
+                append=True)
+
+            # audit signing cert is optional
+            cert_config = subsystem.get_system_cert_config('audit_signing')
+
+            # export audit signing cert if available (i.e. has nickname)
+            if cert_config['nickname']:
+                subsystem.export_system_cert(
+                    'audit_signing',
+                    tmp_pkcs12_file,
+                    pkcs12_password=pkcs12_password,
+                    no_key=no_key,
+                    append=True)
+
             instance.export_external_certs(
-                pkcs12_file, pkcs12_password_file, append=True)
+                tmp_pkcs12_file,
+                pkcs12_password=pkcs12_password,
+                append=True)
+
+            shutil.move(tmp_pkcs12_file, pkcs12_file)
+            pki.util.chown(pkcs12_file, os.getuid(), os.getgid())
 
         finally:
             shutil.rmtree(tmpdir)

@@ -21,22 +21,16 @@ import org.dogtagpki.server.authentication.AuthToken;
 import org.mozilla.jss.netscape.security.util.Utils;
 
 import com.netscape.certsrv.base.SessionContext;
-import com.netscape.certsrv.evaluators.IAccessEvaluator;
+import com.netscape.certsrv.evaluators.AccessEvaluator;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.usrgrp.User;
 
 /**
  * A class represents a user acls evaluator.
- * <P>
- *
- * @version $Revision$, $Date$
  */
-public class UserAccessEvaluator implements IAccessEvaluator {
+public class UserAccessEvaluator extends AccessEvaluator {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(UserAccessEvaluator.class);
-
-    private String mType = "user";
-    private String mDescription = "user equivalence evaluator";
 
     private final static String ANYBODY = "anybody";
     private final static String EVERYBODY = "everybody";
@@ -45,6 +39,8 @@ public class UserAccessEvaluator implements IAccessEvaluator {
      * Class constructor.
      */
     public UserAccessEvaluator() {
+        this.type = "user";
+        this.description = "user equivalence evaluator";
     }
 
     /**
@@ -53,26 +49,6 @@ public class UserAccessEvaluator implements IAccessEvaluator {
     @Override
     public void init() {
         logger.debug("UserAccessEvaluator: init");
-    }
-
-    /**
-     * gets the type name for this acl evaluator
-     *
-     * @return type for this acl evaluator: "user" or "at_user"
-     */
-    @Override
-    public String getType() {
-        return mType;
-    }
-
-    /**
-     * gets the description for this acl evaluator
-     *
-     * @return description for this acl evaluator
-     */
-    @Override
-    public String getDescription() {
-        return mDescription;
     }
 
     @Override
@@ -96,7 +72,7 @@ public class UserAccessEvaluator implements IAccessEvaluator {
     @Override
     public boolean evaluate(AuthToken authToken, String type, String op, String value) {
 
-        if (type.equals(mType)) {
+        if (type.equals(this.type)) {
             String s = Utils.stripQuotes(value);
 
             if ((s.equals(ANYBODY) || s.equals(EVERYBODY)) && op.equals("="))
@@ -137,7 +113,7 @@ public class UserAccessEvaluator implements IAccessEvaluator {
 
         SessionContext mSC = SessionContext.getContext();
 
-        if (type.equals(mType)) {
+        if (type.equals(this.type)) {
             String s = Utils.stripQuotes(value);
 
             if (s.equals(ANYBODY) && op.equals("="))

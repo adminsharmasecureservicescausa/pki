@@ -27,7 +27,7 @@ package com.netscape.cms.selftests.common;
 import java.util.Locale;
 
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.logging.ILogEventListener;
+import com.netscape.certsrv.logging.LogEventListener;
 import com.netscape.certsrv.selftests.EDuplicateSelfTestException;
 import com.netscape.certsrv.selftests.EInvalidSelfTestException;
 import com.netscape.certsrv.selftests.EMissingSelfTestException;
@@ -35,7 +35,6 @@ import com.netscape.certsrv.selftests.ESelfTestException;
 import com.netscape.cms.selftests.SelfTest;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ConfigStore;
-import com.netscape.cmscore.cert.CertUtils;
 import com.netscape.cmscore.selftests.SelfTestSubsystem;
 
 //////////////////////
@@ -204,14 +203,14 @@ public class SystemCertsVerification
      * @exception Exception self test exception
      */
     @Override
-    public void runSelfTest(ILogEventListener logger) throws Exception {
+    public void runSelfTest(LogEventListener logger) throws Exception {
 
         try {
             if (("ca".equalsIgnoreCase(mSubId) || "ocsp".equalsIgnoreCase(mSubId)) && !mFullCAandOCSPVerify) {
                 //Perform validity only
-                CertUtils.verifySystemCerts(true);
+                engine.verifySystemCerts(true);
             } else {
-                CertUtils.verifySystemCerts(false);
+                engine.verifySystemCerts(false);
             }
 
             String logMessage = CMS.getLogMessage(

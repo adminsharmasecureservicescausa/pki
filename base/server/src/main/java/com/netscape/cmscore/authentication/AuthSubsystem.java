@@ -36,22 +36,18 @@ import com.netscape.certsrv.authentication.EAuthMgrPluginNotFound;
 import com.netscape.certsrv.authentication.EInvalidCredentials;
 import com.netscape.certsrv.authentication.EMissingCredential;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.ISubsystem;
-import com.netscape.cms.authentication.CMCAuth;
+import com.netscape.certsrv.base.Subsystem;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.apps.EngineConfig;
 import com.netscape.cmscore.base.ConfigStore;
 
 /**
  * Default authentication subsystem
- * <P>
  *
  * @author cfu
  * @author lhsiao
- * @version $Revision$, $Date$
  */
-public class AuthSubsystem implements ISubsystem {
+public class AuthSubsystem extends Subsystem {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(AuthSubsystem.class);
 
@@ -72,19 +68,9 @@ public class AuthSubsystem implements ISubsystem {
     public final static String CERTUSERDB_PLUGIN_ID = "certUserDBAuthPlugin";
 
     /**
-     * Constant for challenge based authentication plugin ID.
-     */
-    public final static String CHALLENGE_PLUGIN_ID = "challengeAuthPlugin";
-
-    /**
      * Constant for null authentication plugin ID.
      */
     public final static String NULL_PLUGIN_ID = "nullAuthPlugin";
-
-    /**
-     * Constant for ssl client authentication plugin ID.
-     */
-    public final static String SSLCLIENTCERT_PLUGIN_ID = "sslClientCertAuthPlugin";
 
     /**
      * Constant for password based authentication manager ID.
@@ -97,39 +83,14 @@ public class AuthSubsystem implements ISubsystem {
     public final static String CERTUSERDB_AUTHMGR_ID = "certUserDBAuthMgr";
 
     /**
-     * Constant for challenge based authentication manager ID.
-     */
-    public final static String CHALLENGE_AUTHMGR_ID = "challengeAuthMgr";
-
-    /**
      * Constant for null authentication manager ID.
      */
     public final static String NULL_AUTHMGR_ID = "nullAuthMgr";
 
-    /**
-     * Constant for ssl client authentication manager ID.
-     */
-    public final static String SSLCLIENTCERT_AUTHMGR_ID = "sslClientCertAuthMgr";
-
-    /**
-     * Constant for CMC authentication plugin ID.
-     */
-    public final static String CMCAUTH_PLUGIN_ID = "CMCAuth";
-
-    /**
-     * Constant for CMC authentication manager ID.
-     */
-    public final static String CMCAUTH_AUTHMGR_ID = "CMCAuth";
-
-    /**
-     * Constant for CMC user-signed authentication manager ID.
-     */
-    public final static String CMC_USER_SIGNED_AUTH_AUTHMGR_ID = "CMCUserSignedAuth";
-
     public Hashtable<String, AuthMgrPlugin> mAuthMgrPlugins = new Hashtable<>();
     public Hashtable<String, AuthManagerProxy> mAuthMgrInsts = new Hashtable<>();
     private String mId = "auths";
-    private AuthenticationConfig mConfig;
+    protected AuthenticationConfig mConfig;
 
     public AuthSubsystem() {
     }
@@ -151,12 +112,6 @@ public class AuthSubsystem implements ISubsystem {
         plugin.setVisible(false);
         mAuthMgrPlugins.put(CERTUSERDB_PLUGIN_ID, plugin);
 
-        logger.info("AuthSubsystem: Loading auth manager plugin " + CHALLENGE_PLUGIN_ID);
-
-        plugin = new AuthMgrPlugin(CHALLENGE_PLUGIN_ID, ChallengePhraseAuthentication.class.getName());
-        plugin.setVisible(false);
-        mAuthMgrPlugins.put(CHALLENGE_PLUGIN_ID, plugin);
-
         // Bugscape #56659
         //   Removed NullAuthMgr to harden CMS. Otherwise,
         //   any request submitted for nullAuthMgr will
@@ -168,14 +123,8 @@ public class AuthSubsystem implements ISubsystem {
         // plugin.setVisible(false);
         // mAuthMgrPlugins.put(NULL_PLUGIN_ID, plugin);
 
-        logger.info("AuthSubsystem: Loading auth manager plugin " + SSLCLIENTCERT_PLUGIN_ID);
-
-        plugin = new AuthMgrPlugin(SSLCLIENTCERT_PLUGIN_ID, SSLClientCertAuthentication.class.getName());
-        plugin.setVisible(false);
-        mAuthMgrPlugins.put(SSLCLIENTCERT_PLUGIN_ID, plugin);
-
         ConfigStore c = mConfig.getSubStore(PROP_IMPL, ConfigStore.class);
-        Enumeration<String> pluginIDs = c.getSubStoreNames();
+        Enumeration<String> pluginIDs = c.getSubStoreNames().elements();
 
         while (pluginIDs.hasMoreElements()) {
             String pluginID = pluginIDs.nextElement();
@@ -196,30 +145,16 @@ public class AuthSubsystem implements ISubsystem {
         logger.info("AuthSubsystem: Loading auth manager instance " + PASSWDUSERDB_AUTHMGR_ID);
 
         PasswdUserDBAuthentication passwdUserDBAuth = new PasswdUserDBAuthentication();
-        passwdUserDBAuth.setAuthenticationConfig(mConfig);
-        passwdUserDBAuth.init(PASSWDUSERDB_AUTHMGR_ID, PASSWDUSERDB_PLUGIN_ID, null);
+        passwdUserDBAuth.setCMSEngine(engine);
+        passwdUserDBAuth.init(mConfig, PASSWDUSERDB_AUTHMGR_ID, PASSWDUSERDB_PLUGIN_ID, null);
         mAuthMgrInsts.put(PASSWDUSERDB_AUTHMGR_ID, new AuthManagerProxy(true, passwdUserDBAuth));
 
         logger.info("AuthSubsystem: Loading auth manager instance " + CERTUSERDB_AUTHMGR_ID);
 
         CertUserDBAuthentication certUserDBAuth = new CertUserDBAuthentication();
-        certUserDBAuth.setAuthenticationConfig(mConfig);
-        certUserDBAuth.init(CERTUSERDB_AUTHMGR_ID, CERTUSERDB_PLUGIN_ID, null);
+        certUserDBAuth.setCMSEngine(engine);
+        certUserDBAuth.init(mConfig, CERTUSERDB_AUTHMGR_ID, CERTUSERDB_PLUGIN_ID, null);
         mAuthMgrInsts.put(CERTUSERDB_AUTHMGR_ID, new AuthManagerProxy(true, certUserDBAuth));
-
-        logger.info("AuthSubsystem: Loading auth manager instance " + CHALLENGE_AUTHMGR_ID);
-
-        ChallengePhraseAuthentication challengeAuth = new ChallengePhraseAuthentication();
-        challengeAuth.setAuthenticationConfig(mConfig);
-        challengeAuth.init(CHALLENGE_AUTHMGR_ID, CHALLENGE_PLUGIN_ID, null);
-        mAuthMgrInsts.put(CHALLENGE_AUTHMGR_ID, new AuthManagerProxy(true, challengeAuth));
-
-        logger.info("AuthSubsystem: Loading auth manager instance " + CMCAUTH_AUTHMGR_ID);
-
-        CMCAuth cmcAuth = new CMCAuth();
-        cmcAuth.setAuthenticationConfig(mConfig);
-        cmcAuth.init(CMCAUTH_AUTHMGR_ID, CMCAUTH_PLUGIN_ID, null);
-        mAuthMgrInsts.put(CMCAUTH_AUTHMGR_ID, new AuthManagerProxy(true, cmcAuth));
 
         // #56659
         // logger.info("AuthSubsystem: Loading auth manager instance " + NULL_AUTHMGR_ID);
@@ -229,15 +164,8 @@ public class AuthSubsystem implements ISubsystem {
         // nullAuth.init(NULL_AUTHMGR_ID, NULL_PLUGIN_ID, null);
         // mAuthMgrInsts.put(NULL_AUTHMGR_ID, new AuthManagerProxy(true, nullAuth));
 
-        logger.info("AuthSubsystem: Loading auth manager instance " + SSLCLIENTCERT_AUTHMGR_ID);
-
-        SSLClientCertAuthentication sslClientCertAuth = new SSLClientCertAuthentication();
-        sslClientCertAuth.setAuthenticationConfig(mConfig);
-        sslClientCertAuth.init(SSLCLIENTCERT_AUTHMGR_ID, SSLCLIENTCERT_PLUGIN_ID, null);
-        mAuthMgrInsts.put(SSLCLIENTCERT_AUTHMGR_ID, new AuthManagerProxy(true, sslClientCertAuth));
-
         AuthManagersConfig instancesConfig = mConfig.getAuthManagersConfig();
-        Enumeration<String> instNames = instancesConfig.getSubStoreNames();
+        Enumeration<String> instNames = instancesConfig.getSubStoreNames().elements();
 
         while (instNames.hasMoreElements()) {
             String instName = instNames.nextElement();
@@ -258,7 +186,8 @@ public class AuthSubsystem implements ISubsystem {
 
             try {
                 authMgrInst = (AuthManager) Class.forName(className).getDeclaredConstructor().newInstance();
-                authMgrInst.init(instName, implName, authMgrConfig);
+                authMgrInst.setCMSEngine(engine);
+                authMgrInst.init(mConfig, instName, implName, authMgrConfig);
                 enabled = true;
 
             } catch (ClassNotFoundException e) {
@@ -295,12 +224,12 @@ public class AuthSubsystem implements ISubsystem {
      * Load Authentication manager plugins, create and initialize
      * initialize authentication manager instances.
      *
-     * @param config The configuration store.
+     * @param config Subsystem configuration
+     * @exception Exception Unable to initialize subsystem
      */
     @Override
-    public void init(ConfigStore config) throws EBaseException {
+    public void init(ConfigStore config) throws Exception {
 
-        CMSEngine engine = CMS.getCMSEngine();
         EngineConfig engineConfig = engine.getConfig();
 
         try {

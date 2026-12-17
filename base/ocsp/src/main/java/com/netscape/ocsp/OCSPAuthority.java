@@ -20,7 +20,6 @@ package com.netscape.ocsp;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.security.InvalidKeyException;
-import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.PublicKey;
 import java.security.SignatureException;
@@ -50,22 +49,22 @@ import org.mozilla.jss.pkix.primitive.Name;
 
 import com.netscape.certsrv.authority.IAuthority;
 import com.netscape.certsrv.base.EBaseException;
+import com.netscape.certsrv.base.Subsystem;
 import com.netscape.certsrv.logging.ILogger;
 import com.netscape.certsrv.logging.event.OCSPSigningInfoEvent;
 import com.netscape.certsrv.ocsp.IDefStore;
-import com.netscape.certsrv.ocsp.IOCSPAuthority;
 import com.netscape.certsrv.ocsp.IOCSPService;
 import com.netscape.certsrv.ocsp.IOCSPStore;
 import com.netscape.certsrv.security.SigningUnit;
 import com.netscape.certsrv.security.SigningUnitConfig;
-import com.netscape.certsrv.util.IStatsSubsystem;
-import com.netscape.cms.logging.Logger;
-import com.netscape.cms.logging.SignedAuditLogger;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.dbs.DBSubsystem;
+import com.netscape.cmscore.logging.Auditor;
+import com.netscape.cmscore.util.StatsSubsystem;
 import com.netscape.cmsutil.crypto.CryptoUtil;
 import com.netscape.cmsutil.ocsp.BasicOCSPResponse;
+import com.netscape.cmsutil.ocsp.CertID;
 import com.netscape.cmsutil.ocsp.KeyHashID;
 import com.netscape.cmsutil.ocsp.NameID;
 import com.netscape.cmsutil.ocsp.OCSPRequest;
@@ -81,19 +80,23 @@ import com.netscape.cmsutil.ocsp.TBSRequest;
 /**
  * A class represents a Certificate Authority that is
  * responsible for certificate specific operations.
- * <P>
  *
  * @author lhsiao
- * @version $Revision$, $Date$
  */
-public class OCSPAuthority implements IOCSPAuthority, IOCSPService, IAuthority {
+public class OCSPAuthority extends Subsystem implements IAuthority, IOCSPService {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(OCSPAuthority.class);
-    private static final Logger signedAuditLogger = SignedAuditLogger.getLogger();
+
+    public static final String ID = "ocsp";
 
     private long mServedTime = 0;
 
     public final static OBJECT_IDENTIFIER OCSP_NONCE = new OBJECT_IDENTIFIER("1.3.6.1.5.5.7.48.1.2");
+
+    public final static String PROP_DEF_STORE_ID = "storeId";
+    public final static String PROP_STORE = "store";
+    public static final String PROP_NICKNAME = "certNickname";
+    public final static String PROP_NEW_NICKNAME = "newNickname";
 
     private Hashtable<String, IOCSPStore> mStores = new Hashtable<>();
     private String mId = "ocsp";
@@ -128,17 +131,17 @@ public class OCSPAuthority implements IOCSPAuthority, IOCSPService, IAuthority {
     /**
      * Initializes this subsystem with the given configuration
      * store.
-     * <P>
-     * @param config configuration store
      *
-     * @exception EBaseException failed to initialize
+     * @param config Subsystem configuration
+     * @exception Exception Unable to initialize subsystem
      */
     @Override
-    public void init(ConfigStore config) throws EBaseException {
+    public void init(ConfigStore config) throws Exception {
 
-        OCSPEngine engine = OCSPEngine.getInstance();
-        OCSPEngineConfig engineConfig = engine.getConfig();
+        OCSPEngine ocspEngine = (OCSPEngine) engine;
+        OCSPEngineConfig engineConfig = ocspEngine.getConfig();
         DBSubsystem dbSubsystem = engine.getDBSubsystem();
+        Auditor auditor = engine.getAuditor();
 
         try {
             mConfig = engineConfig.getOCSPConfig();
@@ -154,7 +157,7 @@ public class OCSPAuthority implements IOCSPAuthority, IOCSPService, IAuthority {
                 }
 
                 ConfigStore storeConfig = mConfig.getSubStore(PROP_STORE, ConfigStore.class);
-                Enumeration<String> ids = storeConfig.getSubStoreNames();
+                Enumeration<String> ids = storeConfig.getSubStoreNames().elements();
 
                 while (ids.hasMoreElements()) {
                     String id = ids.nextElement();
@@ -181,7 +184,7 @@ public class OCSPAuthority implements IOCSPAuthority, IOCSPService, IAuthority {
 
         try {
             String ocspSigningSKI = CryptoUtil.getSKIString(mSigningUnit.getCertImpl());
-            signedAuditLogger.log(OCSPSigningInfoEvent.createSuccessEvent(ILogger.SYSTEM_UID, ocspSigningSKI));
+            auditor.log(OCSPSigningInfoEvent.createSuccessEvent(ILogger.SYSTEM_UID, ocspSigningSKI));
 
         } catch (IOException e) {
             throw new EBaseException(e);
@@ -212,7 +215,11 @@ public class OCSPAuthority implements IOCSPAuthority, IOCSPService, IAuthority {
         }
     }
 
-    @Override
+    /**
+     * This method retrieves the responder ID by its name.
+     *
+     * @return ResponderID an instance of a responder ID
+     */
     public ResponderID getResponderIDByName() {
         try {
             X500Name name = getName();
@@ -227,7 +234,11 @@ public class OCSPAuthority implements IOCSPAuthority, IOCSPService, IAuthority {
         }
     }
 
-    @Override
+    /**
+     * This method retrieves the responder ID by its hash.
+     *
+     * @return ResponderID an instance of a responder ID
+     */
     public ResponderID getResponderIDByHash() {
 
         /*
@@ -235,23 +246,22 @@ public class OCSPAuthority implements IOCSPAuthority, IOCSPService, IAuthority {
          --(excluding the tag and length fields)
          */
         PublicKey publicKey = getSigningUnit().getPublicKey();
-        MessageDigest md = null;
-
+        X509Key key = new X509Key();
         try {
-            md = MessageDigest.getInstance("SHA1");
-        } catch (NoSuchAlgorithmException e) {
+            key.decode(publicKey.getEncoded());
+        } catch (InvalidKeyException e) {
+            logger.error("CA - OCSP signing key not accessible");
             return null;
         }
-        md.update(publicKey.getEncoded());
-        byte digested[] = md.digest();
-
+        byte[] digested = CryptoUtil.generateKeyIdentifier(key.getKey());
         return new KeyHashID(new OCTET_STRING(digested));
     }
 
     /**
-     * Retrieves supported signing algorithms.
+     * This method retrieves all potential OCSP signing algorithms.
+     *
+     * @return String[] the names of all potential OCSP signing algorithms
      */
-    @Override
     public String[] getOCSPSigningAlgorithms() {
         if (mOCSPSigningAlgorithms != null) {
             return mOCSPSigningAlgorithms;
@@ -287,9 +297,10 @@ public class OCSPAuthority implements IOCSPAuthority, IOCSPService, IAuthority {
     }
 
     /**
-     * Retrieves the name of this OCSP server.
+     * This method retrieves the X500Name of an OCSP server instance.
+     *
+     * @return X500Name an instance of the X500 name object
      */
-    @Override
     public X500Name getName() {
         X509CertImpl certImpl = mSigningUnit.getCertImpl();
         return certImpl.getSubjectName();
@@ -352,7 +363,6 @@ public class OCSPAuthority implements IOCSPAuthority, IOCSPService, IAuthority {
      * @exception EBaseException an error associated with the inability to
      *                process the supplied OCSP request
      */
-    @Override
     public OCSPResponse validate(OCSPRequest request) throws EBaseException {
 
         logger.info("OCSPAuthority: Validating OCSP request");
@@ -364,8 +374,21 @@ public class OCSPAuthority implements IOCSPAuthority, IOCSPService, IAuthority {
             throw new EBaseException("OCSP request is empty");
         }
 
+        // Check for rejected digest algorithms based on configuration in OCSP CS.cfg
+	// where this param is  set example:  ocsp.rejectAlgorithms=SHA-1,MD5,MD2
+        for (int i = 0; i < tbsReq.getRequestCount(); i++) {
+            Request req = tbsReq.getRequestAt(i);
+            CertID certID = req.getCertID();
+            String digestName = certID.getDigestName();
+
+            if (digestName != null && mConfig.isAlgorithmRejected(digestName)) {
+                logger.error("OCSPAuthority: OCSP request uses rejected digest algorithm: " + digestName);
+                return new OCSPResponse(OCSPResponseStatus.MALFORMED_REQUEST, null);
+            }
+        }
+
         OCSPEngine engine = OCSPEngine.getInstance();
-        IStatsSubsystem statsSub = (IStatsSubsystem) engine.getSubsystem(IStatsSubsystem.ID);
+        StatsSubsystem statsSub = (StatsSubsystem) engine.getSubsystem(StatsSubsystem.ID);
 
         incNumOCSPRequest(1);
         long startTime = new Date().getTime();
@@ -383,10 +406,14 @@ public class OCSPAuthority implements IOCSPAuthority, IOCSPService, IAuthority {
             long lookupStartTime = new Date().getTime();
 
             for (int i = 0; i < tbsReq.getRequestCount(); i++) {
-                logger.info("OCSPAuthority: Processing request #" + i);
-
                 Request req = tbsReq.getRequestAt(i);
+
+                CertID certID = req.getCertID();
+                logger.info("OCSPAuthority: Checking cert 0x{} status", certID.getSerialNumber().toString(16));
+
                 SingleResponse sr = mDefStore.processRequest(req);
+                logger.info("CertificateAuthority: - status: {}", sr.getCertStatus());
+
                 singleResponses.addElement(sr);
             }
 
@@ -417,7 +444,7 @@ public class OCSPAuthority implements IOCSPAuthority, IOCSPService, IAuthority {
             for (int j = 0; j < tbsReq.getExtensionsCount(); j++) {
                 Extension thisExt = tbsReq.getRequestExtensionAt(j);
 
-                if (thisExt.getExtnId().equals(IOCSPAuthority.OCSP_NONCE)) {
+                if (thisExt.getExtnId().equals(OCSPAuthority.OCSP_NONCE)) {
                     nonce = new Extension[1];
                     nonce[0] = thisExt;
                 }
@@ -489,7 +516,11 @@ public class OCSPAuthority implements IOCSPAuthority, IOCSPService, IAuthority {
         return mConfig;
     }
 
-    @Override
+    /**
+     * This method retrieves the default signing algorithm.
+     *
+     * @return String the name of the default signing algorithm
+     */
     public String getDefaultAlgorithm() {
         return mSigningUnit.getDefaultAlgorithm();
     }
@@ -497,16 +528,25 @@ public class OCSPAuthority implements IOCSPAuthority, IOCSPService, IAuthority {
     public void log(int level, String msg) {
     }
 
-    @Override
+    /**
+     * This method sets the supplied algorithm as the default signing algorithm.
+     *
+     * @param algorithm a string representing the requested algorithm
+     * @exception EBaseException if the algorithm is unknown or disallowed
+     */
     public void setDefaultAlgorithm(String algorithm)
             throws EBaseException {
         mSigningUnit.setDefaultAlgorithm(algorithm);
     }
 
     /**
-     * Signs the Response Data.
+     * This method signs the basic OCSP response data provided as a parameter.
+     *
+     * @param rd response data
+     * @return BasicOCSPResponse signed response data
+     * @exception EBaseException error associated with an inability to sign
+     *                the specified response data
      */
-    @Override
     public BasicOCSPResponse sign(ResponseData rd)
             throws EBaseException {
 
@@ -574,12 +614,10 @@ public class OCSPAuthority implements IOCSPAuthority, IOCSPService, IAuthority {
     }
 
     /**
-     * Returns default signing unit used by this CA
-     * <P>
+     * This method retrieves the signing unit.
      *
-     * @return request identifier
+     * @return SigningUnit an instance of a signing unit object
      */
-    @Override
     public SigningUnit getSigningUnit() {
         return mSigningUnit;
     }
@@ -709,22 +747,18 @@ public class OCSPAuthority implements IOCSPAuthority, IOCSPService, IAuthority {
         return mTotalData;
     }
 
-    @Override
     public void incTotalTime(long inc) {
         mTotalTime += inc;
     }
 
-    @Override
     public void incSignTime(long inc) {
         mSignTime += inc;
     }
 
-    @Override
     public void incLookupTime(long inc) {
         mLookupTime += inc;
     }
 
-    @Override
     public void incNumOCSPRequest(long inc) {
         mNumOCSPRequest += inc;
     }

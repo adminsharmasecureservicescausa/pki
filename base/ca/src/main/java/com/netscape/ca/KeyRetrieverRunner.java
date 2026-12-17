@@ -33,12 +33,12 @@ import com.netscape.certsrv.ca.CAMissingCertException;
 import com.netscape.certsrv.ca.CAMissingKeyException;
 import com.netscape.cmsutil.crypto.CryptoUtil;
 
-public class KeyRetrieverRunner implements Runnable {
+public class KeyRetrieverRunner {
 
     public final static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(KeyRetrieverRunner.class);
 
     private KeyRetriever keyRetriever;
-    private CertificateAuthority certificateAuthority;
+    private CertificateAuthority ca;
     private AuthorityID aid;
     private String nickname;
     private Collection<String> hosts;
@@ -46,7 +46,7 @@ public class KeyRetrieverRunner implements Runnable {
 
     public KeyRetrieverRunner(KeyRetriever keyRetriever, CertificateAuthority certificateAuthority) {
         this.keyRetriever = keyRetriever;
-        this.certificateAuthority = certificateAuthority;
+        this.ca = certificateAuthority;
         this.aid = certificateAuthority.getAuthorityID();
         this.nickname = certificateAuthority.getNickname();
         this.hosts = certificateAuthority.getAuthorityKeyHosts();
@@ -54,33 +54,17 @@ public class KeyRetrieverRunner implements Runnable {
         CAEngine engine = CAEngine.getInstance();
         CAEngineConfig cs = engine.getConfig();
         try {
-            this.useOAEPKeyWrap = cs.getBoolean("keyWrap.useOAEP",false);
+            this.useOAEPKeyWrap = cs.getUseOAEPKeyWrap();
         } catch (EBaseException e1) {
             throw new RuntimeException("Invalid value for keyWrap.useOAEP: " + e1);
         }
 
     }
 
-    @Override
-    public void run() {
-        try {
-            long d = 10000;  // initial delay of 10 seconds
-
-            while (!_run()) {
-                logger.debug("Retrying in " + d / 1000 + " seconds");
-                try {
-                    Thread.sleep(d);
-                } catch (InterruptedException e) {
-                    break;
-                }
-                d += d / 2;  // back off
-            }
-
-        } finally {
-            // remove self from tracker
-            CAEngine engine = CAEngine.getInstance();
-            engine.removeKeyRetriever(aid);
-        }
+    /** Return the AuthorityID of the authority whose keys this runner
+     * attempts to retrieve. */
+    public AuthorityID getAuthorityID() {
+        return aid;
     }
 
     /**
@@ -91,8 +75,12 @@ public class KeyRetrieverRunner implements Runnable {
      *         does not necessarily imply that the process fully
      *         completed.  See comments at sites of 'return true;'
      *         below.
+     *
+     * This method has package visibility to allow KeyRetrieverWorker
+     * to access it.  You do not need to call it directly when running
+     * a KeyRetrieverRunner in its own thread.
      */
-    private boolean _run() {
+    boolean attemptRetrieval() {
 
         CAEngine engine = CAEngine.getInstance();
         CAEngineConfig cs = engine.getConfig();
@@ -133,13 +121,11 @@ public class KeyRetrieverRunner implements Runnable {
             return false;
         }
 
-        logger.debug("Reinitialising SigningUnit");
-
         /* While we were retrieving the key and cert, the
          * CA instance in the CAEngine might
          * have been replaced, so look it up afresh.
          */
-        CertificateAuthority ca = engine.getCA(aid);
+        ca = engine.getCA(aid);
         if (ca == null) {
             /* We got the key, but the authority has been
              * deleted.  Do not retry.
@@ -147,7 +133,7 @@ public class KeyRetrieverRunner implements Runnable {
             logger.debug("Authority was deleted; returning.");
             return true;
         }
-
+        logger.info("KeyRetrieverRunner: Initializing CA " + aid);
         boolean initSigUnitSucceeded = false;
         try {
             // re-init signing unit, but avoid triggering
@@ -161,12 +147,12 @@ public class KeyRetrieverRunner implements Runnable {
             initSigUnitSucceeded = true;
 
         } catch (CAMissingCertException e) {
-            logger.warn("CertificateAuthority: CA signing cert not (yet) present in NSS database");
-            this.certificateAuthority.signingUnitException = e;
+            logger.warn("CA signing cert not (yet) present in NSS database");
+            ca.signingUnitException = e;
 
         } catch (CAMissingKeyException e) {
-            logger.warn("CertificateAuthority: CA signing key not (yet) present in NSS database");
-            this.certificateAuthority.signingUnitException = e;
+            logger.warn("CA signing key not (yet) present in NSS database");
+            ca.signingUnitException = e;
 
         } catch (Throwable e) {
             logger.warn("Caught exception during SigningUnit re-init", e);

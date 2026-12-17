@@ -21,8 +21,8 @@ import java.util.Vector;
 
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.IExtendedPluginInfo;
-import com.netscape.certsrv.ldap.ELdapException;
-import com.netscape.certsrv.publish.ILdapMapper;
+import com.netscape.certsrv.dbs.DBException;
+import com.netscape.certsrv.publish.Mapper;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.request.Request;
 
@@ -30,10 +30,8 @@ import netscape.ldap.LDAPConnection;
 
 /**
  * No Map
- *
- * @version $Revision$, $Date$
  */
-public class NoMap implements ILdapMapper, IExtendedPluginInfo {
+public class NoMap extends Mapper implements IExtendedPluginInfo {
 
     public ConfigStore mConfig;
 
@@ -72,17 +70,17 @@ public class NoMap implements ILdapMapper, IExtendedPluginInfo {
      *
      * @param conn the LDAP connection.
      * @param obj the object to map.
-     * @exception ELdapException if any LDAP exceptions occured.
+     * @exception DBException if any LDAP exceptions occured.
      */
     @Override
     public String map(LDAPConnection conn, Object obj)
-            throws ELdapException {
+            throws DBException {
         return null;
     }
 
     @Override
     public String map(LDAPConnection conn, Request req, Object obj)
-            throws ELdapException {
+            throws DBException {
         return null;
     }
 

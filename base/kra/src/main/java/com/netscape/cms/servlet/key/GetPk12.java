@@ -24,11 +24,14 @@ import java.util.Locale;
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
 import javax.servlet.ServletOutputStream;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
 import org.dogtagpki.server.authentication.AuthToken;
 import org.dogtagpki.server.authorization.AuthzToken;
+import org.dogtagpki.server.kra.KRAEngine;
 
 import com.netscape.certsrv.authorization.EAuthzAccessDenied;
 import com.netscape.certsrv.base.EBaseException;
@@ -42,14 +45,26 @@ import com.netscape.cms.servlet.common.CMSTemplate;
 import com.netscape.cms.servlet.common.CMSTemplateParams;
 import com.netscape.cms.servlet.common.ECMSGWException;
 import com.netscape.cmscore.apps.CMS;
+import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.base.ArgBlock;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.kra.KeyRecoveryAuthority;
 
 /**
  * Get the recovered key in PKCS#12 format
- *
- * @version $Revision$, $Date$
  */
+@WebServlet(
+        name = "kraKRAGetPk12",
+        urlPatterns = "/agent/kra/getPk12",
+        initParams = {
+                @WebInitParam(name="GetClientCert", value="true"),
+                @WebInitParam(name="AuthzMgr",      value="BasicAclAuthz"),
+                @WebInitParam(name="authority",     value="kra"),
+                @WebInitParam(name="ID",            value="kraKRAGetPk12"),
+                @WebInitParam(name="AuthMgr",       value="certUserDBAuthMgr"),
+                @WebInitParam(name="resourceID",    value="certServer.kra.key")
+        }
+)
 public class GetPk12 extends CMSServlet {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(GetPk12.class);
@@ -81,8 +96,9 @@ public class GetPk12 extends CMSServlet {
     @Override
     public void init(ServletConfig sc) throws ServletException {
         super.init(sc);
-        mFormPath = "/agent/" + mAuthority.getId() + "/" + TPL_FILE;
-        mService = (KeyRecoveryAuthority) mAuthority;
+        mFormPath = "/agent/kra/" + TPL_FILE;
+        KRAEngine engine = KRAEngine.getInstance();
+        mService = engine.getKRA();
 
         mTemplates.remove(CMSRequest.SUCCESS);
         if (mOutputTemplatePath != null)
@@ -110,6 +126,10 @@ public class GetPk12 extends CMSServlet {
 
         HttpServletRequest req = cmsReq.getHttpReq();
         HttpServletResponse resp = cmsReq.getHttpResp();
+
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
+
         String auditMessage = null;
         String recoveryID = null;
         String agent = null;
@@ -192,7 +212,7 @@ public class GetPk12 extends CMSServlet {
                     resp.getOutputStream().write(pkcs12);
                     mRenderResult = false;
 
-                    audit(new SecurityDataExportEvent(
+                    auditor.log(new SecurityDataExportEvent(
                             agent,
                             ILogger.SUCCESS,
                             new RequestId(recoveryID),
@@ -216,7 +236,7 @@ public class GetPk12 extends CMSServlet {
         }
 
         if ((agent != null) && (recoveryID != null)) {
-            audit(new SecurityDataExportEvent(
+            auditor.log(new SecurityDataExportEvent(
                     agent,
                     ILogger.FAILURE,
                     new RequestId(recoveryID),

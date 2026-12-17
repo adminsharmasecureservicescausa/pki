@@ -7,16 +7,16 @@ package com.netscape.cmstools.ca;
 
 import org.apache.commons.cli.CommandLine;
 import org.dogtagpki.ca.CASystemCertClient;
-import org.dogtagpki.cli.CommandCLI;
 
 import com.netscape.certsrv.cert.CertData;
 import com.netscape.certsrv.client.PKIClient;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
 /**
  * @author Endi S. Dewata
  */
-public class CACertSubsystemShowCLI extends CommandCLI {
+public class CACertSubsystemShowCLI extends SubsystemCommandCLI {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CACertSubsystemShowCLI.class);
 
@@ -38,7 +38,7 @@ public class CACertSubsystemShowCLI extends CommandCLI {
         MainCLI mainCLI = (MainCLI) getRoot();
         mainCLI.init();
 
-        PKIClient client = getClient();
+        PKIClient client = getPKIClient();
         CASystemCertClient certClient = new CASystemCertClient(client, "ca");
         CertData certData = certClient.getSubsystemCert();
 

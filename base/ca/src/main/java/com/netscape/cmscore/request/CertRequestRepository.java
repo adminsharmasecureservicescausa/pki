@@ -17,7 +17,10 @@
 // --- END COPYRIGHT BLOCK ---
 package com.netscape.cmscore.request;
 
-import org.dogtag.util.cert.CertUtil;
+import java.security.SecureRandom;
+
+import org.dogtagpki.util.cert.CRMFUtil;
+import org.dogtagpki.util.cert.CertUtil;
 import org.mozilla.jss.asn1.SEQUENCE;
 import org.mozilla.jss.netscape.security.pkcs.PKCS10;
 import org.mozilla.jss.netscape.security.x509.CertificateExtensions;
@@ -34,8 +37,11 @@ public class CertRequestRepository extends RequestRepository {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CertRequestRepository.class);
 
-    public CertRequestRepository(DBSubsystem dbSubsystem) {
-        super(dbSubsystem, "(requeststate=*)");
+    public CertRequestRepository(
+            SecureRandom secureRandom,
+            DBSubsystem dbSubsystem) {
+
+        super(secureRandom, dbSubsystem, "(requeststate=*)");
     }
 
     @Override
@@ -51,6 +57,9 @@ public class CertRequestRepository extends RequestRepository {
         request.setExtData("requestor_name", "");
         request.setExtData("requestor_email", "");
         request.setExtData("requestor_phone", "");
+        request.setExtData("ra_client_uid", "");
+        request.setExtData("ra_client_name", "");
+        request.setExtData("ra_client_certificate", "");
         request.setExtData("profileRemoteHost", "");
         request.setExtData("profileRemoteAddr", "");
         request.setExtData("requestnotes", "");
@@ -81,9 +90,9 @@ public class CertRequestRepository extends RequestRepository {
         CertificateExtensions requestExtensions;
 
         if (requestType.equals("crmf")) {
-            SEQUENCE crmfMsgs = CryptoUtil.parseCRMFMsgs(binRequest);
-            subjectName = CryptoUtil.getSubjectName(crmfMsgs);
-            x509key = CryptoUtil.getX509KeyFromCRMFMsgs(crmfMsgs);
+            SEQUENCE crmfMsgs = CRMFUtil.parseCRMFMsgs(binRequest);
+            subjectName = CRMFUtil.getSubjectName(crmfMsgs);
+            x509key = CRMFUtil.getX509KeyFromCRMFMsgs(crmfMsgs);
             requestExtensions = new CertificateExtensions();
 
         } else if (requestType.equals("pkcs10")) {

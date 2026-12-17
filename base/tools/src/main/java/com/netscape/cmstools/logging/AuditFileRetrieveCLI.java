@@ -18,22 +18,22 @@
 
 package com.netscape.cmstools.logging;
 
-import java.io.FileOutputStream;
-import java.io.OutputStream;
-
-import javax.ws.rs.core.StreamingOutput;
+import java.io.File;
+import java.io.InputStream;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
-import org.dogtagpki.cli.CommandCLI;
+import org.apache.commons.io.FileUtils;
 
+import com.netscape.certsrv.client.PKIClient;
 import com.netscape.certsrv.logging.AuditClient;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
 /**
  * @author Endi S. Dewata
  */
-public class AuditFileRetrieveCLI extends CommandCLI {
+public class AuditFileRetrieveCLI extends SubsystemCommandCLI {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(AuditFileRetrieveCLI.class);
 
@@ -51,6 +51,9 @@ public class AuditFileRetrieveCLI extends CommandCLI {
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
+
         Option option = new Option(null, "output", true, "Output file.");
         option.setArgName("path");
         options.addOption(option);
@@ -75,11 +78,10 @@ public class AuditFileRetrieveCLI extends CommandCLI {
         MainCLI mainCLI = (MainCLI) getRoot();
         mainCLI.init();
 
-        AuditClient auditClient = auditCLI.getAuditClient();
-        StreamingOutput so = auditClient.getAuditFile(filename);
-
-        try (OutputStream out = new FileOutputStream(output)) {
-            so.write(out);
-        }
+        PKIClient client = getPKIClient();
+        AuditClient auditClient = auditCLI.getAuditClient(client);
+        InputStream is = auditClient.getAuditFile(filename);
+        File outputFile = new File(output);
+        FileUtils.copyInputStreamToFile(is, outputFile);
     }
 }

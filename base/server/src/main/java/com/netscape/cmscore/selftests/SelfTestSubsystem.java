@@ -34,22 +34,20 @@ import java.util.Vector;
 
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.EPropertyNotFound;
-import com.netscape.certsrv.base.ISubsystem;
+import com.netscape.certsrv.base.Subsystem;
 import com.netscape.certsrv.logging.AuditEvent;
 import com.netscape.certsrv.logging.ELogException;
-import com.netscape.certsrv.logging.ILogEventListener;
 import com.netscape.certsrv.logging.ILogger;
-import com.netscape.certsrv.logging.LogEvent;
+import com.netscape.certsrv.logging.LogEventListener;
 import com.netscape.certsrv.selftests.EDuplicateSelfTestException;
 import com.netscape.certsrv.selftests.EInvalidSelfTestException;
 import com.netscape.certsrv.selftests.EMissingSelfTestException;
 import com.netscape.certsrv.selftests.ESelfTestException;
-import com.netscape.cms.logging.Logger;
-import com.netscape.cms.logging.SignedAuditLogger;
 import com.netscape.cms.selftests.SelfTest;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.base.ConfigStore;
+import com.netscape.cmscore.logging.Auditor;
+import com.netscape.cmscore.logging.LoggerConfig;
 
 //////////////////////
 // class definition //
@@ -61,7 +59,7 @@ import com.netscape.cmscore.base.ConfigStore;
  * @author mharmsen
  * @author thomask
  */
-public class SelfTestSubsystem implements ISubsystem {
+public class SelfTestSubsystem extends Subsystem {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(SelfTestSubsystem.class);
 
@@ -74,9 +72,7 @@ public class SelfTestSubsystem implements ISubsystem {
     public static final String PROP_ON_DEMAND = "onDemand";
     public static final String PROP_STARTUP = "startup";
 
-    private static ILogEventListener mLogger;
-    private static Logger mErrorLogger = Logger.getLogger();
-    private static Logger signedAuditLogger = SignedAuditLogger.getLogger();
+    private static LogEventListener mLogger;
 
     ////////////////////////
     // default parameters //
@@ -100,7 +96,7 @@ public class SelfTestSubsystem implements ISubsystem {
     public Vector<SelfTestOrderedInstance> mStartupOrder = new Vector<>();
 
     ///////////////////////////
-    // ISubsystem parameters //
+    // Subsystem parameters  //
     ///////////////////////////
 
     private static final String LIST_DELIMITER = ",";
@@ -115,22 +111,6 @@ public class SelfTestSubsystem implements ISubsystem {
     ////////////////////
     // helper methods //
     ////////////////////
-
-    /**
-     * Signed Audit Log
-     *
-     * This helper method is called to store messages to the signed audit log.
-     * <P>
-     *
-     * @param msg signed audit log message
-     */
-    private void audit(String msg) {
-        signedAuditLogger.log(msg);
-    }
-
-    protected void audit(LogEvent event) {
-        signedAuditLogger.log(event);
-    }
 
     /**
      * This helper method returns the "full" property name (the corresponding
@@ -529,7 +509,6 @@ public class SelfTestSubsystem implements ISubsystem {
 
                     logger.error("SelfTestSubsystem: Disabling subsystem due to selftest failure: " + e.getMessage(), e);
 
-                    CMSEngine engine = CMS.getCMSEngine();
                     engine.disableSubsystem();
 
                     throw new ESelfTestException("Selftest failed: " + e.getMessage(), e);
@@ -907,12 +886,12 @@ public class SelfTestSubsystem implements ISubsystem {
     //
 
     /**
-     * Returns the ILogEventListener of this subsystem.
+     * Returns the LogEventListener of this subsystem.
      * This method may return null.
      *
-     * @return ILogEventListener of this subsystem
+     * @return LogEventListener of this subsystem
      */
-    public ILogEventListener getSelfTestLogger() {
+    public LogEventListener getSelfTestLogger() {
         return mLogger;
     }
 
@@ -922,7 +901,7 @@ public class SelfTestSubsystem implements ISubsystem {
      * @param logger log event listener
      * @param msg self test log message
      */
-    public void log(ILogEventListener logger, String msg) {
+    public void log(LogEventListener logger, String msg) {
 
         if (logger != null) {
             // log the message to the "selftests.log" log
@@ -933,18 +912,10 @@ public class SelfTestSubsystem implements ISubsystem {
             try {
                 logger.log(ev);
             } catch (ELogException le) {
-                // log the message to the "transactions" log
-                mErrorLogger.log(ILogger.EV_AUDIT,
-                        ILogger.S_OTHER,
-                        ILogger.LL_INFO,
-                        msg + " - " + le.toString());
+                SelfTestSubsystem.logger.warn(msg + ": " + le.getMessage(), le);
             }
         } else {
-            // log the message to the "transactions" log
-            mErrorLogger.log(ILogger.EV_AUDIT,
-                    ILogger.S_OTHER,
-                    ILogger.LL_INFO,
-                    msg);
+            SelfTestSubsystem.logger.info(msg);
         }
     }
 
@@ -1141,7 +1112,7 @@ public class SelfTestSubsystem implements ISubsystem {
     }
 
     ////////////////////////
-    // ISubsystem methods //
+    // Subsystem methods  //
     ////////////////////////
 
     /**
@@ -1180,13 +1151,12 @@ public class SelfTestSubsystem implements ISubsystem {
 
     /**
      * This method initializes this subsystem.
-     * <P>
-     * @param config configuration store
      *
-     * @exception EBaseException base CMS exception
+     * @param config Subsystem configuration
+     * @exception Exception base CMS exception
      */
     @Override
-    public void init(ConfigStore config) throws EBaseException {
+    public void init(ConfigStore config) throws Exception {
 
         logger.debug("SelfTestSubsystem: init()");
 
@@ -1222,7 +1192,7 @@ public class SelfTestSubsystem implements ISubsystem {
 
         // compose self test plugins logger property prefix
         String loggerPath = PROP_CONTAINER + "." + PROP_LOGGER;
-        ConfigStore loggerConfig = mConfig.getSubStore(loggerPath, ConfigStore.class);
+        LoggerConfig loggerConfig = mConfig.getSubStore(loggerPath, LoggerConfig.class);
 
         if ((loggerConfig != null) &&
                 (loggerConfig.getName() != null) &&
@@ -1273,7 +1243,7 @@ public class SelfTestSubsystem implements ISubsystem {
 
                 Object o = Class.forName(loggerValue).getDeclaredConstructor().newInstance();
 
-                if (!(o instanceof ILogEventListener)) {
+                if (!(o instanceof LogEventListener)) {
                     // NOTE:  These messages can only be logged to the
                     //        "transactions" log, since the "selftests.log"
                     //        will not exist!
@@ -1290,11 +1260,12 @@ public class SelfTestSubsystem implements ISubsystem {
                     throw new EInvalidSelfTestException(
                         "The self test plugin named " +
                         loggerFullName + " contains a value " +
-                        loggerValue + " which is not an instance of ILogEventListener.");
+                        loggerValue + " which is not an instance of LogEventListener.");
                 }
 
                 // initialize the self tests logger
-                mLogger = (ILogEventListener) o;
+                mLogger = (LogEventListener) o;
+                mLogger.setCMSEngine(engine);
                 mLogger.init(this, loggerConfig);
 
             } catch (EMissingSelfTestException | EInvalidSelfTestException e) {
@@ -1500,7 +1471,7 @@ public class SelfTestSubsystem implements ISubsystem {
                 }
 
                 SelfTest test = (SelfTest) o;
-
+                test.setCMSEngine(engine);
                 test.initSelfTest(this, instanceName, mConfig);
 
                 // store this self test plugin instance
@@ -1719,6 +1690,8 @@ public class SelfTestSubsystem implements ISubsystem {
     @Override
     public void startup() throws EBaseException {
 
+        Auditor auditor = engine.getAuditor();
+
         // loop through all self test plugin instances
         Enumeration<SelfTest> instances = mSelfTestInstances.elements();
 
@@ -1727,7 +1700,6 @@ public class SelfTestSubsystem implements ISubsystem {
             instance.startupSelfTest();
         }
 
-        CMSEngine engine = CMS.getCMSEngine();
         if (engine.isPreOpMode()) {
             logger.debug("SelfTestSubsystem.startup(): Do not run selftests in pre-op mode");
             return;
@@ -1755,7 +1727,7 @@ public class SelfTestSubsystem implements ISubsystem {
                         ILogger.SYSTEM_UID,
                         ILogger.SUCCESS);
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
         } catch (EMissingSelfTestException e) {
 
@@ -1765,7 +1737,7 @@ public class SelfTestSubsystem implements ISubsystem {
                         ILogger.SYSTEM_UID,
                         ILogger.FAILURE);
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw e;
@@ -1778,7 +1750,7 @@ public class SelfTestSubsystem implements ISubsystem {
                         ILogger.SYSTEM_UID,
                         ILogger.FAILURE);
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             logger.error("SelfTestSubsystem: Disabling subsystem due to selftest failure: " + e.getMessage(), e);
 

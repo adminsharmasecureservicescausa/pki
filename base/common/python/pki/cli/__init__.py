@@ -19,19 +19,14 @@
 # All rights reserved.
 #
 
-from __future__ import absolute_import
-from __future__ import print_function
-
+import argparse
 import collections
-import getopt
 import logging
-import sys
-from six import itervalues
 
 logger = logging.getLogger(__name__)
 
 
-class CLI(object):
+class CLI:
 
     def __init__(self, name, description, deprecated=False):
 
@@ -41,6 +36,8 @@ class CLI(object):
         self.deprecated = deprecated
 
         self.modules = collections.OrderedDict()
+        self.parser = None
+        self.extra_commands = None
 
     def get_full_name(self):
         if self.parent:
@@ -70,18 +67,24 @@ class CLI(object):
     def print_help(self):
 
         print('Commands:')
+        commands = {}
 
-        for module in itervalues(self.modules):
+        if self.extra_commands:
+            commands = self.extra_commands.copy()
+
+        for module in self.modules.values():
 
             if module.deprecated:
                 continue
 
-            full_name = module.get_full_name()
-            print(' {:30}{:30}'.format(full_name, module.description))
+            commands[module.get_full_name()] = module.description
+
+        for command, description in commands.items():
+            print(' {:32}{:30}'.format(command, description))
 
         first = True
 
-        for module in itervalues(self.modules):
+        for module in self.modules.values():
 
             if not module.deprecated:
                 continue
@@ -92,7 +95,7 @@ class CLI(object):
                 first = False
 
             full_name = module.get_full_name()
-            print(' {:30}{:30}'.format(full_name, module.description))
+            print(' {:32}{:30}'.format(full_name, module.description))
 
     def find_module(self, command):
 
@@ -103,6 +106,34 @@ class CLI(object):
 
             if not module or not command:
                 return module
+
+    def create_parser(self, subparsers=None):
+
+        if not self.parser:
+            # create default parser
+            self.parser = argparse.ArgumentParser(
+                prog=self.name,
+                add_help=False)
+
+            # add basic arguments
+            self.parser.add_argument(
+                '-v',
+                '--verbose',
+                action='store_true')
+            self.parser.add_argument(
+                '--debug',
+                action='store_true')
+            self.parser.add_argument(
+                '--help',
+                action='store_true')
+
+            # capture sub-command and args
+            self.parser.add_argument(
+                'remainder',
+                nargs=argparse.REMAINDER)
+
+        for module in self.modules.values():
+            module.create_parser(subparsers=subparsers)
 
     def parse_command(self, command):
 
@@ -161,57 +192,54 @@ class CLI(object):
 
         return (module, sub_command)
 
-    def parse_args(self, args):
+    def execute(self, argv, args=None):
+        '''
+        :param argv: Argument values
+        :param args: Parsed arguments
+        '''
 
-        command = args[0]
+        if not args:
+            args = self.parser.parse_args(args=argv)
+
+        if args.help:
+            self.print_help()
+            return
+
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
+
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
+
+        command = None
+        if len(args.remainder) > 0:
+            command = args.remainder[0]
+        logger.debug('CLI Command: %s', command)
+
+        if not command:
+            self.print_help()
+            return
+
         (module, sub_command) = self.parse_command(command)
 
         if not module:
             raise Exception('Invalid module "%s".' % command)
 
+        logger.debug('Module: %s', module.get_full_name())
+
         # Prepare module arguments.
         if sub_command:
             # If module command exists, include it as arguments:
             # <module command> <args>...
-            module_args = [sub_command] + args[1:]
+            module_args = [sub_command] + args.remainder[1:]
 
         else:
             # Otherwise, pass the original arguments: <args>...
-            module_args = args[1:]
-
-        return (module, module_args)
-
-    def execute(self, argv):
-
-        try:
-            opts, args = getopt.getopt(argv, 'v', [
-                'verbose', 'help'])
-
-        except getopt.GetoptError as e:
-            logger.error(e)
-            self.print_help()
-            sys.exit(1)
-
-        if len(args) == 0:
-            self.print_help()
-            sys.exit()
-
-        for o, _ in opts:
-            if o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        (module, module_args) = self.parse_args(argv)
+            module_args = args.remainder[1:]
 
         module.execute(module_args)
+
+
+class CLIException(Exception):
+
+    pass

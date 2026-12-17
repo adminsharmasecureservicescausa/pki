@@ -10,13 +10,14 @@ import java.nio.file.Paths;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
-import org.dogtagpki.cli.CommandCLI;
 import org.dogtagpki.common.Range;
 
+import com.netscape.certsrv.client.PKIClient;
 import com.netscape.certsrv.client.SubsystemClient;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
-public class RangeRequestCLI extends CommandCLI {
+public class RangeRequestCLI extends SubsystemCommandCLI {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(RangeRequestCLI.class);
 
@@ -34,6 +35,8 @@ public class RangeRequestCLI extends CommandCLI {
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
 
         Option option = new Option(null, "session", true, "Session ID");
         option.setArgName("ID");
@@ -77,7 +80,8 @@ public class RangeRequestCLI extends CommandCLI {
         MainCLI mainCLI = (MainCLI) getRoot();
         mainCLI.init();
 
-        SubsystemClient subsystemClient = rangeCLI.subsystemCLI.getSubsystemClient();
+        PKIClient client = getPKIClient();
+        SubsystemClient subsystemClient = getSubsystemClient(client);
         Range range = subsystemClient.requestRange(type, sessionID);
 
         if ("json".equalsIgnoreCase(outputFormat)) {

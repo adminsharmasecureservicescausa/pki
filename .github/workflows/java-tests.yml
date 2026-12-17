@@ -1,0 +1,14 @@
+name: Java Tests
+
+on: [push, pull_request]
+
+jobs:
+  build:
+    name: Waiting for build
+    uses: ./.github/workflows/wait-for-build.yml
+    secrets: inherit
+
+  java-client-test:
+    name: Java Client
+    needs: build
+    uses: ./.github/workflows/java-client-test.yml

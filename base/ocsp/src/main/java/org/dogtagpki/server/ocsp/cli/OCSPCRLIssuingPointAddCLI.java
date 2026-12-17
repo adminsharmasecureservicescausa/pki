@@ -14,9 +14,9 @@ import java.security.cert.X509Certificate;
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
 import org.apache.commons.io.IOUtils;
-import org.apache.tomcat.util.net.jss.TomcatJSS;
 import org.dogtagpki.cli.CLI;
 import org.dogtagpki.cli.CommandCLI;
+import org.dogtagpki.jss.tomcat.TomcatJSS;
 import org.dogtagpki.server.ocsp.OCSPConfig;
 import org.dogtagpki.server.ocsp.OCSPEngineConfig;
 import org.mozilla.jss.netscape.security.pkcs.PKCS7;
@@ -24,8 +24,8 @@ import org.mozilla.jss.netscape.security.util.Cert;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.netscape.certsrv.dbs.DBRecordAlreadyExistsException;
 import com.netscape.certsrv.ocsp.IDefStore;
-import com.netscape.certsrv.ocsp.IOCSPAuthority;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.apps.DatabaseConfig;
 import com.netscape.cmscore.base.ConfigStorage;
@@ -33,10 +33,15 @@ import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.base.FileConfigStorage;
 import com.netscape.cmscore.dbs.CRLIssuingPointRecord;
 import com.netscape.cmscore.dbs.DBSubsystem;
+import com.netscape.cmscore.ldapconn.LDAPAuthenticationConfig;
 import com.netscape.cmscore.ldapconn.LDAPConfig;
+import com.netscape.cmscore.ldapconn.LDAPConnectionConfig;
+import com.netscape.cmscore.ldapconn.LdapAuthInfo;
 import com.netscape.cmscore.ldapconn.PKISocketConfig;
-import com.netscape.cmsutil.password.IPasswordStore;
+import com.netscape.cmscore.ldapconn.PKISocketFactory;
+import com.netscape.cmsutil.password.PasswordStore;
 import com.netscape.cmsutil.password.PasswordStoreConfig;
+import com.netscape.ocsp.OCSPAuthority;
 
 /**
  * @author Endi S. Dewata
@@ -52,6 +57,8 @@ public class OCSPCRLIssuingPointAddCLI extends CommandCLI {
     @Override
     public void createOptions() {
 
+        super.createOptions();
+
         Option option = new Option(null, "cert-chain", true, "Path to PKCS #7 certificate chain");
         option.setArgName("path");
         options.addOption(option);
@@ -59,6 +66,8 @@ public class OCSPCRLIssuingPointAddCLI extends CommandCLI {
         option = new Option(null, "cert-format", true, "Certificate format: PEM (default), DER");
         option.setArgName("format");
         options.addOption(option);
+
+        options.addOption(null, "ignore-duplicate", false, "Ignore duplicate.");
     }
 
     @Override
@@ -68,9 +77,9 @@ public class OCSPCRLIssuingPointAddCLI extends CommandCLI {
         tomcatjss.loadConfig();
         tomcatjss.init();
 
-        String catalinaBase = System.getProperty("catalina.base");
+        String instanceDir = CMS.getInstanceDir();
         String subsystem = parent.getParent().getParent().getName();
-        String subsystemDir = catalinaBase + File.separator + subsystem;
+        String subsystemDir = instanceDir + File.separator + subsystem;
         String configFile = subsystemDir + File.separator +
                 "conf" + File.separator + CMS.CONFIG_FILE;
 
@@ -80,6 +89,9 @@ public class OCSPCRLIssuingPointAddCLI extends CommandCLI {
         cs.load();
 
         String filename = cmd.getOptionValue("cert-chain");
+        String format = cmd.getOptionValue("cert-format", "PEM");
+        boolean ignoreDuplicate = cmd.hasOption("ignore-duplicate");
+
         byte[] bytes;
         if (filename == null) {
             logger.info("Loading certificate chain from standard input");
@@ -90,7 +102,6 @@ public class OCSPCRLIssuingPointAddCLI extends CommandCLI {
             bytes = Files.readAllBytes(Paths.get(filename));
         }
 
-        String format = cmd.getOptionValue("cert-format", "PEM");
         if ("PEM".equalsIgnoreCase(format)) {
             bytes = Cert.parseCertificate(new String(bytes));
 
@@ -114,34 +125,56 @@ public class OCSPCRLIssuingPointAddCLI extends CommandCLI {
 
         DatabaseConfig dbConfig = cs.getDatabaseConfig();
         LDAPConfig ldapConfig = dbConfig.getLDAPConfig();
-        ldapConfig.putInteger("minConns", 1);
+        ldapConfig.setMinConnections(0);
 
         PKISocketConfig socketConfig = cs.getSocketConfig();
 
         PasswordStoreConfig psc = cs.getPasswordStoreConfig();
-        IPasswordStore passwordStore = IPasswordStore.create(psc);
+        PasswordStore passwordStore = CMS.createPasswordStore(psc);
+
+        LDAPConnectionConfig connConfig = ldapConfig.getConnectionConfig();
+        LDAPAuthenticationConfig authConfig = ldapConfig.getAuthenticationConfig();
+
+        PKISocketFactory socketFactory = new PKISocketFactory();
+        socketFactory.setSecure(connConfig.isSecure());
+        if (LdapAuthInfo.LDAP_SSLCLIENTAUTH_STR.equals(authConfig.getAuthType())) {
+            socketFactory.setClientCertNickname(authConfig.getClientCertNickname());
+        }
+        socketFactory.init(socketConfig);
 
         DBSubsystem dbSubsystem = new DBSubsystem();
-        dbSubsystem.init(dbConfig, ldapConfig, socketConfig, passwordStore);
+        dbSubsystem.setEngineConfig(cs);
+        dbSubsystem.setSocketFactory(socketFactory);
+        dbSubsystem.init(dbConfig, ldapConfig, passwordStore);
 
-        OCSPConfig ocspConfig = cs.getOCSPConfig();
-        String storeID = ocspConfig.getString(IOCSPAuthority.PROP_DEF_STORE_ID);
+        try {
+            OCSPConfig ocspConfig = cs.getOCSPConfig();
+            String storeID = ocspConfig.getString(OCSPAuthority.PROP_DEF_STORE_ID);
 
-        String className = ocspConfig.getString(IOCSPAuthority.PROP_STORE + "." + storeID + ".class");
-        ConfigStore storeConfig = ocspConfig.getSubStore(IOCSPAuthority.PROP_STORE + "." + storeID, ConfigStore.class);
+            String className = ocspConfig.getString(OCSPAuthority.PROP_STORE + "." + storeID + ".class");
+            ConfigStore storeConfig = ocspConfig.getSubStore(OCSPAuthority.PROP_STORE + "." + storeID, ConfigStore.class);
 
-        IDefStore store = (IDefStore) Class.forName(className).getDeclaredConstructor().newInstance();
-        store.init(storeConfig, dbSubsystem);
+            IDefStore store = (IDefStore) Class.forName(className).getDeclaredConstructor().newInstance();
+            store.init(storeConfig, dbSubsystem);
 
-        // (1) need to normalize (sort) the chain
-        // (2) store certificate (and certificate chain) into
-        // database
-        CRLIssuingPointRecord record = store.createCRLIssuingPointRecord(
-                cert.getSubjectDN().getName(),
-                BigInteger.ZERO,
-                -1L, null, null);
+            // (1) need to normalize (sort) the chain
+            // (2) store certificate (and certificate chain) into
+            // database
+            CRLIssuingPointRecord record = store.createCRLIssuingPointRecord(
+                    cert.getSubjectDN().getName(),
+                    BigInteger.ZERO,
+                    -1L, null, null);
 
-        record.set(CRLIssuingPointRecord.ATTR_CA_CERT, cert.getEncoded());
-        store.addCRLIssuingPoint(cert.getSubjectDN().getName(), record);
+            record.set(CRLIssuingPointRecord.ATTR_CA_CERT, cert.getEncoded());
+            store.addCRLIssuingPoint(cert.getSubjectDN().getName(), record);
+
+        } catch (DBRecordAlreadyExistsException e) {
+            if (!ignoreDuplicate) {
+                throw e;
+            }
+
+        } finally {
+            dbSubsystem.shutdown();
+        }
     }
 }

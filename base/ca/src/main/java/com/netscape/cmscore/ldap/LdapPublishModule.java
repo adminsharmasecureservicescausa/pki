@@ -25,30 +25,27 @@ import java.util.Enumeration;
 import java.util.Hashtable;
 
 import org.dogtagpki.server.ca.CAEngine;
-import org.dogtagpki.server.ca.CAEngineConfig;
 import org.mozilla.jss.netscape.security.x509.X500Name;
 import org.mozilla.jss.netscape.security.x509.X509CRLImpl;
 import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 
 import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.ISubsystem;
 import com.netscape.certsrv.base.MetaInfo;
+import com.netscape.certsrv.base.Subsystem;
+import com.netscape.certsrv.dbs.DBException;
 import com.netscape.certsrv.dbs.Modification;
 import com.netscape.certsrv.dbs.ModificationSet;
-import com.netscape.certsrv.ldap.ELdapException;
-import com.netscape.certsrv.ldap.ILdapConnFactory;
-import com.netscape.certsrv.publish.ILdapMapper;
-import com.netscape.certsrv.publish.ILdapPlugin;
-import com.netscape.certsrv.publish.ILdapPublisher;
-import com.netscape.certsrv.request.IRequestListener;
+import com.netscape.certsrv.ldap.LdapConnFactory;
+import com.netscape.certsrv.publish.Mapper;
+import com.netscape.certsrv.publish.Publisher;
+import com.netscape.certsrv.request.RequestListener;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.dbs.CertRecord;
 import com.netscape.cmscore.dbs.CertificateRepository;
 import com.netscape.cmscore.ldapconn.LDAPConfig;
 import com.netscape.cmscore.ldapconn.LdapBoundConnFactory;
-import com.netscape.cmscore.ldapconn.PKISocketConfig;
 import com.netscape.cmscore.request.Request;
 
 import netscape.ldap.LDAPConnection;
@@ -56,7 +53,7 @@ import netscape.ldap.LDAPConnection;
 /**
  * Handles requests to perform Ldap publishing.
  */
-public class LdapPublishModule implements IRequestListener {
+public class LdapPublishModule extends RequestListener {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(LdapPublishModule.class);
 
@@ -83,7 +80,7 @@ public class LdapPublishModule implements IRequestListener {
      * handlers for request types (events)
      * values implement IRequestListener
      */
-    protected Hashtable<String, IRequestListener> mEventHandlers = new Hashtable<>();
+    protected Hashtable<String, RequestListener> mEventHandlers = new Hashtable<>();
 
     /**
      * instantiate connection factory.
@@ -105,7 +102,7 @@ public class LdapPublishModule implements IRequestListener {
      * initialize ldap publishing module with config store
      */
     @Override
-    public void init(ISubsystem sub, ConfigStore config) throws EBaseException {
+    public void init(Subsystem sub, ConfigStore config) throws EBaseException {
     }
 
     @Override
@@ -125,16 +122,14 @@ public class LdapPublishModule implements IRequestListener {
             return;
 
         CAEngine engine = CAEngine.getInstance();
-        CAEngineConfig cs = engine.getConfig();
 
         mAuthority = authority;
         mPubProcessor = p;
         mConfig = config;
 
-        PKISocketConfig socketConfig = cs.getSocketConfig();
         LDAPConfig ldapCfg = mConfig.getSubStore("ldap", LDAPConfig.class);
-        mLdapConnFactory = new LdapBoundConnFactory("LdapPublishModule");
-        mLdapConnFactory.init(socketConfig, ldapCfg, engine.getPasswordStore());
+
+        mLdapConnFactory = engine.createLdapBoundConnFactory("LdapPublishModule", ldapCfg);
 
         // initMappers(config);
         initHandlers();
@@ -147,15 +142,13 @@ public class LdapPublishModule implements IRequestListener {
             return;
 
         CAEngine engine = CAEngine.getInstance();
-        CAEngineConfig cs = engine.getConfig();
 
         mAuthority = authority;
         mConfig = config;
 
-        PKISocketConfig socketConfig = cs.getSocketConfig();
         LDAPConfig ldapCfg = mConfig.getSubStore("ldap", LDAPConfig.class);
-        mLdapConnFactory = new LdapBoundConnFactory("LdapPublishModule");
-        mLdapConnFactory.init(socketConfig, ldapCfg, engine.getPasswordStore());
+
+        mLdapConnFactory = engine.createLdapBoundConnFactory("LdapPublishModule", ldapCfg);
 
         initMappers(config);
         initHandlers();
@@ -169,14 +162,14 @@ public class LdapPublishModule implements IRequestListener {
      * ldap publishing directory without having to get it again from the
      * config file. Note that this means sharing a ldap connection pool
      * with the ldap publishing module so be sure to return connections to pool.
-     * Use ILdapConnFactory.getConn() to get a Ldap connection to the ldap
+     * Use LdapConnFactory.getConn() to get a Ldap connection to the ldap
      * publishing directory.
-     * Use ILdapConnFactory.returnConn() to return the connection.
+     * Use LdapConnFactory.returnConn() to return the connection.
      *
      * @see com.netscape.certsrv.ldap.LdapBoundConnFactory
-     * @see com.netscape.certsrv.ldap.ILdapConnFactory
+     * @see com.netscape.certsrv.ldap.LdapConnFactory
      */
-    public ILdapConnFactory getLdapConnFactory() {
+    public LdapConnFactory getLdapConnFactory() {
         return mLdapConnFactory;
     }
 
@@ -204,7 +197,7 @@ public class LdapPublishModule implements IRequestListener {
             logger.debug("No ldap publishing configurations.");
             return;
         }
-        Enumeration<String> substores = types.getSubStoreNames();
+        Enumeration<String> substores = types.getSubStoreNames().elements();
 
         while (substores.hasMoreElements()) {
             String certType = substores.nextElement();
@@ -214,7 +207,8 @@ public class LdapPublishModule implements IRequestListener {
                 logger.debug("No ldap publish configuration for " + certType + " found.");
                 continue;
             }
-            ILdapPlugin mapper = null, publisher = null;
+            Mapper mapper = null;
+            Publisher publisher = null;
             ConfigStore mapperConf = null, publisherConf = null;
             String mapperClassName = null, publisherClassName = null;
 
@@ -223,7 +217,7 @@ public class LdapPublishModule implements IRequestListener {
                 mapperClassName = mapperConf.getString(PROP_CLASS, null);
                 if (mapperClassName != null && mapperClassName.length() > 0) {
                     logger.debug("mapper " + mapperClassName + " for " + certType);
-                    mapper = (ILdapPlugin) Class.forName(mapperClassName).getDeclaredConstructor().newInstance();
+                    mapper = (Mapper) Class.forName(mapperClassName).getDeclaredConstructor().newInstance();
                     mapper.init(mapperConf);
                 }
                 publisherConf = current.getSubStore(PROP_PUBLISHER, ConfigStore.class);
@@ -231,7 +225,7 @@ public class LdapPublishModule implements IRequestListener {
                 if (publisherClassName != null &&
                         publisherClassName.length() > 0) {
                     logger.debug("publisher " + publisherClassName + " for " + certType);
-                    publisher = (ILdapPlugin) Class.forName(publisherClassName).getDeclaredConstructor().newInstance();
+                    publisher = (Publisher) Class.forName(publisherClassName).getDeclaredConstructor().newInstance();
                     publisher.init(publisherConf);
                 }
                 mMappers.put(certType, new LdapMappers(mapper, publisher));
@@ -269,7 +263,7 @@ public class LdapPublishModule implements IRequestListener {
     public void accept(Request request) {
         String type = request.getRequestType();
 
-        IRequestListener handler = mEventHandlers.get(type);
+        RequestListener handler = mEventHandlers.get(type);
 
         if (handler == null) {
             logger.debug("Nothing to publish for request type " + type);
@@ -279,7 +273,7 @@ public class LdapPublishModule implements IRequestListener {
     }
 
     public void publish(String certType, X509Certificate cert)
-            throws ELdapException {
+            throws DBException {
         // get mapper and publisher for cert type.
         LdapMappers mappers = getMappers(certType);
 
@@ -287,15 +281,14 @@ public class LdapPublishModule implements IRequestListener {
             logger.debug("publisher for " + certType + " is null");
             return;
         }
-        publish((ILdapMapper) mappers.mapper,
-                (ILdapPublisher) mappers.publisher, cert);
+        publish(mappers.mapper, mappers.publisher, cert);
 
         // set the ldap published flag.
         setPublishedFlag(cert.getSerialNumber(), true);
     }
 
     public void unpublish(String certType, X509Certificate cert)
-            throws ELdapException {
+            throws DBException {
         // get mapper and publisher for cert type.
         LdapMappers mappers = getMappers(certType);
 
@@ -303,8 +296,7 @@ public class LdapPublishModule implements IRequestListener {
             logger.debug("publisher for " + certType + " is null");
             return;
         }
-        unpublish((ILdapMapper) mappers.mapper,
-                (ILdapPublisher) mappers.publisher, cert);
+        unpublish(mappers.mapper, mappers.publisher, cert);
 
         // set the ldap published flag.
         setPublishedFlag(cert.getSerialNumber(), false);
@@ -340,17 +332,17 @@ public class LdapPublishModule implements IRequestListener {
         }
     }
 
-    public LDAPConnection getConn() throws ELdapException {
+    public LDAPConnection getConn() throws DBException {
         return mLdapConnFactory.getConn();
     }
 
-    public void returnConn(LDAPConnection conn) throws ELdapException {
+    public void returnConn(LDAPConnection conn) {
         mLdapConnFactory.returnConn(conn);
     }
 
-    public void publish(ILdapMapper mapper, ILdapPublisher publisher,
+    public void publish(Mapper mapper, Publisher publisher,
             X509Certificate cert)
-            throws ELdapException {
+            throws DBException {
         LDAPConnection conn = null;
 
         try {
@@ -368,7 +360,7 @@ public class LdapPublishModule implements IRequestListener {
                     logger.error(CMS.getLogMessage("CMSCORE_LDAP_PUBLISH_NOT_MATCH",
                                     cert.getSerialNumber().toString(16),
                                     cert.getSubjectDN().toString()));
-                    throw new ELdapException(CMS.getUserMessage("CMS_LDAP_NO_MATCH",
+                    throw new DBException(CMS.getUserMessage("CMS_LDAP_NO_MATCH",
                             cert.getSubjectDN().toString()));
                 }
             }
@@ -380,9 +372,9 @@ public class LdapPublishModule implements IRequestListener {
         }
     }
 
-    public void unpublish(ILdapMapper mapper, ILdapPublisher publisher,
+    public void unpublish(Mapper mapper, Publisher publisher,
             X509Certificate cert)
-            throws ELdapException {
+            throws DBException {
         LDAPConnection conn = null;
 
         try {
@@ -399,7 +391,7 @@ public class LdapPublishModule implements IRequestListener {
                     logger.error(CMS.getLogMessage("CMSCORE_LDAP_PUBLISH_NOT_MATCH",
                                     cert.getSerialNumber().toString(16),
                                     cert.getSubjectDN().toString()));
-                    throw new ELdapException(CMS.getUserMessage("CMS_LDAP_NO_MATCH",
+                    throw new DBException(CMS.getUserMessage("CMS_LDAP_NO_MATCH",
                             cert.getSubjectDN().toString()));
                 }
             }
@@ -416,7 +408,7 @@ public class LdapPublishModule implements IRequestListener {
      * and publishing it there. entry must be a certificate authority.
      */
     public void publish(X509CRLImpl crl)
-            throws ELdapException {
+            throws DBException {
 
         LdapMappers mappers = getMappers(PROP_TYPE_CRL);
 
@@ -435,23 +427,23 @@ public class LdapPublishModule implements IRequestListener {
             if (mappers.mapper == null) {
                 dn = ((X500Name) crl.getIssuerDN()).toLdapDNString();
             } else {
-                result = ((ILdapMapper) mappers.mapper).map(conn, crl);
+                result = mappers.mapper.map(conn, crl);
                 dn = result;
                 if (dn == null) {
                     logger.error(CMS.getLogMessage("CMSCORE_LDAP_CRL_NOT_MATCH"));
-                    throw new ELdapException(CMS.getUserMessage("CMS_LDAP_NO_MATCH",
+                    throw new DBException(CMS.getUserMessage("CMS_LDAP_NO_MATCH",
                             crl.getIssuerDN().toString()));
                 }
             }
-            ((ILdapPublisher) mappers.publisher).publish(conn, dn, crl);
+            mappers.publisher.publish(conn, dn, crl);
 
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             logger.error("Error publishing CRL to " + dn + ": " + e.getMessage(), e);
             throw e;
 
         } catch (IOException e) {
             logger.error("Error publishing CRL to " + dn + ": " + e.getMessage(), e);
-            throw new ELdapException(CMS.getUserMessage("CMS_LDAP_GET_ISSUER_FROM_CRL_FAILED", ""));
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_GET_ISSUER_FROM_CRL_FAILED", ""));
 
         } finally {
             if (conn != null) {
@@ -465,7 +457,7 @@ public class LdapPublishModule implements IRequestListener {
      * and publishing it there. entry must be a certificate authority.
      */
     public void publish(String dn, X509CRL crl)
-            throws ELdapException {
+            throws DBException {
         LdapMappers mappers = getMappers(PROP_TYPE_CRL);
 
         if (mappers == null || mappers.publisher == null) {
@@ -477,9 +469,9 @@ public class LdapPublishModule implements IRequestListener {
 
         try {
             conn = mLdapConnFactory.getConn();
-            ((ILdapPublisher) mappers.publisher).publish(conn, dn, crl);
+            mappers.publisher.publish(conn, dn, crl);
 
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             logger.error("Error publishing CRL to " + dn + ": " + e.getMessage(), e);
             throw e;
 
@@ -492,16 +484,16 @@ public class LdapPublishModule implements IRequestListener {
 }
 
 class LdapMappers {
-    public LdapMappers(ILdapPlugin aMapper, ILdapPlugin aPublisher) {
+    public LdapMappers(Mapper aMapper, Publisher aPublisher) {
         mapper = aMapper;
         publisher = aPublisher;
     }
 
-    public ILdapPlugin mapper = null;
-    public ILdapPlugin publisher = null;
+    public Mapper mapper = null;
+    public Publisher publisher = null;
 }
 
-class HandleEnrollment implements IRequestListener {
+class HandleEnrollment extends RequestListener {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(HandleEnrollment.class);
 
@@ -516,7 +508,7 @@ class HandleEnrollment implements IRequestListener {
     }
 
     @Override
-    public void init(ISubsystem sub, ConfigStore config) throws EBaseException {
+    public void init(Subsystem sub, ConfigStore config) throws EBaseException {
     }
 
     @Override
@@ -561,13 +553,12 @@ class HandleEnrollment implements IRequestListener {
             try {
                 if (certs[i] == null)
                     continue;
-                mModule.publish((ILdapMapper) mappers.mapper,
-                        (ILdapPublisher) mappers.publisher, certs[i]);
+                mModule.publish(mappers.mapper, mappers.publisher, certs[i]);
                 results[i] = Request.RES_SUCCESS;
                 logger.debug("Published cert serial no 0x" + certs[i].getSerialNumber().toString(16));
                 mModule.setPublishedFlag(certs[i].getSerialNumber(), true);
 
-            } catch (ELdapException e) {
+            } catch (DBException e) {
                 logger.warn(CMS.getLogMessage("CMSCORE_LDAP_CERT_NOT_PUBLISH",
                                 certs[i].getSerialNumber().toString(16), e.toString()), e);
                 results[i] = Request.RES_ERROR;
@@ -577,7 +568,7 @@ class HandleEnrollment implements IRequestListener {
     }
 }
 
-class HandleRenewal implements IRequestListener {
+class HandleRenewal extends RequestListener {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(HandleRenewal.class);
 
@@ -588,7 +579,7 @@ class HandleRenewal implements IRequestListener {
     }
 
     @Override
-    public void init(ISubsystem sub, ConfigStore config) throws EBaseException {
+    public void init(Subsystem sub, ConfigStore config) throws EBaseException {
     }
 
     @Override
@@ -624,12 +615,11 @@ class HandleRenewal implements IRequestListener {
             if (cert == null)
                 continue; // there was an error issuing this cert.
             try {
-                mModule.publish((ILdapMapper) mappers.mapper,
-                        (ILdapPublisher) mappers.publisher, cert);
+                mModule.publish(mappers.mapper, mappers.publisher, cert);
                 results[i] = Request.RES_SUCCESS;
                 logger.info("Published cert serial no 0x" + cert.getSerialNumber().toString(16));
 
-            } catch (ELdapException e) {
+            } catch (DBException e) {
                 error = true;
                 logger.warn(CMS.getLogMessage("CMSCORE_LDAP_CERT_NOT_PUBLISH",
                                 cert.getSerialNumber().toString(16), e.getMessage()), e);
@@ -643,7 +633,7 @@ class HandleRenewal implements IRequestListener {
     }
 }
 
-class HandleRevocation implements IRequestListener {
+class HandleRevocation extends RequestListener {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(HandleRevocation.class);
 
@@ -654,7 +644,7 @@ class HandleRevocation implements IRequestListener {
     }
 
     @Override
-    public void init(ISubsystem sub, ConfigStore config) throws EBaseException {
+    public void init(Subsystem sub, ConfigStore config) throws EBaseException {
     }
 
     @Override
@@ -692,12 +682,11 @@ class HandleRevocation implements IRequestListener {
 
             results[i] = Request.RES_ERROR;
             try {
-                mModule.unpublish((ILdapMapper) mappers.mapper,
-                        (ILdapPublisher) mappers.publisher, cert);
+                mModule.unpublish(mappers.mapper, mappers.publisher, cert);
                 results[i] = Request.RES_SUCCESS;
                 logger.debug("Unpublished cert serial no 0x" + cert.getSerialNumber().toString(16));
 
-            } catch (ELdapException e) {
+            } catch (DBException e) {
                 error = true;
                 logger.warn(CMS.getLogMessage("CMSCORE_LDAP_CERT_NOT_UNPUBLISH",
                                 cert.getSerialNumber().toString(16), e.getMessage()), e);
@@ -709,7 +698,7 @@ class HandleRevocation implements IRequestListener {
     }
 }
 
-class HandleUnrevocation implements IRequestListener {
+class HandleUnrevocation extends RequestListener {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(HandleUnrevocation.class);
 
@@ -724,7 +713,7 @@ class HandleUnrevocation implements IRequestListener {
     }
 
     @Override
-    public void init(ISubsystem sub, ConfigStore config) throws EBaseException {
+    public void init(Subsystem sub, ConfigStore config) throws EBaseException {
     }
 
     @Override
@@ -756,12 +745,11 @@ class HandleUnrevocation implements IRequestListener {
         for (int i = 0; i < certs.length; i++) {
             results[i] = Request.RES_ERROR;
             try {
-                mModule.publish((ILdapMapper) mappers.mapper,
-                        (ILdapPublisher) mappers.publisher, certs[i]);
+                mModule.publish(mappers.mapper, mappers.publisher, certs[i]);
                 results[i] = Request.RES_SUCCESS;
                 logger.debug("Unpublished cert serial no 0x" + certs[i].getSerialNumber().toString(16));
 
-            } catch (ELdapException e) {
+            } catch (DBException e) {
                 error = true;
                 logger.warn(CMS.getLogMessage("CMSCORE_LDAP_CERT_NOT_UNPUBLISH",
                                 certs[i].getSerialNumber().toString(16), e.getMessage()), e);

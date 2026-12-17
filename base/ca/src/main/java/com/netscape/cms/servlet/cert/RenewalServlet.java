@@ -28,6 +28,8 @@ import java.util.Vector;
 
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 
 import org.dogtagpki.server.authentication.AuthToken;
@@ -39,29 +41,41 @@ import org.mozilla.jss.netscape.security.x509.CertificateValidity;
 import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 import org.mozilla.jss.netscape.security.x509.X509CertInfo;
 
-import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.authorization.EAuthzAccessDenied;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
 import com.netscape.certsrv.base.MetaInfo;
 import com.netscape.certsrv.logging.AuditFormat;
 import com.netscape.certsrv.request.RequestStatus;
-import com.netscape.cms.servlet.base.CMSServlet;
+import com.netscape.cms.servlet.common.CAServlet;
 import com.netscape.cms.servlet.common.CMSRequest;
 import com.netscape.cms.servlet.common.ECMSGWException;
 import com.netscape.cms.servlet.common.ICMSTemplateFiller;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.authentication.AuthSubsystem;
+import com.netscape.cmscore.base.ArgBlock;
 import com.netscape.cmscore.dbs.CertRecord;
+import com.netscape.cmscore.dbs.CertificateRepository;
 import com.netscape.cmscore.request.CertRequestRepository;
 import com.netscape.cmscore.request.Request;
 
 /**
  * Certificate Renewal
- *
- * @version $Revision$, $Date$
  */
-public class RenewalServlet extends CMSServlet {
+@WebServlet(
+        name = "caRenewal",
+        urlPatterns = "/renewal",
+        initParams = {
+                @WebInitParam(name="GetClientCert",   value="true"),
+                @WebInitParam(name="successTemplate", value="/ca/RenewalSuccess.template"),
+                @WebInitParam(name="AuthzMgr",        value="BasicAclAuthz"),
+                @WebInitParam(name="authority",       value="ca"),
+                @WebInitParam(name="interface",       value="ee"),
+                @WebInitParam(name="ID",              value="caRenewal"),
+                @WebInitParam(name="resourceID",      value="certServer.ee.certificate"),
+                @WebInitParam(name="AuthMgr",         value="sslClientCertAuthMgr")
+        }
+)
+public class RenewalServlet extends CAServlet {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(RenewalServlet.class);
     private static final long serialVersionUID = -3094124661102395244L;
@@ -125,7 +139,7 @@ public class RenewalServlet extends CMSServlet {
     protected void process(CMSRequest cmsReq)
             throws EBaseException {
         long startTime = new Date().getTime();
-        IArgBlock httpParams = cmsReq.getHttpParams();
+        ArgBlock httpParams = cmsReq.getHttpParams();
         HttpServletRequest httpReq = cmsReq.getHttpReq();
 
         // renewal requires either:
@@ -231,8 +245,11 @@ public class RenewalServlet extends CMSServlet {
                 notBefore = new Date(0);
                 notAfter = new Date(0);
             }
-            new_certInfo.set(X509CertInfo.VALIDITY,
-                    new CertificateValidity(notBefore, notAfter));
+
+            logger.info("RenewalServlet: - not before: " + notBefore);
+            logger.info("RenewalServlet: - not after: " + notAfter);
+
+            new_certInfo.set(X509CertInfo.VALIDITY, new CertificateValidity(notBefore, notAfter));
             req.setExtData(Request.CERT_INFO, new X509CertInfo[] { new_certInfo }
                     );
         } catch (CertificateException e) {
@@ -390,19 +407,18 @@ public class RenewalServlet extends CMSServlet {
         // browser must have input type set to nav or cartman since
         // there's no other way to tell
 
-        IArgBlock httpParams = cmsReq.getHttpParams();
+        ArgBlock httpParams = cmsReq.getHttpParams();
 
         if (checkImportCertToNav(cmsReq.getHttpResp(),
                 httpParams, renewed_cert)) {
             return;
-        } else {
-            try {
-                renderTemplate(cmsReq,
-                        mRenewalSuccessTemplate, mRenewalSuccessFiller);
-            } catch (IOException e) {
-                logger.error(CMS.getLogMessage("CMSGE_ERROR_DISPLAY_TEMPLATE_1", mRenewalSuccessTemplate, e.toString()), e);
-                throw new ECMSGWException(CMS.getUserMessage("CMS_GW_DISPLAY_TEMPLATE_ERROR"), e);
-            }
+        }
+        try {
+            renderTemplate(cmsReq,
+                    mRenewalSuccessTemplate, mRenewalSuccessFiller);
+        } catch (IOException e) {
+            logger.error(CMS.getLogMessage("CMSGE_ERROR_DISPLAY_TEMPLATE_1", mRenewalSuccessTemplate, e.toString()), e);
+            throw new ECMSGWException(CMS.getUserMessage("CMS_GW_DISPLAY_TEMPLATE_ERROR"), e);
         }
         return;
     }
@@ -432,8 +448,12 @@ public class RenewalServlet extends CMSServlet {
      * get certs to renew from agent.
      */
     private BigInteger getCertFromAgent(
-            IArgBlock httpParams, X509Certificate[] certContainer)
+            ArgBlock httpParams, X509Certificate[] certContainer)
             throws EBaseException {
+
+        CAEngine engine = CAEngine.getInstance();
+        CertificateRepository certRepository = engine.getCertificateRepository();
+
         BigInteger serialno = null;
         X509Certificate cert = null;
 
@@ -443,14 +463,13 @@ public class RenewalServlet extends CMSServlet {
             logger.error(CMS.getLogMessage("CMSGW_MISSING_SERIALNO_FOR_RENEW"));
             throw new ECMSGWException(CMS.getUserMessage("CMS_GW_MISSING_SERIALNO_FOR_RENEW"));
         }
-        // get cert from db if we're cert authority.
-        if (mAuthority instanceof CertificateAuthority) {
-            cert = getX509Certificate(serialno);
-            if (cert == null) {
-                logger.error(CMS.getLogMessage("CMSGW_MISSING_SERIALNO_FOR_RENEW_1", serialno.toString(16)));
-                throw new ECMSGWException(CMS.getUserMessage("CMS_GW_INVALID_CERT_FOR_RENEWAL"));
-            }
+        // get cert from db
+        cert = certRepository.getX509Certificate(serialno);
+        if (cert == null) {
+            logger.error(CMS.getLogMessage("CMSGW_MISSING_SERIALNO_FOR_RENEW_1", serialno.toString(16)));
+            throw new ECMSGWException(CMS.getUserMessage("CMS_GW_INVALID_CERT_FOR_RENEWAL"));
         }
+
         certContainer[0] = cert;
         return serialno;
     }
@@ -461,15 +480,20 @@ public class RenewalServlet extends CMSServlet {
     private BigInteger getCertFromAuthMgr(
             AuthToken authToken, X509Certificate[] certContainer)
             throws EBaseException {
-        X509CertImpl cert =
-                authToken.getInCert(AuthToken.TOKEN_CERT);
+
+        CAEngine engine = CAEngine.getInstance();
+        CertificateRepository certRepository = engine.getCertificateRepository();
+
+        X509CertImpl cert = authToken.getInCert(AuthToken.TOKEN_CERT);
 
         if (cert == null) {
             logger.error(CMS.getLogMessage("CMSGW_MISSING_CERTS_RENEW_FROM_AUTHMGR"));
             throw new ECMSGWException(CMS.getUserMessage("CMS_GW_MISSING_CERTS_RENEW_FROM_AUTHMGR"));
         }
-        if (mAuthority instanceof CertificateAuthority &&
-                !isCertFromCA(cert)) {
+
+        X509CertImpl certInDB = certRepository.getX509Certificate(cert.getSerialNumber());
+
+        if (certInDB == null || !certInDB.equals(cert)) {
             logger.error("RenewalServlet: certficate from auth manager for renewal is not from this ca");
             throw new ECMSGWException(CMS.getUserMessage("CMS_GW_INVALID_CERT_FOR_RENEWAL"));
         }

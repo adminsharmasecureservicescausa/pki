@@ -23,16 +23,15 @@ import java.util.Vector;
 
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.SessionContext;
-import com.netscape.certsrv.ldap.ELdapException;
-import com.netscape.certsrv.ldap.ILdapConnModule;
-import com.netscape.certsrv.publish.ILdapMapper;
-import com.netscape.certsrv.publish.ILdapPublisher;
+import com.netscape.certsrv.dbs.DBException;
+import com.netscape.certsrv.publish.Mapper;
 import com.netscape.certsrv.publish.MapperPlugin;
 import com.netscape.certsrv.publish.MapperProxy;
+import com.netscape.certsrv.publish.Publisher;
 import com.netscape.certsrv.publish.PublisherPlugin;
 import com.netscape.certsrv.publish.PublisherProxy;
 import com.netscape.certsrv.publish.RulePlugin;
-import com.netscape.certsrv.request.IRequestListener;
+import com.netscape.certsrv.request.RequestListener;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.request.Request;
@@ -44,9 +43,6 @@ import com.netscape.cmscore.request.Request;
 public abstract class PublisherProcessor {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(PublisherProcessor.class);
-
-    public final static String PROP_LDAP_PUBLISH_SUBSTORE = "ldappublish";
-    public final static String PROP_QUEUE_PUBLISH_SUBSTORE = "queue";
 
     public final static String PROP_CLASS = "class";
     public final static String PROP_IMPL = "impl";
@@ -68,10 +64,10 @@ public abstract class PublisherProcessor {
     protected LdapConnModule mLdapConnModule;
 
     protected PublishingConfig mConfig;
-    protected ConfigStore mLdapConfig;
+    protected LDAPPublishingConfig mLdapConfig;
     protected String mId;
 
-    protected IRequestListener requestListener;
+    protected RequestListener requestListener;
     protected boolean mInited;
 
     public PublisherProcessor(String id) {
@@ -90,11 +86,11 @@ public abstract class PublisherProcessor {
         return mConfig;
     }
 
-    public IRequestListener getRequestListener() {
+    public RequestListener getRequestListener() {
         return requestListener;
     }
 
-    public void setRequestListener(IRequestListener requestListener) {
+    public void setRequestListener(RequestListener requestListener) {
         this.requestListener = requestListener;
     }
 
@@ -103,58 +99,53 @@ public abstract class PublisherProcessor {
         mConfig = config;
 
         PublishingPublisherConfig publisherConfig = config.getPublisherConfig();
+        PublishingPublisherPluginsConfig pluginsConfig = publisherConfig.getPublisherPluginsConfig();
 
-        ConfigStore c = publisherConfig.getSubStore(PROP_IMPL, ConfigStore.class);
-        Enumeration<String> mImpls = c.getSubStoreNames();
-
-        while (mImpls.hasMoreElements()) {
-            String id = mImpls.nextElement();
+        for (String id : pluginsConfig.getPluginIDs()) {
             logger.info("PublisherProcessor: Loading publisher plugin " + id);
 
-            String pluginPath = c.getString(id + "." + PROP_CLASS);
+            String pluginPath = pluginsConfig.getString(id + "." + PROP_CLASS);
             PublisherPlugin plugin = new PublisherPlugin(id, pluginPath);
             mPublisherPlugins.put(id, plugin);
         }
 
-        c = publisherConfig.getSubStore(PROP_INSTANCE, ConfigStore.class);
-        Enumeration<String> instances = c.getSubStoreNames();
+        PublishingPublisherInstancesConfig instancesConfig = publisherConfig.getPublisherInstancesConfig();
 
-        while (instances.hasMoreElements()) {
-            String insName = instances.nextElement();
+        for (String insName : instancesConfig.getInstanceIDs()) {
             logger.info("PublisherProcessor: Loading publisher instance " + insName);
 
-            String implName = c.getString(insName + "." + PROP_PLUGIN);
+            String implName = instancesConfig.getString(insName + "." + PROP_PLUGIN);
             PublisherPlugin plugin = mPublisherPlugins.get(implName);
 
             if (plugin == null) {
                 logger.error("PublisherProcessor: " + CMS.getLogMessage("CMSCORE_LDAP_PLUGIN_NOT_FIND", implName));
-                throw new ELdapException(implName);
+                throw new DBException(implName);
             }
 
             String className = plugin.getClassPath();
 
             // Instantiate and init the publisher.
             boolean isEnable = false;
-            ILdapPublisher publisherInst = null;
+            Publisher publisherInst = null;
 
             try {
-                publisherInst = (ILdapPublisher) Class.forName(className).getDeclaredConstructor().newInstance();
-                ConfigStore pConfig = c.getSubStore(insName, ConfigStore.class);
+                publisherInst = (Publisher) Class.forName(className).getDeclaredConstructor().newInstance();
+                ConfigStore pConfig = instancesConfig.getPublisherInstanceConfig(insName);
 
                 publisherInst.init(pConfig);
                 isEnable = true;
 
             } catch (ClassNotFoundException e) {
                 logger.error("PublisherProcessor: " + CMS.getLogMessage("CMSCORE_LDAP_PUBLISHER_INIT_FAILED", e.toString()), e);
-                throw new ELdapException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", className));
+                throw new DBException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", className));
 
             } catch (IllegalAccessException e) {
                 logger.error("PublisherProcessor: " + CMS.getLogMessage("CMSCORE_LDAP_PUBLISHER_INIT_FAILED", e.toString()), e);
-                throw new ELdapException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", className));
+                throw new DBException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", className));
 
             } catch (InstantiationException e) {
                 logger.error("PublisherProcessor: " + CMS.getLogMessage("CMSCORE_LDAP_PUBLISHER_INIT_FAILED", e.toString()), e);
-                throw new ELdapException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", className));
+                throw new DBException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", className));
 
             } catch (Throwable e) {
                 logger.warn("PublisherProcessor: " + CMS.getLogMessage("CMSCORE_LDAP_SKIP_PUBLISHER", insName, e.toString()), e);
@@ -166,11 +157,11 @@ public abstract class PublisherProcessor {
             }
 
             if (publisherInst == null) {
-                throw new ELdapException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", className));
+                throw new DBException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", className));
             }
 
             if (insName == null) {
-                throw new ELdapException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", insName));
+                throw new DBException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", insName));
             }
 
             mPublisherInsts.put(insName, new PublisherProxy(isEnable, publisherInst));
@@ -178,8 +169,8 @@ public abstract class PublisherProcessor {
 
         PublishingMapperConfig mapperConfig = config.getMapperConfig();
 
-        c = mapperConfig.getSubStore(PROP_IMPL, ConfigStore.class);
-        mImpls = c.getSubStoreNames();
+        ConfigStore c = mapperConfig.getSubStore(PROP_IMPL, ConfigStore.class);
+        Enumeration<String> mImpls = c.getSubStoreNames().elements();
         while (mImpls.hasMoreElements()) {
             String id = mImpls.nextElement();
             logger.info("PublisherProcessor: Loading mapper plugin " + id);
@@ -190,7 +181,7 @@ public abstract class PublisherProcessor {
         }
 
         c = mapperConfig.getSubStore(PROP_INSTANCE, ConfigStore.class);
-        instances = c.getSubStoreNames();
+        Enumeration<String> instances = c.getSubStoreNames().elements();
         while (instances.hasMoreElements()) {
             String insName = instances.nextElement();
             logger.info("PublisherProcessor: Loading mapper instance " + insName);
@@ -200,17 +191,17 @@ public abstract class PublisherProcessor {
 
             if (plugin == null) {
                 logger.error("PublisherProcessor: " + CMS.getLogMessage("CMSCORE_LDAP_MAPPER_NOT_FIND", implName));
-                throw new ELdapException(implName);
+                throw new DBException(implName);
             }
 
             String className = plugin.getClassPath();
 
             // Instantiate and init the mapper
             boolean isEnable = false;
-            ILdapMapper mapperInst = null;
+            Mapper mapperInst = null;
 
             try {
-                mapperInst = (ILdapMapper) Class.forName(className).getDeclaredConstructor().newInstance();
+                mapperInst = (Mapper) Class.forName(className).getDeclaredConstructor().newInstance();
                 ConfigStore mConfig = c.getSubStore(insName, ConfigStore.class);
 
                 mapperInst.init(mConfig);
@@ -218,15 +209,15 @@ public abstract class PublisherProcessor {
 
             } catch (ClassNotFoundException e) {
                 logger.error("PublisherProcessor: " + CMS.getLogMessage("CMSCORE_LDAP_PUBLISHER_INIT_FAILED", e.toString()), e);
-                throw new ELdapException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", className));
+                throw new DBException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", className));
 
             } catch (IllegalAccessException e) {
                 logger.error("PublisherProcessor: " + CMS.getLogMessage("CMSCORE_LDAP_PUBLISHER_INIT_FAILED", e.toString()), e);
-                throw new ELdapException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", className));
+                throw new DBException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", className));
 
             } catch (InstantiationException e) {
                 logger.error("PublisherProcessor: " + CMS.getLogMessage("CMSCORE_LDAP_PUBLISHER_INIT_FAILED", e.toString()), e);
-                throw new ELdapException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", className));
+                throw new DBException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", className));
 
             } catch (Throwable e) {
                 logger.warn("PublisherProcessor: " + CMS.getLogMessage("CMSCORE_LDAP_SKIP_MAPPER", insName, e.toString()), e);
@@ -238,7 +229,7 @@ public abstract class PublisherProcessor {
             }
 
             if (mapperInst == null) {
-                throw new ELdapException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", className));
+                throw new DBException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", className));
             }
 
             mMapperInsts.put(insName, new MapperProxy(isEnable, mapperInst));
@@ -247,7 +238,7 @@ public abstract class PublisherProcessor {
         PublishingRuleConfig ruleConfig = config.getRuleConfig();
 
         c = ruleConfig.getSubStore(PROP_IMPL, ConfigStore.class);
-        mImpls = c.getSubStoreNames();
+        mImpls = c.getSubStoreNames().elements();
         while (mImpls.hasMoreElements()) {
             String id = mImpls.nextElement();
             logger.info("PublisherProcessor: Loading rule plugin " + id);
@@ -259,7 +250,7 @@ public abstract class PublisherProcessor {
         }
 
         c = ruleConfig.getSubStore(PROP_INSTANCE, ConfigStore.class);
-        instances = c.getSubStoreNames();
+        instances = c.getSubStoreNames().elements();
         while (instances.hasMoreElements()) {
             String insName = instances.nextElement();
             logger.info("PublisherProcessor: Loading rule instance " + insName);
@@ -269,7 +260,7 @@ public abstract class PublisherProcessor {
 
             if (plugin == null) {
                 logger.error("PublisherProcessor: " + CMS.getLogMessage("CMSCORE_LDAP_RULE_NOT_FIND", implName));
-                throw new ELdapException(implName);
+                throw new DBException(implName);
             }
 
             String className = plugin.getClassPath();
@@ -289,19 +280,19 @@ public abstract class PublisherProcessor {
 
             } catch (ClassNotFoundException e) {
                 logger.error("PublisherProcessor: " + CMS.getLogMessage("CMSCORE_LDAP_PUBLISHER_INIT_FAILED", e.toString()), e);
-                throw new ELdapException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", className));
+                throw new DBException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", className));
 
             } catch (IllegalAccessException e) {
                 logger.error("PublisherProcessor: " + CMS.getLogMessage("CMSCORE_LDAP_PUBLISHER_INIT_FAILED", e.toString()), e);
-                throw new ELdapException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", className));
+                throw new DBException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", className));
 
             } catch (InstantiationException e) {
                 logger.error("PublisherProcessor: " + CMS.getLogMessage("CMSCORE_LDAP_PUBLISHER_INIT_FAILED", e.toString()), e);
-                throw new ELdapException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", className));
+                throw new DBException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", className));
 
             } catch (Throwable e) {
                 if (mConfig == null) {
-                    throw new ELdapException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", className));
+                    throw new DBException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", className));
                 }
                 mConfig.putString(LdapRule.PROP_ENABLE, "false");
                 logger.warn("PublisherProcessor: " + CMS.getLogMessage("CMSCORE_LDAP_SKIP_RULE", insName, e.toString()), e);
@@ -322,50 +313,46 @@ public abstract class PublisherProcessor {
      *
      * @return LdapConnModule.
      */
-    public ILdapConnModule getLdapConnModule() {
+    public LdapConnModule getLdapConnModule() {
         return mLdapConnModule;
     }
 
     /**
      * Sets the LdapConnModule belonging to this Processor.
      *
-     * @param m ILdapConnModule.
+     * @param m LdapConnModule.
      */
-    public void setLdapConnModule(ILdapConnModule m) {
-        mLdapConnModule = (LdapConnModule) m;
+    public void setLdapConnModule(LdapConnModule m) {
+        mLdapConnModule = m;
     }
 
     /**
      * init ldap connection
      */
-    private void initLdapConn(ConfigStore ldapConfig)
-            throws EBaseException {
-        ConfigStore c = ldapConfig;
-
+    private void initLdapConn() throws EBaseException {
         try {
-            //c = authConfig.getSubStore(PROP_LDAP_PUBLISH_SUBSTORE);
-            if (c != null && c.size() > 0) {
+            if (mLdapConfig != null && mLdapConfig.size() > 0) {
                 mLdapConnModule = new LdapConnModule();
-                mLdapConnModule.init(c);
+                mLdapConnModule.init(mLdapConfig);
                 logger.debug("LdapPublishing connection inited");
             } else {
                 logger.error("PublisherProcessor: No Ldap Module configuration found");
-                throw new ELdapException(
+                throw new DBException(
                         CMS.getUserMessage("CMS_LDAP_NO_LDAP_PUBLISH_CONFIG_FOUND"));
             }
 
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             logger.error("PublisherProcessor: Ldap Publishing Module failed: " + e.getMessage(), e);
-            throw new ELdapException(CMS.getUserMessage("CMS_LDAP_INIT_LDAP_PUBLISH_MODULE_FAILED", e.toString()));
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_INIT_LDAP_PUBLISH_MODULE_FAILED", e.toString()));
         }
     }
 
     public void startup() throws EBaseException {
         logger.debug("PublisherProcessor: startup()");
-        mLdapConfig = mConfig.getSubStore(PROP_LDAP_PUBLISH_SUBSTORE, ConfigStore.class);
-        if (mLdapConfig.getBoolean(PROP_ENABLE, false)) {
+        mLdapConfig = mConfig.getLDAPPublishingConfig();
+        if (mLdapConfig.isEnabled()) {
             logger.debug("PublisherProcessor: about to initLdapConn");
-            initLdapConn(mLdapConfig);
+            initLdapConn();
         } else {
             logger.debug("No LdapPublishing enabled");
         }
@@ -377,7 +364,7 @@ public abstract class PublisherProcessor {
             if (mLdapConnModule != null) {
                 mLdapConnModule.getLdapConnFactory().reset();
             }
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             // ignore
             logger.warn("Unable to shutdown publishing: " + e.getMessage(), e);
         }
@@ -463,7 +450,7 @@ public abstract class PublisherProcessor {
             }
 
             // check if the predicate match
-            ILdapExpression exp = rule.getPredicate();
+            LdapExpression exp = rule.getPredicate();
             logger.info("PublisherProcessor:   predicate: " + exp);
 
             try {
@@ -506,19 +493,21 @@ public abstract class PublisherProcessor {
             LdapRule rule = e.nextElement();
             logger.info("PublisherProcessor: - name: " + rule.getInstanceName());
 
-            logger.info("PublisherProcessor:   enabled: " + rule.enabled());
+            logger.debug("PublisherProcessor:   enabled: " + rule.enabled());
             if (!rule.enabled()) {
+                logger.info("PublisherProcessor:   rule disabled");
                 continue;
             }
 
-            logger.info("PublisherProcessor:   type: " + rule.getType());
+            logger.debug("PublisherProcessor:   type: " + rule.getType());
             if (!publishingType.equals(rule.getType())) {
+                logger.info("PublisherProcessor:   type doesn't match");
                 continue;
             }
 
             // check if the predicate match
-            ILdapExpression exp = rule.getPredicate();
-            logger.info("PublisherProcessor:   predicate: " + exp);
+            LdapExpression exp = rule.getPredicate();
+            logger.debug("PublisherProcessor:   predicate: " + exp);
 
             try {
                 if (exp != null && !exp.evaluate(req)) {
@@ -546,31 +535,31 @@ public abstract class PublisherProcessor {
      * @param implName name of MapperPlugin.
      */
     public Vector<String> getMapperDefaultParams(String implName) throws
-            ELdapException {
+            DBException {
         // is this a registered implname?
         MapperPlugin plugin = mMapperPlugins.get(implName);
 
         if (plugin == null) {
             logger.error("PublisherProcessor: " + CMS.getLogMessage("CMSCORE_LDAP_MAPPER_NOT_FIND", implName));
-            throw new ELdapException(implName);
+            throw new DBException(implName);
         }
 
         // XXX can find an instance of this plugin in existing
         // mapper instances to avoid instantiation just for this.
 
         // a temporary instance
-        ILdapMapper mapperInst = null;
+        Mapper mapperInst = null;
         String className = plugin.getClassPath();
 
         try {
-            mapperInst = (ILdapMapper) Class.forName(className).getDeclaredConstructor().newInstance();
+            mapperInst = (Mapper) Class.forName(className).getDeclaredConstructor().newInstance();
             Vector<String> v = mapperInst.getDefaultParams();
 
             return v;
 
         } catch (Exception e) {
             logger.error("PublisherProcessor: " + CMS.getLogMessage("CMSCORE_LDAP_NO_NEW_MAPPER", e.toString()), e);
-            throw new ELdapException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", className), e);
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", className), e);
         }
     }
 
@@ -578,11 +567,11 @@ public abstract class PublisherProcessor {
      * Returns mapper current instance parameters.
      *
      * @param insName name of MapperProxy.
-     * @exception ELdapException failed due to Ldap error.
+     * @exception DBException failed due to Ldap error.
      */
     public Vector<String> getMapperInstanceParams(String insName) throws
-            ELdapException {
-        ILdapMapper mapperInst = null;
+            DBException {
+        Mapper mapperInst = null;
         MapperProxy proxy = mMapperInsts.get(insName);
 
         if (proxy == null) {
@@ -601,34 +590,34 @@ public abstract class PublisherProcessor {
      * Returns publisher initial default parameters.
      *
      * @param implName name of PublisherPlugin.
-     * @exception ELdapException failed due to Ldap error.
+     * @exception DBException failed due to Ldap error.
      */
     public Vector<String> getPublisherDefaultParams(String implName) throws
-            ELdapException {
+            DBException {
         // is this a registered implname?
         PublisherPlugin plugin = mPublisherPlugins.get(implName);
 
         if (plugin == null) {
             logger.error("PublisherProcessor: " + CMS.getLogMessage("CMSCORE_LDAP_PLUGIN_NOT_FIND", implName));
-            throw new ELdapException(implName);
+            throw new DBException(implName);
         }
 
         // XXX can find an instance of this plugin in existing
         // publisher instantces to avoid instantiation just for this.
 
         // a temporary instance
-        ILdapPublisher publisherInst = null;
+        Publisher publisherInst = null;
         String className = plugin.getClassPath();
 
         try {
-            publisherInst = (ILdapPublisher) Class.forName(className).getDeclaredConstructor().newInstance();
+            publisherInst = (Publisher) Class.forName(className).getDeclaredConstructor().newInstance();
             Vector<String> v = publisherInst.getDefaultParams();
 
             return v;
 
         } catch (Exception e) {
             logger.error("PublisherProcessor: " + CMS.getLogMessage("CMSCORE_LDAP_NO_NEW_PUBLISHER", e.toString()), e);
-            throw new ELdapException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", className), e);
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", className), e);
         }
     }
 
@@ -648,29 +637,26 @@ public abstract class PublisherProcessor {
     }
 
     /**
-     * Returns ILdapMapper instance that is currently active.
+     * Returns Mapper instance that is currently active.
      *
      * @param insName name of MapperProxy.
-     * @return instance of ILdapMapper.
+     * @return instance of Mapper.
      */
-    public ILdapMapper getActiveMapperInstance(String insName) {
+    public Mapper getActiveMapperInstance(String insName) {
         MapperProxy proxy = mMapperInsts.get(insName);
 
         if (proxy == null)
             return null;
-        if (proxy.isEnable())
-            return proxy.getMapper();
-        else
-            return null;
+        return proxy.isEnable() ? proxy.getMapper() : null;
     }
 
     /**
-     * Returns ILdapMapper instance based on name of MapperProxy.
+     * Returns Mapper instance based on name of MapperProxy.
      *
      * @param insName name of MapperProxy.
-     * @return instance of ILdapMapper.
+     * @return instance of Mapper.
      */
-    public ILdapMapper getMapperInstance(String insName) {
+    public Mapper getMapperInstance(String insName) {
         MapperProxy proxy = mMapperInsts.get(insName);
 
         if (proxy == null)
@@ -694,30 +680,27 @@ public abstract class PublisherProcessor {
     }
 
     /**
-     * Returns ILdapPublisher instance that is currently active.
+     * Returns Publisher instance that is currently active.
      *
      * @param insName name of PublisherProxy.
-     * @return instance of ILdapPublisher.
+     * @return instance of Publisher.
      */
-    public ILdapPublisher getActivePublisherInstance(String insName) {
+    public Publisher getActivePublisherInstance(String insName) {
         PublisherProxy proxy = mPublisherInsts.get(insName);
 
         if (proxy == null) {
             return null;
         }
-        if (proxy.isEnable())
-            return proxy.getPublisher();
-        else
-            return null;
+        return proxy.isEnable() ? proxy.getPublisher() : null;
     }
 
     /**
-     * Returns ILdapPublisher instance.
+     * Returns Publisher instance.
      *
      * @param insName name of PublisherProxy.
-     * @return instance of ILdapPublisher.
+     * @return instance of Publisher.
      */
-    public ILdapPublisher getPublisherInstance(String insName) {
+    public Publisher getPublisherInstance(String insName) {
         PublisherProxy proxy = mPublisherInsts.get(insName);
 
         if (proxy == null) {
@@ -733,8 +716,8 @@ public abstract class PublisherProcessor {
      * @return Vector of current instance parameters.
      */
     public Vector<String> getPublisherInstanceParams(String insName) throws
-            ELdapException {
-        ILdapPublisher publisherInst = getPublisherInstance(insName);
+            DBException {
+        Publisher publisherInst = getPublisherInstance(insName);
 
         if (publisherInst == null) {
             return null;
@@ -749,16 +732,16 @@ public abstract class PublisherProcessor {
      *
      * @param implName name of RulePlugin.
      * @return Vector of initial default parameters.
-     * @exception ELdapException failed due to Ldap error.
+     * @exception DBException failed due to Ldap error.
      */
     public Vector<String> getRuleDefaultParams(String implName) throws
-            ELdapException {
+            DBException {
         // is this a registered implname?
         RulePlugin plugin = mRulePlugins.get(implName);
 
         if (plugin == null) {
             logger.error("PublisherProcessor: " + CMS.getLogMessage("CMSCORE_LDAP_RULE_NOT_FIND", implName));
-            throw new ELdapException(implName);
+            throw new DBException(implName);
         }
 
         // XXX can find an instance of this plugin in existing
@@ -777,7 +760,7 @@ public abstract class PublisherProcessor {
 
         } catch (Exception e) {
             logger.error("PublisherProcessor: " + CMS.getLogMessage("CMSCORE_LDAP_NO_NEW_RULE", e.toString()), e);
-            throw new ELdapException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", className), e);
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", className), e);
         }
     }
 
@@ -786,16 +769,16 @@ public abstract class PublisherProcessor {
      *
      * @param implName name of RulePlugin.
      * @return Vector of current instance parameters.
-     * @exception ELdapException failed due to Ldap error.
+     * @exception DBException failed due to Ldap error.
      */
     public Vector<String> getRuleInstanceParams(String implName) throws
-            ELdapException {
+            DBException {
         // is this a registered implname?
         RulePlugin plugin = mRulePlugins.get(implName);
 
         if (plugin == null) {
             logger.error("PublisherProcessor: " + CMS.getLogMessage("CMSCORE_LDAP_RULE_NOT_FIND", implName));
-            throw new ELdapException(implName);
+            throw new DBException(implName);
         }
 
         // XXX can find an instance of this plugin in existing
@@ -813,7 +796,7 @@ public abstract class PublisherProcessor {
 
         } catch (Exception e) {
             logger.error("PublisherProcessor: " + CMS.getLogMessage("CMSCORE_LDAP_NO_NEW_RULE", e.toString()), e);
-            throw new ELdapException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", className), e);
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_FAIL_LOAD_CLASS", className), e);
         }
     }
 
@@ -824,10 +807,7 @@ public abstract class PublisherProcessor {
      */
     public boolean ldapEnabled() {
         try {
-            if (mInited)
-                return mLdapConfig.getBoolean(PROP_ENABLE, false);
-            else
-                return false;
+            return mInited && mLdapConfig.isEnabled();
         } catch (EBaseException e) {
             return false;
         }

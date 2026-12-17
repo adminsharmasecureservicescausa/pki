@@ -1,35 +1,35 @@
 package com.netscape.cmscore.dbs;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Enumeration;
 
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.dbs.EDBException;
 import com.netscape.certsrv.dbs.IDBObj;
 import com.netscape.cmscore.request.DBDynAttrMapper;
 import com.netscape.cmscore.request.RequestRecord;
-import com.netscape.cmscore.test.CMSBaseTestCase;
 import com.netscape.cmscore.test.TestHelper;
 
-import junit.framework.Test;
-import junit.framework.TestSuite;
 import netscape.ldap.LDAPAttribute;
 import netscape.ldap.LDAPAttributeSet;
 
-public class DBRegistryTest extends CMSBaseTestCase {
+public class DBRegistryTest {
 
     DBSubsystemStub db;
     DBRegistry registry;
     DBDynAttrMapperStub extAttrMapper;
     RequestRecordStub requestRecordStub = new RequestRecordStub();
 
-    public DBRegistryTest(String name) {
-        super(name);
-    }
-
-    @Override
-    public void cmsTestSetUp() {
+    @BeforeEach
+    public void cmsTestSetUp() throws Exception {
         db = new DBSubsystemStub();
         registry = new LDAPRegistry();
         db.registry = registry;
@@ -38,32 +38,23 @@ public class DBRegistryTest extends CMSBaseTestCase {
         // Normally RequestRepository calls RequestRecord.register() as part
         // of a long chain of initialization calls.
         extAttrMapper = new DBDynAttrMapperStub();
-        try {
-            registry.registerObjectClass(requestRecordStub.getClass().getName(),
-                    new String[] { "ocvalue" });
-            registry.registerAttribute(RequestRecord.ATTR_EXT_DATA, extAttrMapper);
-            registry.registerAttribute(RequestRecord.ATTR_SOURCE_ID,
-                    new StringMapper("sourceIdOut"));
-            registry.registerDynamicMapper(extAttrMapper);
-        } catch (EDBException e) {
-            e.printStackTrace();
-        }
+
+        registry.registerObjectClass(requestRecordStub.getClass().getName(),
+                new String[] { "ocvalue" });
+        registry.registerAttribute(RequestRecord.ATTR_EXT_DATA, extAttrMapper);
+        registry.registerAttribute(RequestRecord.ATTR_SOURCE_ID,
+                new StringMapper("sourceIdOut"));
+        registry.registerDynamicMapper(extAttrMapper);
     }
 
-    @Override
-    public void cmsTestTearDown() {
-    }
-
-    public static Test suite() {
-        return new TestSuite(DBRegistryTest.class);
-    }
-
+    @Test
     public void testMapObject() throws EBaseException {
         assertFalse(extAttrMapper.mapObjectCalled);
         registry.mapObject(null, RequestRecord.ATTR_EXT_DATA, null, new LDAPAttributeSet());
         assertTrue(extAttrMapper.mapObjectCalled);
     }
 
+    @Test
     public void testGetLDAPAttributesForExtData() throws EBaseException {
         String inAttrs[] = new String[] {
                 "extData-foo",
@@ -78,13 +69,15 @@ public class DBRegistryTest extends CMSBaseTestCase {
         assertTrue(TestHelper.contains(outAttrs, inAttrs[2]));
         assertTrue(TestHelper.contains(outAttrs, "sourceIdOut"));
 
-        try {
-            registry.getLDAPAttributes(new String[] { "badattr" });
-            fail("Should not be able to map badattr");
-        } catch (EBaseException e) { /* good */
-        }
+        // This is an ugly hack, but a different exception is thrown when running
+        // from an IDE, cmake and Maven and we want to catch anything. One of the
+        // possible exceptions is a runtime exception, hence Throwable.
+        assertThrows(Throwable.class,
+                () -> registry.getLDAPAttributes(new String[] { "badattr" })
+        );
     }
 
+    @Test
     public void testCreateLDAPAttributeSet() throws EBaseException {
         assertFalse(extAttrMapper.mapObjectCalled);
 
@@ -98,6 +91,7 @@ public class DBRegistryTest extends CMSBaseTestCase {
         assertTrue(extAttrMapper.mapObjectCalled);
     }
 
+    @Test
     public void testCreateObject() throws EBaseException {
         LDAPAttributeSet attrs = new LDAPAttributeSet();
         attrs.add(new LDAPAttribute("objectclass", "ocvalue"));

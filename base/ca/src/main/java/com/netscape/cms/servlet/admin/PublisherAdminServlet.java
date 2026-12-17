@@ -24,6 +24,8 @@ import java.util.Vector;
 
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
@@ -33,7 +35,6 @@ import org.dogtagpki.server.ca.CAEngineConfig;
 
 import com.netscape.ca.CRLIssuingPoint;
 import com.netscape.ca.CertificateAuthority;
-import com.netscape.certsrv.authority.IAuthority;
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.ExtendedPluginInfo;
 import com.netscape.certsrv.base.IExtendedPluginInfo;
@@ -43,35 +44,42 @@ import com.netscape.certsrv.common.Constants;
 import com.netscape.certsrv.common.NameValuePairs;
 import com.netscape.certsrv.common.OpDef;
 import com.netscape.certsrv.common.ScopeDef;
-import com.netscape.certsrv.ldap.ELdapException;
+import com.netscape.certsrv.dbs.DBException;
 import com.netscape.certsrv.publish.EMapperNotFound;
 import com.netscape.certsrv.publish.EMapperPluginNotFound;
 import com.netscape.certsrv.publish.EPublisherNotFound;
 import com.netscape.certsrv.publish.EPublisherPluginNotFound;
 import com.netscape.certsrv.publish.ERuleNotFound;
 import com.netscape.certsrv.publish.ERulePluginNotFound;
-import com.netscape.certsrv.publish.ILdapMapper;
-import com.netscape.certsrv.publish.ILdapPublisher;
+import com.netscape.certsrv.publish.Mapper;
 import com.netscape.certsrv.publish.MapperPlugin;
 import com.netscape.certsrv.publish.MapperProxy;
+import com.netscape.certsrv.publish.Publisher;
 import com.netscape.certsrv.publish.PublisherPlugin;
 import com.netscape.certsrv.publish.PublisherProxy;
 import com.netscape.certsrv.publish.RulePlugin;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.ldap.CAPublisherProcessor;
+import com.netscape.cmscore.ldap.LDAPPublishingConfig;
 import com.netscape.cmscore.ldap.LdapRule;
 import com.netscape.cmscore.ldap.PublisherProcessor;
 import com.netscape.cmscore.ldap.PublishingConfig;
+import com.netscape.cmscore.ldap.PublishingMapperConfig;
+import com.netscape.cmscore.ldap.PublishingPublisherConfig;
+import com.netscape.cmscore.ldap.PublishingPublisherInstancesConfig;
+import com.netscape.cmscore.ldap.PublishingPublisherPluginsConfig;
+import com.netscape.cmscore.ldap.PublishingRuleConfig;
 import com.netscape.cmscore.ldapconn.LDAPAuthenticationConfig;
 import com.netscape.cmscore.ldapconn.LDAPConfig;
+import com.netscape.cmscore.ldapconn.LDAPConnectionConfig;
 import com.netscape.cmscore.ldapconn.LdapAuthInfo;
 import com.netscape.cmscore.ldapconn.LdapBoundConnFactory;
 import com.netscape.cmscore.ldapconn.LdapConnInfo;
 import com.netscape.cmscore.ldapconn.PKISocketConfig;
 import com.netscape.cmscore.ldapconn.PKISocketFactory;
 import com.netscape.cmscore.security.JssSubsystem;
-import com.netscape.cmsutil.password.IPasswordStore;
+import com.netscape.cmsutil.password.PasswordStore;
 
 import netscape.ldap.LDAPConnection;
 import netscape.ldap.LDAPException;
@@ -80,9 +88,16 @@ import netscape.ldap.LDAPException;
  * A class representing an publishing servlet for the
  * Publishing subsystem. This servlet is responsible
  * to serve configuration requests for the Publishing subsystem.
- *
- * @version $Revision$, $Date$
  */
+@WebServlet(
+        name = "capublisher",
+        urlPatterns = "/capublisher",
+        initParams = {
+                @WebInitParam(name="ID",        value="capublisher"),
+                @WebInitParam(name="AuthzMgr",  value="BasicAclAuthz"),
+                @WebInitParam(name="authority", value="ca")
+        }
+)
 public class PublisherAdminServlet extends AdminServlet {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(PublisherAdminServlet.class);
@@ -93,8 +108,9 @@ public class PublisherAdminServlet extends AdminServlet {
 
     private final static String INFO = "PublisherAdminServlet";
     public final static String NOMAPPER = "<NONE>";
+
+    PublishingConfig publishingConfig;
     private CAPublisherProcessor mProcessor;
-    private IAuthority mAuth = null;
 
     public PublisherAdminServlet() {
         super();
@@ -106,13 +122,9 @@ public class PublisherAdminServlet extends AdminServlet {
     @Override
     public void init(ServletConfig config) throws ServletException {
         super.init(config);
-        String authority = config.getInitParameter(PROP_AUTHORITY);
         CAEngine engine = CAEngine.getInstance();
-
-        if (authority != null)
-            mAuth = (IAuthority) engine.getSubsystem(authority);
-        if (mAuth != null)
-            mProcessor = engine.getPublisherProcessor();
+        publishingConfig = engine.getConfig().getCAConfig().getPublishingConfig();
+        mProcessor = engine.getPublisherProcessor();
     }
 
     /**
@@ -439,8 +451,8 @@ public class PublisherAdminServlet extends AdminServlet {
         CAEngine engine = CAEngine.getInstance();
         CAConfig config = engine.getConfig().getCAConfig();
         PublishingConfig publishcfg = config.getPublishingConfig();
-        ConfigStore ldapcfg = publishcfg.getSubStore(PublisherProcessor.PROP_LDAP_PUBLISH_SUBSTORE, ConfigStore.class);
-        ConfigStore ldap = ldapcfg.getSubStore(PublisherProcessor.PROP_LDAP, ConfigStore.class);
+        LDAPPublishingConfig ldapcfg = publishcfg.getLDAPPublishingConfig();
+        LDAPConfig ldap = ldapcfg.getLDAPConfig();
 
         Enumeration<String> e = req.getParameterNames();
 
@@ -497,8 +509,7 @@ public class PublisherAdminServlet extends AdminServlet {
                 publishcfg.getString(Constants.PR_PUBLISHING_QUEUE_PRIORITY, "0"));
         params.put(Constants.PR_PUBLISHING_QUEUE_STATUS,
                 publishcfg.getString(Constants.PR_PUBLISHING_QUEUE_STATUS, "200"));
-        params.put(Constants.PR_ENABLE,
-                ldapcfg.getString(PublisherProcessor.PROP_ENABLE, Constants.FALSE));
+        params.put(Constants.PR_ENABLE, ldapcfg.getEnable());
         sendResponse(SUCCESS, null, params, resp);
     }
 
@@ -510,14 +521,14 @@ public class PublisherAdminServlet extends AdminServlet {
 
         //Save New Settings to the config file
         PublishingConfig publishcfg = config.getPublishingConfig();
-        ConfigStore ldapcfg = publishcfg.getSubStore(PublisherProcessor.PROP_LDAP_PUBLISH_SUBSTORE, ConfigStore.class);
-        ConfigStore ldap = ldapcfg.getSubStore(PublisherProcessor.PROP_LDAP, ConfigStore.class);
+        LDAPPublishingConfig ldapcfg = publishcfg.getLDAPPublishingConfig();
+        LDAPConfig ldap = ldapcfg.getLDAPConfig();
 
         //set enable flag
         publishcfg.putString(PublisherProcessor.PROP_ENABLE, req.getParameter(Constants.PR_PUBLISHING_ENABLE));
         String enable = req.getParameter(Constants.PR_ENABLE);
 
-        ldapcfg.putString(PublisherProcessor.PROP_ENABLE, enable);
+        ldapcfg.setEnable(enable);
         if (enable.equals("false")) {
             // need to disable the ldap module here
             mProcessor.setLdapConnModule(null);
@@ -583,7 +594,7 @@ public class PublisherAdminServlet extends AdminServlet {
         // support publishing dirsrv with different pwd than internaldb
         // update passwordFile
         String prompt = ldap.getString(Constants.PR_BINDPWD_PROMPT);
-        IPasswordStore pwdStore = engine.getPasswordStore();
+        PasswordStore pwdStore = engine.getPasswordStore();
         logger.debug("PublisherAdminServlet: setLDAPDest(): saving password for " + prompt + " to password file");
         pwdStore.putPassword(prompt, pwd);
         pwdStore.commit();
@@ -592,7 +603,7 @@ public class PublisherAdminServlet extends AdminServlet {
         /* we'll shut down and restart the PublisherProcessor instead
                 // what a hack to  do this without require restart server
         //        ILdapAuthInfo authInfo = CMS.getLdapAuthInfo();
-                ILdapConnModule connModule = mProcessor.getLdapConnModule();
+                LdapConnModule connModule = mProcessor.getLdapConnModule();
                 ILdapAuthInfo authInfo = null;
                 if (connModule != null) {
                     authInfo = connModule.getLdapAuthInfo();
@@ -635,8 +646,8 @@ public class PublisherAdminServlet extends AdminServlet {
 
         //Save New Settings to the config file
         PublishingConfig publishcfg = config.getPublishingConfig();
-        ConfigStore ldapcfg = publishcfg.getSubStore(PublisherProcessor.PROP_LDAP_PUBLISH_SUBSTORE, ConfigStore.class);
-        LDAPConfig ldap = ldapcfg.getSubStore(PublisherProcessor.PROP_LDAP, LDAPConfig.class);
+        LDAPPublishingConfig ldapcfg = publishcfg.getLDAPPublishingConfig();
+        LDAPConfig ldap = ldapcfg.getLDAPConfig();
         LDAPAuthenticationConfig authConfig = ldap.getAuthenticationConfig();
 
         //set enable flag
@@ -644,7 +655,7 @@ public class PublisherAdminServlet extends AdminServlet {
                 req.getParameter(Constants.PR_PUBLISHING_ENABLE));
         String ldapPublish = req.getParameter(Constants.PR_ENABLE);
 
-        ldapcfg.putString(PublisherProcessor.PROP_ENABLE, ldapPublish);
+        ldapcfg.setEnable(ldapPublish);
         if (ldapPublish.equals("false")) {
             // need to disable the ldap module here
             mProcessor.setLdapConnModule(null);
@@ -701,30 +712,33 @@ public class PublisherAdminServlet extends AdminServlet {
 
         // test before commit
         if (publishcfg.getBoolean(PublisherProcessor.PROP_ENABLE) &&
-                ldapcfg.getBoolean(PublisherProcessor.PROP_ENABLE)) {
+                ldapcfg.isEnabled()) {
             params.put("title",
                     "You've attempted to configure CMS to connect" +
                             " to a LDAP directory. The connection status is" +
                             " as follows:\n \n");
             LDAPConnection conn = null;
-            LdapConnInfo connInfo = new LdapConnInfo(ldap.getConnectionConfig());
+            LDAPConnectionConfig connConfig = ldap.getConnectionConfig();
             //LdapAuthInfo authInfo =
             //new LdapAuthInfo(ldap.getSubStore(LdapBoundConnFactory.PROP_LDAPAUTHINFO));
-            String host = connInfo.getHost();
-            int port = connInfo.getPort();
-            boolean secure = connInfo.getSecure();
-            //int authType = authInfo.getAuthType();
-            String authType = authConfig.getString(LdapAuthInfo.PROP_LDAPAUTHTYPE);
-            int version = connInfo.getVersion();
+            String host = connConfig.getHostname();
+            int port = connConfig.getPort();
+            boolean secure = connConfig.isSecure();
+            String authType = authConfig.getAuthType();
+            int version = connConfig.getVersion();
             String bindAs = null;
             String certNickName = null;
 
             if (authType.equals(LdapAuthInfo.LDAP_SSLCLIENTAUTH_STR)) {
                 try {
                     //certNickName = authInfo.getParms()[0];
-                    certNickName = authConfig.getString(LdapAuthInfo.PROP_CLIENTCERTNICKNAME);
+                    certNickName = authConfig.getClientCertNickname();
 
-                    PKISocketFactory socketFactory = new PKISocketFactory(certNickName);
+                    PKISocketFactory socketFactory = new PKISocketFactory();
+                    socketFactory.setAuditor(engine.getAuditor());
+                    socketFactory.addSocketListener(engine.getClientSocketListener());
+                    socketFactory.setSecure(true);
+                    socketFactory.setClientCertNickname(certNickName);
                     socketFactory.init(socketConfig);
 
                     conn = new LDAPConnection(socketFactory);
@@ -783,7 +797,10 @@ public class PublisherAdminServlet extends AdminServlet {
                 }
             } else {
                 try {
-                    PKISocketFactory socketFactory = new PKISocketFactory(secure);
+                    PKISocketFactory socketFactory = new PKISocketFactory();
+                    socketFactory.setAuditor(engine.getAuditor());
+                    socketFactory.addSocketListener(engine.getClientSocketListener());
+                    socketFactory.setSecure(secure);
                     socketFactory.init(socketConfig);
 
                     conn = new LDAPConnection(socketFactory);
@@ -845,7 +862,7 @@ public class PublisherAdminServlet extends AdminServlet {
                 }
                 try {
                     //bindAs = authInfo.getParms()[0];
-                    bindAs = authConfig.getString(LdapAuthInfo.PROP_BINDDN);
+                    bindAs = authConfig.getBindDN();
                     conn.authenticate(version, bindAs, pwd);
                     params.put(Constants.PR_AUTH_OK,
                             "Authentication: Basic authentication" +
@@ -891,8 +908,7 @@ public class PublisherAdminServlet extends AdminServlet {
         }
 
         //commit(true);
-        if (ldapcfg.getBoolean(PublisherProcessor.PROP_ENABLE) &&
-                pwd != null) {
+        if (ldapcfg.isEnabled() && pwd != null) {
 
             /* Do a "PUT" of the new pw to the watchdog"
              ** do not remove - cfu
@@ -902,7 +918,7 @@ public class PublisherAdminServlet extends AdminServlet {
             // support publishing dirsrv with different pwd than internaldb
             // update passwordFile
             String prompt = ldap.getString(Constants.PR_BINDPWD_PROMPT);
-            IPasswordStore pwdStore = engine.getPasswordStore();
+            PasswordStore pwdStore = engine.getPasswordStore();
             logger.debug("PublisherAdminServlet: testSetLDAPDest(): saving password for " +
                     prompt + " to password file");
             pwdStore.putPassword(prompt, pwd);
@@ -911,7 +927,7 @@ public class PublisherAdminServlet extends AdminServlet {
             /* we'll shut down and restart the PublisherProcessor instead
                          // what a hack to  do this without require restart server
             //        ILdapAuthInfo authInfo = CMS.getLdapAuthInfo();
-                        ILdapConnModule connModule = mProcessor.getLdapConnModule();
+                        LdapConnModule connModule = mProcessor.getLdapConnModule();
                         ILdapAuthInfo authInfo = null;
                         if (connModule != null) {
                             authInfo = connModule.getLdapAuthInfo();
@@ -935,7 +951,7 @@ public class PublisherAdminServlet extends AdminServlet {
             mProcessor.startup();
             //params.add("restarted", "Publishing is restarted.");
 
-            if (ldapcfg.getBoolean(PublisherProcessor.PROP_ENABLE)) {
+            if (ldapcfg.isEnabled()) {
                 CertificateAuthority ca = mProcessor.getAuthority();
 
                 // publish ca cert
@@ -968,7 +984,7 @@ public class PublisherAdminServlet extends AdminServlet {
                 // publish crl
                 try {
                     logger.debug("PublisherAdminServlet: about to update CRL");
-                    CRLIssuingPoint masterCRLIssuingPoint = (CRLIssuingPoint) engine.getMasterCRLIssuingPoint();
+                    CRLIssuingPoint masterCRLIssuingPoint = engine.getMasterCRLIssuingPoint();
                     if (masterCRLIssuingPoint != null) {
                         masterCRLIssuingPoint.publishCRL();
                     }
@@ -1022,7 +1038,7 @@ public class PublisherAdminServlet extends AdminServlet {
         // is the manager id unique?
         if (mProcessor.getMapperPlugins().containsKey(id)) {
             sendResponse(ERROR,
-                    new ELdapException(CMS.getUserMessage(getLocale(req), "CMS_LDAP_SRVLT_ILL_PLUGIN_ID", id))
+                    new DBException(CMS.getUserMessage(getLocale(req), "CMS_LDAP_SRVLT_ILL_PLUGIN_ID", id))
                             .toString(),
                     null, resp);
             return;
@@ -1035,7 +1051,7 @@ public class PublisherAdminServlet extends AdminServlet {
             return;
         }
 
-        ConfigStore destStore = mConfig.getSubStore(mAuth.getId() + ".publish.mapper", ConfigStore.class);
+        PublishingMapperConfig destStore = publishingConfig.getMapperConfig();
         ConfigStore instancesConfig = destStore.getSubStore("impl", ConfigStore.class);
 
         // Does the class exist?
@@ -1051,9 +1067,9 @@ public class PublisherAdminServlet extends AdminServlet {
             return;
         }
 
-        // is the class an ILdapMapper?
+        // is the class an Mapper?
         try {
-            if (!ILdapMapper.class.isAssignableFrom(newImpl)) {
+            if (!Mapper.class.isAssignableFrom(newImpl)) {
                 sendResponse(ERROR, CMS.getUserMessage(getLocale(req), "CMS_LDAP_SRVLT_ILL_CLASS", classPath), null,
                         resp);
                 return;
@@ -1148,7 +1164,7 @@ public class PublisherAdminServlet extends AdminServlet {
 
         Vector<String> configParams = mProcessor.getMapperDefaultParams(implname);
 
-        ConfigStore destStore = mConfig.getSubStore(mAuth.getId() + ".publish.mapper", ConfigStore.class);
+        PublishingMapperConfig destStore = publishingConfig.getMapperConfig();
         ConfigStore instancesConfig = destStore.getSubStore("instance", ConfigStore.class);
         ConfigStore substore = instancesConfig.makeSubStore(id);
 
@@ -1171,14 +1187,14 @@ public class PublisherAdminServlet extends AdminServlet {
 
         // Instantiate an object for this implementation
         String className = plugin.getClassPath();
-        ILdapMapper mapperInst = null;
+        Mapper mapperInst = null;
 
         try {
-            mapperInst = (ILdapMapper) Class.forName(className).getDeclaredConstructor().newInstance();
+            mapperInst = (Mapper) Class.forName(className).getDeclaredConstructor().newInstance();
         } catch (Exception e) {
             instancesConfig.removeSubStore(id);
             sendResponse(ERROR,
-                    new ELdapException(CMS.getUserMessage(getLocale(req), "CMS_LDAP_FAIL_LOAD_CLASS", className))
+                    new DBException(CMS.getUserMessage(getLocale(req), "CMS_LDAP_FAIL_LOAD_CLASS", className))
                             .toString(),
                     null, resp);
             return;
@@ -1235,7 +1251,7 @@ public class PublisherAdminServlet extends AdminServlet {
             String desc = "unknown";
 
             try {
-                ILdapMapper lp = (ILdapMapper) Class.forName(c).getDeclaredConstructor().newInstance();
+                Mapper lp = (Mapper) Class.forName(c).getDeclaredConstructor().newInstance();
 
                 desc = lp.getDescription();
             } catch (Exception exp) {
@@ -1248,7 +1264,7 @@ public class PublisherAdminServlet extends AdminServlet {
         sendResponse(SUCCESS, null, params, resp);
     }
 
-    public String getMapperPluginName(ILdapMapper mapper) {
+    public String getMapperPluginName(Mapper mapper) {
         ConfigStore cs = mapper.getConfigStore();
 
         try {
@@ -1267,7 +1283,7 @@ public class PublisherAdminServlet extends AdminServlet {
 
         for (; e.hasMoreElements();) {
             String name = e.nextElement();
-            ILdapMapper value = mProcessor.getMapperInstance(name);
+            Mapper value = mProcessor.getMapperInstance(name);
 
             params.put(name, getMapperPluginName(value) + ";visible");
         }
@@ -1303,7 +1319,7 @@ public class PublisherAdminServlet extends AdminServlet {
         mProcessor.getMapperInsts().remove(id);
 
         // remove the configuration.
-        ConfigStore destStore = mConfig.getSubStore(mAuth.getId() + ".publish.mapper", ConfigStore.class);
+        PublishingMapperConfig destStore = publishingConfig.getMapperConfig();
         ConfigStore instancesConfig = destStore.getSubStore("instance", ConfigStore.class);
 
         instancesConfig.removeSubStore(id);
@@ -1347,7 +1363,7 @@ public class PublisherAdminServlet extends AdminServlet {
         // DON'T remove mapper if any instance
         for (Enumeration<String> e = mProcessor.getMapperInsts().keys(); e.hasMoreElements();) {
             String name = e.nextElement();
-            ILdapMapper mapper = mProcessor.getMapperInstance(name);
+            Mapper mapper = mProcessor.getMapperInstance(name);
 
             if (id.equals(getMapperPluginName(mapper))) {
                 sendResponse(ERROR, CMS.getUserMessage(getLocale(req), "CMS_LDAP_SRVLT_IN_USE"), null, resp);
@@ -1358,7 +1374,7 @@ public class PublisherAdminServlet extends AdminServlet {
         // then delete this mapper
         mProcessor.getMapperPlugins().remove(id);
 
-        ConfigStore destStore = mConfig.getSubStore(mAuth.getId() + ".publish.mapper", ConfigStore.class);
+        PublishingMapperConfig destStore = publishingConfig.getMapperConfig();
         ConfigStore instancesConfig = destStore.getSubStore("impl", ConfigStore.class);
 
         instancesConfig.removeSubStore(id);
@@ -1428,7 +1444,7 @@ public class PublisherAdminServlet extends AdminServlet {
             return;
         }
 
-        ILdapMapper mapperInst = mProcessor.getMapperInstance(id);
+        Mapper mapperInst = mProcessor.getMapperInstance(id);
         Vector<String> configParams = mapperInst.getInstanceParams();
         NameValuePairs params = new NameValuePairs();
 
@@ -1491,7 +1507,7 @@ public class PublisherAdminServlet extends AdminServlet {
 
         // save old instance substore params in case new one fails.
 
-        ILdapMapper oldinst =
+        Mapper oldinst =
                 mProcessor.getMapperInstance(id);
         Vector<String> oldConfigParms = oldinst.getInstanceParams();
         NameValuePairs saveParams = new NameValuePairs();
@@ -1512,7 +1528,7 @@ public class PublisherAdminServlet extends AdminServlet {
 
         // remove old substore.
 
-        ConfigStore destStore = mConfig.getSubStore(mAuth.getId() + ".publish.mapper", ConfigStore.class);
+        PublishingMapperConfig destStore = publishingConfig.getMapperConfig();
         ConfigStore instancesConfig = destStore.getSubStore("instance", ConfigStore.class);
 
         // create new substore.
@@ -1540,14 +1556,14 @@ public class PublisherAdminServlet extends AdminServlet {
         // Instantiate an object for new implementation
 
         String className = plugin.getClassPath();
-        ILdapMapper newMgrInst = null;
+        Mapper newMgrInst = null;
 
         try {
-            newMgrInst = (ILdapMapper) Class.forName(className).getDeclaredConstructor().newInstance();
+            newMgrInst = (Mapper) Class.forName(className).getDeclaredConstructor().newInstance();
         } catch (Exception e) {
             restore(instancesConfig, id, saveParams);
             sendResponse(ERROR,
-                    new ELdapException(CMS.getUserMessage(getLocale(req), "CMS_LDAP_FAIL_LOAD_CLASS", className))
+                    new DBException(CMS.getUserMessage(getLocale(req), "CMS_LDAP_FAIL_LOAD_CLASS", className))
                             .toString(),
                     null, resp);
             return;
@@ -1609,7 +1625,7 @@ public class PublisherAdminServlet extends AdminServlet {
         if (mProcessor.getRulePlugins().containsKey(id)) {
             sendResponse(
                     ERROR,
-                    new ELdapException(CMS.getUserMessage("CMS_LDAP_SRVLT_ILL_PLUGIN_ID", id)).toString(getLocale(req)),
+                    new DBException(CMS.getUserMessage("CMS_LDAP_SRVLT_ILL_PLUGIN_ID", id)).toString(getLocale(req)),
                     null, resp);
             return;
         }
@@ -1621,7 +1637,7 @@ public class PublisherAdminServlet extends AdminServlet {
             return;
         }
 
-        ConfigStore destStore = mConfig.getSubStore(mAuth.getId() + ".publish.rule", ConfigStore.class);
+        PublishingRuleConfig destStore = publishingConfig.getRuleConfig();
         ConfigStore instancesConfig = destStore.getSubStore("impl", ConfigStore.class);
 
         // Does the class exist?
@@ -1722,7 +1738,7 @@ public class PublisherAdminServlet extends AdminServlet {
 
         Vector<String> configParams = mProcessor.getRuleDefaultParams(implname);
 
-        ConfigStore destStore = mConfig.getSubStore(mAuth.getId() + ".publish.rule", ConfigStore.class);
+        PublishingRuleConfig destStore = publishingConfig.getRuleConfig();
         ConfigStore instancesConfig = destStore.getSubStore("instance", ConfigStore.class);
         ConfigStore substore = instancesConfig.makeSubStore(id);
 
@@ -1754,7 +1770,7 @@ public class PublisherAdminServlet extends AdminServlet {
         } catch (Exception e) {
             instancesConfig.removeSubStore(id);
             sendResponse(ERROR,
-                    new ELdapException(CMS.getUserMessage(getLocale(req), "CMS_LDAP_FAIL_LOAD_CLASS", className))
+                    new DBException(CMS.getUserMessage(getLocale(req), "CMS_LDAP_FAIL_LOAD_CLASS", className))
                             .toString(),
                     null, resp);
             return;
@@ -1886,7 +1902,7 @@ public class PublisherAdminServlet extends AdminServlet {
         // then delete this rule
         mProcessor.getRulePlugins().remove(id);
 
-        ConfigStore destStore = mConfig.getSubStore(mAuth.getId() + ".rule", ConfigStore.class);
+        PublishingRuleConfig destStore = publishingConfig.getRuleConfig();
         ConfigStore instancesConfig = destStore.getSubStore("impl", ConfigStore.class);
 
         instancesConfig.removeSubStore(id);
@@ -1933,7 +1949,7 @@ public class PublisherAdminServlet extends AdminServlet {
         mProcessor.getRuleInsts().remove(id);
 
         // remove the configuration.
-        ConfigStore destStore = mConfig.getSubStore(mAuth.getId() + ".publish.rule", ConfigStore.class);
+        PublishingRuleConfig destStore = publishingConfig.getRuleConfig();
         ConfigStore instancesConfig = destStore.getSubStore("instance", ConfigStore.class);
 
         instancesConfig.removeSubStore(id);
@@ -2084,7 +2100,7 @@ public class PublisherAdminServlet extends AdminServlet {
 
         // remove old substore.
 
-        ConfigStore destStore = mConfig.getSubStore(mAuth.getId() + ".publish.rule", ConfigStore.class);
+        PublishingRuleConfig destStore = publishingConfig.getRuleConfig();
         ConfigStore instancesConfig = destStore.getSubStore("instance", ConfigStore.class);
 
         // create new substore.
@@ -2124,7 +2140,7 @@ public class PublisherAdminServlet extends AdminServlet {
         } catch (Exception e) {
             restore(instancesConfig, id, saveParams);
             sendResponse(ERROR,
-                    new ELdapException(CMS.getUserMessage(getLocale(req), "CMS_LDAP_FAIL_LOAD_CLASS", className))
+                    new DBException(CMS.getUserMessage(getLocale(req), "CMS_LDAP_FAIL_LOAD_CLASS", className))
                             .toString(),
                     null, resp);
             return;
@@ -2187,7 +2203,7 @@ public class PublisherAdminServlet extends AdminServlet {
         // is the manager id unique?
         if (mProcessor.getPublisherPlugins().containsKey(id)) {
             sendResponse(ERROR,
-                    new ELdapException(CMS.getUserMessage(getLocale(req), "CMS_LDAP_SRVLT_ILL_PLUGIN_ID", id))
+                    new DBException(CMS.getUserMessage(getLocale(req), "CMS_LDAP_SRVLT_ILL_PLUGIN_ID", id))
                             .toString(),
                     null, resp);
             return;
@@ -2200,8 +2216,8 @@ public class PublisherAdminServlet extends AdminServlet {
             return;
         }
 
-        ConfigStore destStore = mConfig.getSubStore(mAuth.getId() + ".publish.publisher", ConfigStore.class);
-        ConfigStore instancesConfig = destStore.getSubStore("impl", ConfigStore.class);
+        PublishingPublisherConfig destStore = publishingConfig.getPublisherConfig();
+        PublishingPublisherPluginsConfig pluginsConfig = destStore.getPublisherPluginsConfig();
 
         // Does the class exist?
         Class<?> newImpl = null;
@@ -2216,9 +2232,9 @@ public class PublisherAdminServlet extends AdminServlet {
             return;
         }
 
-        // is the class an ILdapPublisher?
+        // is the class a Publisher?
         try {
-            if (!ILdapPublisher.class.isAssignableFrom(newImpl)) {
+            if (!Publisher.class.isAssignableFrom(newImpl)) {
                 sendResponse(ERROR, CMS.getUserMessage(getLocale(req), "CMS_LDAP_SRVLT_ILL_CLASS", classPath), null,
                         resp);
                 return;
@@ -2228,7 +2244,7 @@ public class PublisherAdminServlet extends AdminServlet {
             return;
         }
 
-        ConfigStore substore = instancesConfig.makeSubStore(id);
+        ConfigStore substore = pluginsConfig.createPublisherPluginConfig(id);
 
         substore.put(Constants.PR_PUBLISHER_CLASS, classPath);
 
@@ -2303,9 +2319,9 @@ public class PublisherAdminServlet extends AdminServlet {
 
         Vector<String> configParams = mProcessor.getPublisherDefaultParams(implname);
 
-        ConfigStore destStore = mConfig.getSubStore(mAuth.getId() + ".publish.publisher", ConfigStore.class);
-        ConfigStore instancesConfig = destStore.getSubStore("instance", ConfigStore.class);
-        ConfigStore substore = instancesConfig.makeSubStore(id);
+        PublishingPublisherConfig destStore = publishingConfig.getPublisherConfig();
+        PublishingPublisherInstancesConfig instancesConfig = destStore.getPublisherInstancesConfig();
+        ConfigStore substore = instancesConfig.createPublisherInstanceConfig(id);
 
         if (configParams != null) {
             for (int i = 0; i < configParams.size(); i++) {
@@ -2339,14 +2355,14 @@ public class PublisherAdminServlet extends AdminServlet {
 
         // Instantiate an object for this implementation
         String className = plugin.getClassPath();
-        ILdapPublisher publisherInst = null;
+        Publisher publisherInst = null;
 
         try {
-            publisherInst = (ILdapPublisher) Class.forName(className).getDeclaredConstructor().newInstance();
+            publisherInst = (Publisher) Class.forName(className).getDeclaredConstructor().newInstance();
         } catch (Exception e) {
-            instancesConfig.removeSubStore(id);
+            instancesConfig.removePublisherInstanceConfig(id);
             sendResponse(ERROR,
-                    new ELdapException(CMS.getUserMessage(getLocale(req), "CMS_LDAP_FAIL_LOAD_CLASS", className))
+                    new DBException(CMS.getUserMessage(getLocale(req), "CMS_LDAP_FAIL_LOAD_CLASS", className))
                             .toString(),
                     null, resp);
             return;
@@ -2357,11 +2373,11 @@ public class PublisherAdminServlet extends AdminServlet {
             publisherInst.init(substore);
         } catch (EBaseException e) {
             // don't commit in this case and cleanup the new substore.
-            instancesConfig.removeSubStore(id);
+            instancesConfig.removePublisherInstanceConfig(id);
             sendResponse(ERROR, e.toString(getLocale(req)), null, resp);
             return;
         } catch (Throwable e) {
-            instancesConfig.removeSubStore(id);
+            instancesConfig.removePublisherInstanceConfig(id);
             sendResponse(ERROR, e.toString(), null, resp);
             return;
         }
@@ -2371,7 +2387,7 @@ public class PublisherAdminServlet extends AdminServlet {
             mConfig.commit(true);
         } catch (EBaseException e) {
             // clean up.
-            instancesConfig.removeSubStore(id);
+            instancesConfig.removePublisherInstanceConfig(id);
             sendResponse(ERROR,
                     CMS.getUserMessage(getLocale(req), "CMS_ADMIN_SRVLT_COMMIT_FAILED"),
                     null, resp);
@@ -2404,7 +2420,7 @@ public class PublisherAdminServlet extends AdminServlet {
             String desc = "unknown";
 
             try {
-                ILdapPublisher lp = (ILdapPublisher) Class.forName(c).getDeclaredConstructor().newInstance();
+                Publisher lp = (Publisher) Class.forName(c).getDeclaredConstructor().newInstance();
 
                 desc = lp.getDescription();
             } catch (Exception exp) {
@@ -2414,7 +2430,7 @@ public class PublisherAdminServlet extends AdminServlet {
         sendResponse(SUCCESS, null, params, resp);
     }
 
-    public String getPublisherPluginName(ILdapPublisher pub) {
+    public String getPublisherPluginName(Publisher pub) {
         ConfigStore cs = pub.getConfigStore();
 
         try {
@@ -2433,7 +2449,7 @@ public class PublisherAdminServlet extends AdminServlet {
 
         for (; e.hasMoreElements();) {
             String name = e.nextElement();
-            ILdapPublisher value = mProcessor.getPublisherInstance(name);
+            Publisher value = mProcessor.getPublisherInstance(name);
 
             if (value == null)
                 continue;
@@ -2471,8 +2487,7 @@ public class PublisherAdminServlet extends AdminServlet {
         // DON'T remove publisher if any instance
         for (Enumeration<String> e = mProcessor.getPublisherInsts().keys(); e.hasMoreElements();) {
             String name = e.nextElement();
-            ILdapPublisher publisher =
-                    mProcessor.getPublisherInstance(name);
+            Publisher publisher = mProcessor.getPublisherInstance(name);
 
             if (id.equals(getPublisherPluginName(publisher))) {
                 sendResponse(ERROR, CMS.getUserMessage(getLocale(req), "CMS_LDAP_SRVLT_IN_USE"), null, resp);
@@ -2483,10 +2498,10 @@ public class PublisherAdminServlet extends AdminServlet {
         // then delete this publisher
         mProcessor.getPublisherPlugins().remove(id);
 
-        ConfigStore destStore = mConfig.getSubStore(mAuth.getId() + ".publish.publisher", ConfigStore.class);
-        ConfigStore instancesConfig = destStore.getSubStore("impl", ConfigStore.class);
+        PublishingPublisherConfig destStore = publishingConfig.getPublisherConfig();
+        PublishingPublisherPluginsConfig pluginsConfig = destStore.getPublisherPluginsConfig();
 
-        instancesConfig.removeSubStore(id);
+        pluginsConfig.removePublisherPluginConfig(id);
         // commiting
         try {
             mConfig.commit(true);
@@ -2532,10 +2547,10 @@ public class PublisherAdminServlet extends AdminServlet {
         mProcessor.getPublisherInsts().remove(id);
 
         // remove the configuration.
-        ConfigStore destStore = mConfig.getSubStore(mAuth.getId() + ".publish.publisher", ConfigStore.class);
-        ConfigStore instancesConfig = destStore.getSubStore("instance", ConfigStore.class);
+        PublishingPublisherConfig destStore = publishingConfig.getPublisherConfig();
+        PublishingPublisherInstancesConfig instancesConfig = destStore.getPublisherInstancesConfig();
 
-        instancesConfig.removeSubStore(id);
+        instancesConfig.removePublisherInstanceConfig(id);
         // commiting
         try {
             mConfig.commit(true);
@@ -2616,7 +2631,7 @@ public class PublisherAdminServlet extends AdminServlet {
             return;
         }
 
-        ILdapPublisher publisherInst = mProcessor.getPublisherInstance(id);
+        Publisher publisherInst = mProcessor.getPublisherInstance(id);
         Vector<String> configParams = publisherInst.getInstanceParams();
         NameValuePairs params = new NameValuePairs();
 
@@ -2690,7 +2705,7 @@ public class PublisherAdminServlet extends AdminServlet {
 
         // save old instance substore params in case new one fails.
 
-        ILdapPublisher oldinst = mProcessor.getPublisherInstance(id);
+        Publisher oldinst = mProcessor.getPublisherInstance(id);
         Vector<String> oldConfigParms = oldinst.getInstanceParams();
         NameValuePairs saveParams = new NameValuePairs();
         String pubType = "";
@@ -2718,8 +2733,8 @@ public class PublisherAdminServlet extends AdminServlet {
 
         // remove old substore.
 
-        ConfigStore destStore = mConfig.getSubStore(mAuth.getId() + ".publish.publisher", ConfigStore.class);
-        ConfigStore instancesConfig = destStore.getSubStore("instance", ConfigStore.class);
+        PublishingPublisherConfig destStore = publishingConfig.getPublisherConfig();
+        PublishingPublisherInstancesConfig instancesConfig = destStore.getPublisherInstancesConfig();
 
         // get objects added and deleted
         if (pubType.equals("cacert")) {
@@ -2734,9 +2749,9 @@ public class PublisherAdminServlet extends AdminServlet {
 
         Vector<String> configParams = mProcessor.getPublisherInstanceParams(id);
 
-        instancesConfig.removeSubStore(id);
+        instancesConfig.removePublisherInstanceConfig(id);
 
-        ConfigStore substore = instancesConfig.makeSubStore(id);
+        ConfigStore substore = instancesConfig.createPublisherInstanceConfig(id);
 
         substore.put("pluginName", implname);
         if (configParams != null) {
@@ -2766,14 +2781,14 @@ public class PublisherAdminServlet extends AdminServlet {
         // Instantiate an object for new implementation
 
         String className = plugin.getClassPath();
-        ILdapPublisher newMgrInst = null;
+        Publisher newMgrInst = null;
 
         try {
-            newMgrInst = (ILdapPublisher) Class.forName(className).getDeclaredConstructor().newInstance();
+            newMgrInst = (Publisher) Class.forName(className).getDeclaredConstructor().newInstance();
         } catch (Exception e) {
             restore(instancesConfig, id, saveParams);
             sendResponse(ERROR,
-                    new ELdapException(CMS.getUserMessage(getLocale(req), "CMS_LDAP_FAIL_LOAD_CLASS", className))
+                    new DBException(CMS.getUserMessage(getLocale(req), "CMS_LDAP_FAIL_LOAD_CLASS", className))
                             .toString(),
                     null, resp);
             return;

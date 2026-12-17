@@ -19,10 +19,11 @@ package com.netscape.cms.servlet.admin;
 
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 
-import org.dogtagpki.legacy.policy.IPolicyProcessor;
+import org.dogtagpki.legacy.policy.PolicyProcessor;
 import org.dogtagpki.server.ca.CAEngine;
-import org.dogtagpki.server.ca.ICertificateAuthority;
 
 import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.base.EBaseException;
@@ -33,6 +34,15 @@ import com.netscape.certsrv.base.EBaseException;
  * CA is responsible for registering an instance of this with the remote
  * administration subsystem.
  */
+@WebServlet(
+        name = "capolicy",
+        urlPatterns = "/capolicy",
+        initParams = {
+                @WebInitParam(name="ID",        value="capolicy"),
+                @WebInitParam(name="AuthzMgr",  value="BasicAclAuthz"),
+                @WebInitParam(name="authority", value="ca")
+        }
+)
 public class CAPolicyAdminServlet extends PolicyAdminServlet {
 
     public static final org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CAPolicyAdminServlet.class);
@@ -69,7 +79,7 @@ public class CAPolicyAdminServlet extends PolicyAdminServlet {
         CertificateAuthority ca = null;
 
         if (authority != null) {
-            ca = (CertificateAuthority) engine.getSubsystem(authority);
+            ca = engine.getCA();
         }
 
         if (ca == null) {
@@ -78,7 +88,7 @@ public class CAPolicyAdminServlet extends PolicyAdminServlet {
 
         mProcessor = engine.getCAPolicy().getPolicyProcessor();
 
-        String policyStatus = ICertificateAuthority.ID + ".Policy." + IPolicyProcessor.PROP_ENABLE;
+        String policyStatus = CertificateAuthority.ID + ".Policy." + PolicyProcessor.PROP_ENABLE;
 
         try {
             if (mConfig.getBoolean(policyStatus, true)) {

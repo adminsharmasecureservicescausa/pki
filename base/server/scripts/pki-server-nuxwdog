@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3
 
 # Authors:
 #     Dinesh Prasanth M K <dmoluguw@redhat.com>
@@ -26,7 +26,7 @@ Script that prompts user for password during server startup
 and store them on user's keyring
 """
 
-import getopt
+import argparse
 import logging
 import os
 import subprocess
@@ -55,32 +55,31 @@ def print_help():
     print('Usage: pki-server-nuxwdog [OPTIONS]')
     print()
     print('      --clear                Clear values stored in keyring.')
+    print('  -v, --verbose              Run in verbose mode.')
+    print('      --debug                Run in debug mode.')
     print('      --help                 Show help message.')
     print()
 
 
-try:
-    opts, _ = getopt.gnu_getopt(sys.argv, '', ['clear', 'help'])
+parser = argparse.ArgumentParser(prog='pki-server-nuxwdog',
+            add_help=False)
+parser.add_argument('--clear', action='store_true')
+parser.add_argument('-v', '--verbose', action='store_true')
+parser.add_argument('--debug', action='store_true')
+parser.add_argument('--help', action='store_true')
 
-except getopt.GetoptError as e:
-    logger.error(e)
+args = parser.parse_args(args=sys.argv[1:])
+
+if args.help:
     print_help()
-    sys.exit(1)
+    sys.exit()
 
-for o, a in opts:
+if args.verbose:
+    logging.getLogger().setLevel(logging.INFO)
 
-    if o == '--clear':
-        keyring.clear_keyring()
-        sys.exit()
+elif args.debug:
+    logging.getLogger().setLevel(logging.DEBUG)
 
-    elif o == '--help':
-        print_help()
-        sys.exit()
-
-    else:
-        logger.error('option %s not recognized', o)
-        print_help()
-        sys.exit(1)
 
 # 1. Get <instance> name from env variable NAME set in systemd unit file
 instance_name = os.getenv('NAME', 'pki-tomcat')
@@ -91,6 +90,12 @@ instance_name = os.getenv('NAME', 'pki-tomcat')
 # Load the instance
 instance = pki.server.instance.PKIInstance(instance_name)
 instance.load()
+
+keyring = Keyring(owner=instance.user)
+
+if args.clear:
+    keyring.clear_keyring()
+    sys.exit()
 
 subsystems = instance.get_subsystems()
 
@@ -108,25 +113,36 @@ for subsystem in subsystems:
         for token in token_list:
             tags.add('hardware-' + token)
 
-# 3a. Prompt the user using systemd-ask-password
-# 3b. Store the values in the keyring using keyctl
+# 3a. Search for password in keyring
+# 3b. If not found, ask admin for password
+# 3c. Store password into keyring
 
 for tag in sorted(iter(tags)):
+
+    key_name = instance_name + '/' + tag
+    logger.info('Searching for %s in keyring', key_name)
+
+    key_id = keyring.get_key_id(key_name)
+    logger.debug('Key ID: %s', key_id)
+
+    if key_id is not None:
+        # password exists in keyring
+        continue
+
+    # ask admin for password
+
     if tag.startswith('hardware-'):
         prompt_tag = tag[9:]
     else:
         prompt_tag = tag
 
     prompt = '[' + instance_name + '] Please provide the password for ' + prompt_tag + ':'
-
     cmd_ask_password = ['systemd-ask-password', prompt]
-
     entered_pass = subprocess.check_output(cmd_ask_password)
 
-    key_name = instance_name + '/' + tag
-
+    logger.info('Storing %s into keyring', key_name)
     keyring.put_password(key_name=key_name, password=entered_pass)
 
 # 4. Put this script to sleep in background to keep the keyring fd open until main program starts
 # due to systemd bug #1668954
-subprocess.Popen(['/usr/bin/sleep', '10'])
+subprocess.Popen(['/usr/bin/sleep', '600'])

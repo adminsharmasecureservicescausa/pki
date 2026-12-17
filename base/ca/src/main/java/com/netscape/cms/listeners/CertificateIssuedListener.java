@@ -31,15 +31,13 @@ import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.EPropertyNotFound;
-import com.netscape.certsrv.base.ISubsystem;
+import com.netscape.certsrv.base.Subsystem;
 import com.netscape.certsrv.listeners.EListenersException;
 import com.netscape.certsrv.notification.ENotificationException;
-import com.netscape.certsrv.notification.IEmailFormProcessor;
-import com.netscape.certsrv.notification.IEmailResolver;
-import com.netscape.certsrv.notification.IEmailResolverKeys;
-import com.netscape.certsrv.notification.IMailNotification;
-import com.netscape.certsrv.request.IRequestListener;
+import com.netscape.certsrv.notification.EmailResolver;
 import com.netscape.certsrv.request.RequestId;
+import com.netscape.certsrv.request.RequestListener;
+import com.netscape.cms.notification.MailNotification;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.notification.EmailFormProcessor;
@@ -50,7 +48,7 @@ import com.netscape.cmscore.request.Request;
 
 /**
  * a listener for every completed enrollment request
- * <p>
+ *
  * Here is a list of available $TOKENs for email notification templates if certificate is successfully issued:
  * <UL>
  * <LI>$InstanceID
@@ -66,16 +64,14 @@ import com.netscape.cmscore.request.Request;
  * <LI>$SenderEmail
  * <LI>$RecipientEmail
  * </UL>
- * <p>
+ *
  * Here is a list of available $TOKENs for email notification templates if certificate request is rejected:
  * <UL>
  * <LI>$RequestId
  * <LI>$InstanceID
  * </UL>
- *
- * @version $Revision$, $Date$
  */
-public class CertificateIssuedListener implements IRequestListener {
+public class CertificateIssuedListener extends RequestListener {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CertificateIssuedListener.class);
 
@@ -99,7 +95,6 @@ public class CertificateIssuedListener implements IRequestListener {
 
     private CAConfig mConfig;
     private DateFormat mDateFormat = null;
-    private CertificateAuthority mSubsystem;
     private String mHttpHost = null;
     private String mHttpPort = null;
     private RequestId mReqId = null;
@@ -108,14 +103,14 @@ public class CertificateIssuedListener implements IRequestListener {
     }
 
     @Override
-    public void init(ISubsystem sub, ConfigStore config)
+    public void init(Subsystem sub, ConfigStore config)
             throws EListenersException, EPropertyNotFound, EBaseException {
 
         CAEngine engine = CAEngine.getInstance();
         CAEngineConfig cs = engine.getConfig();
 
-        mSubsystem = (CertificateAuthority) sub;
-        mConfig = mSubsystem.getConfigStore();
+        CertificateAuthority ca = engine.getCA();
+        mConfig = ca.getConfigStore();
 
         ConfigStore nc = mConfig.getSubStore(PROP_NOTIFY_SUBSTORE, ConfigStore.class);
         ConfigStore rc = nc.getSubStore(PROP_CERT_ISSUED_SUBSTORE, ConfigStore.class);
@@ -229,16 +224,15 @@ public class CertificateIssuedListener implements IRequestListener {
                 EmailResolverKeys keys = new EmailResolverKeys();
 
                 try {
-                    keys.set(IEmailResolverKeys.KEY_REQUEST, r);
-                    keys.set(IEmailResolverKeys.KEY_CERT,
-                            issuedCert[0]);
+                    keys.set(EmailResolverKeys.KEY_REQUEST, r);
+                    keys.set(EmailResolverKeys.KEY_CERT, issuedCert[0]);
 
                 } catch (EBaseException e) {
                     logger.warn("CertificateIssuedListener: setting email resolver: "+ e.getMessage(), e);
                     logger.warn(CMS.getLogMessage("LISTENERS_CERT_ISSUED_SET_RESOLVER", e.toString()));
                 }
 
-                IEmailResolver er = new ReqCertSANameEmailResolver();
+                EmailResolver er = new ReqCertSANameEmailResolver();
 
                 try {
                     mEmail = er.getEmail(keys);
@@ -276,7 +270,7 @@ public class CertificateIssuedListener implements IRequestListener {
 
     private void mailIt(String mEmail, X509CertImpl issuedCert[]) {
         CAEngine engine = CAEngine.getInstance();
-        IMailNotification mn = engine.getMailNotification();
+        MailNotification mn = engine.getMailNotification();
 
         mn.setFrom(mSenderEmail);
         mn.setTo(mEmail);
@@ -322,12 +316,12 @@ public class CertificateIssuedListener implements IRequestListener {
         EmailResolverKeys keys = new EmailResolverKeys();
 
         try {
-            keys.set(IEmailResolverKeys.KEY_REQUEST, r);
+            keys.set(EmailResolverKeys.KEY_REQUEST, r);
         } catch (EBaseException e) {
             logger.warn(CMS.getLogMessage("LISTENERS_CERT_ISSUED_SET_RESOLVER", e.toString()), e);
         }
 
-        IEmailResolver er = new ReqCertSANameEmailResolver();
+        EmailResolver er = new ReqCertSANameEmailResolver();
 
         try {
             mEmail = er.getEmail(keys);
@@ -345,7 +339,7 @@ public class CertificateIssuedListener implements IRequestListener {
         // now we can mail
         if ((mEmail != null) && !mEmail.equals("")) {
             CAEngine engine = CAEngine.getInstance();
-            IMailNotification mn = engine.getMailNotification();
+            MailNotification mn = engine.getMailNotification();
 
             mn.setFrom(mSenderEmail);
             mn.setTo(mEmail);
@@ -365,10 +359,9 @@ public class CertificateIssuedListener implements IRequestListener {
             }
 
             // build some token data
-            mContentParams.put(IEmailFormProcessor.TOKEN_ID, mConfig.getName());
+            mContentParams.put(EmailFormProcessor.TOKEN_ID, mConfig.getName());
             mReqId = r.getRequestId();
-            mContentParams.put(IEmailFormProcessor.TOKEN_REQUEST_ID,
-                    mReqId.toString());
+            mContentParams.put(EmailFormProcessor.TOKEN_REQUEST_ID, mReqId.toString());
             EmailFormProcessor et = new EmailFormProcessor();
             String c = et.getEmailContent(template.toString(), mContentParams);
 
@@ -391,36 +384,31 @@ public class CertificateIssuedListener implements IRequestListener {
     }
 
     private void buildContentParams(X509CertImpl issuedCert[], String mEmail) {
-        mContentParams.put(IEmailFormProcessor.TOKEN_ID,
-                mConfig.getName());
-        mContentParams.put(IEmailFormProcessor.TOKEN_SERIAL_NUM,
+        mContentParams.put(EmailFormProcessor.TOKEN_ID, mConfig.getName());
+        mContentParams.put(EmailFormProcessor.TOKEN_SERIAL_NUM,
                 issuedCert[0].getSerialNumber().toString());
-        mContentParams.put(IEmailFormProcessor.TOKEN_HEX_SERIAL_NUM,
+        mContentParams.put(EmailFormProcessor.TOKEN_HEX_SERIAL_NUM,
                 Long.toHexString(issuedCert[0].getSerialNumber().longValue()));
-        mContentParams.put(IEmailFormProcessor.TOKEN_REQUEST_ID,
+        mContentParams.put(EmailFormProcessor.TOKEN_REQUEST_ID,
                 mReqId.toString());
-        mContentParams.put(IEmailFormProcessor.TOKEN_HTTP_HOST,
-                mHttpHost);
-        mContentParams.put(IEmailFormProcessor.TOKEN_HTTP_PORT,
-                mHttpPort);
-        mContentParams.put(IEmailFormProcessor.TOKEN_ISSUER_DN,
+        mContentParams.put(EmailFormProcessor.TOKEN_HTTP_HOST, mHttpHost);
+        mContentParams.put(EmailFormProcessor.TOKEN_HTTP_PORT, mHttpPort);
+        mContentParams.put(EmailFormProcessor.TOKEN_ISSUER_DN,
                 issuedCert[0].getIssuerName().toString());
-        mContentParams.put(IEmailFormProcessor.TOKEN_SUBJECT_DN,
+        mContentParams.put(EmailFormProcessor.TOKEN_SUBJECT_DN,
                 issuedCert[0].getSubjectName().toString());
 
         Date date = issuedCert[0].getNotAfter();
 
-        mContentParams.put(IEmailFormProcessor.TOKEN_NOT_AFTER,
+        mContentParams.put(EmailFormProcessor.TOKEN_NOT_AFTER,
                 mDateFormat.format(date));
 
         date = issuedCert[0].getNotBefore();
-        mContentParams.put(IEmailFormProcessor.TOKEN_NOT_BEFORE,
+        mContentParams.put(EmailFormProcessor.TOKEN_NOT_BEFORE,
                 mDateFormat.format(date));
 
-        mContentParams.put(IEmailFormProcessor.TOKEN_SENDER_EMAIL,
-                mSenderEmail);
-        mContentParams.put(IEmailFormProcessor.TOKEN_RECIPIENT_EMAIL,
-                mEmail);
+        mContentParams.put(EmailFormProcessor.TOKEN_SENDER_EMAIL, mSenderEmail);
+        mContentParams.put(EmailFormProcessor.TOKEN_RECIPIENT_EMAIL, mEmail);
         // ... and more
     }
 

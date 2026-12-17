@@ -1,18 +1,22 @@
 package com.netscape.certsrv.logging;
 
-import static org.junit.Assert.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.netscape.certsrv.util.JSONSerializer;
 
 public class AuditFileTest {
 
+    public static Logger logger = LoggerFactory.getLogger(AuditFileTest.class);
+
     private static AuditFile before = new AuditFile();
 
-    @Before
-    public void setUpBefore() {
+    @BeforeAll
+    public static void setUpBefore() {
         before.setName("audit.log");
         before.setSize(1024l);
     }
@@ -21,10 +25,10 @@ public class AuditFileTest {
     public void testJSON() throws Exception {
         // Act
         String json = before.toJSON();
-        System.out.println("JSON (before): " + json);
+        logger.debug("JSON (before): " + json);
 
         AuditFile afterJSON = JSONSerializer.fromJSON(json, AuditFile.class);
-        System.out.println("JSON (after): " + afterJSON.toJSON());
+        logger.debug("JSON (after): " + afterJSON.toJSON());
 
         // Assert
         assertEquals(before, afterJSON);

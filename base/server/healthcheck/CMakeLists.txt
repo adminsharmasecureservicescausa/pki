@@ -25,12 +25,12 @@ add_custom_target(${target} ALL
 
 # Execute `python setup.py build && python setup.py install`
 add_custom_command(
-    TARGET ${target}
+    TARGET ${target} POST_BUILD
     COMMAND ${CMAKE_COMMAND}
         -E copy_directory
-        ${CMAKE_CURRENT_SOURCE_DIR}/${SRC_DIR} ${CMAKE_CURRENT_BINARY_DIR}/${SRC_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/${SRC_DIR} ${SRC_DIR}
     COMMAND ${PYTHON} ${SETUP_PY} build
-    COMMAND ${PYTHON} ${SETUP_PY} install --root ${CMAKE_CURRENT_BINARY_DIR}
+    COMMAND ${PYTHON} ${SETUP_PY} install --root .
         --install-scripts bin
         --install-lib lib
 )

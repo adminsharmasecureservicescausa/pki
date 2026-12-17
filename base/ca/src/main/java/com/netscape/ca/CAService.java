@@ -17,39 +17,31 @@
 // --- END COPYRIGHT BLOCK ---
 package com.netscape.ca;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.math.BigInteger;
-import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.security.Principal;
-import java.security.cert.CRLException;
 import java.security.cert.CertificateException;
-import java.security.cert.X509Certificate;
 import java.util.Date;
 import java.util.Enumeration;
 import java.util.Hashtable;
-import java.util.Vector;
 
 import org.dogtagpki.ct.CTEngine;
 import org.dogtagpki.server.ca.CAEngine;
 import org.dogtagpki.server.ca.CAEngineConfig;
 import org.mozilla.jss.netscape.security.extensions.CertInfo;
-import org.mozilla.jss.netscape.security.util.BigInt;
 import org.mozilla.jss.netscape.security.util.DerValue;
-import org.mozilla.jss.netscape.security.util.Utils;
 import org.mozilla.jss.netscape.security.x509.AlgorithmId;
 import org.mozilla.jss.netscape.security.x509.BasicConstraintsExtension;
 import org.mozilla.jss.netscape.security.x509.CRLExtensions;
 import org.mozilla.jss.netscape.security.x509.CRLReasonExtension;
 import org.mozilla.jss.netscape.security.x509.CertificateAlgorithmId;
-import org.mozilla.jss.netscape.security.x509.CertificateChain;
 import org.mozilla.jss.netscape.security.x509.CertificateExtensions;
 import org.mozilla.jss.netscape.security.x509.CertificateIssuerName;
 import org.mozilla.jss.netscape.security.x509.CertificateSerialNumber;
 import org.mozilla.jss.netscape.security.x509.CertificateSubjectName;
 import org.mozilla.jss.netscape.security.x509.CertificateValidity;
 import org.mozilla.jss.netscape.security.x509.Extension;
+import org.mozilla.jss.netscape.security.x509.LdapDNStrConverter;
 import org.mozilla.jss.netscape.security.x509.LdapV3DNStrConverter;
 import org.mozilla.jss.netscape.security.x509.PKIXExtensions;
 import org.mozilla.jss.netscape.security.x509.RevocationReason;
@@ -57,7 +49,6 @@ import org.mozilla.jss.netscape.security.x509.RevokedCertImpl;
 import org.mozilla.jss.netscape.security.x509.SerialNumber;
 import org.mozilla.jss.netscape.security.x509.X500Name;
 import org.mozilla.jss.netscape.security.x509.X500NameAttrMap;
-import org.mozilla.jss.netscape.security.x509.X509CRLImpl;
 import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 import org.mozilla.jss.netscape.security.x509.X509CertInfo;
 import org.mozilla.jss.netscape.security.x509.X509ExtensionException;
@@ -70,6 +61,8 @@ import com.netscape.certsrv.ca.AuthorityID;
 import com.netscape.certsrv.ca.CANotFoundException;
 import com.netscape.certsrv.ca.ECAException;
 import com.netscape.certsrv.connector.Connector;
+import com.netscape.certsrv.connector.ConnectorConfig;
+import com.netscape.certsrv.connector.ConnectorsConfig;
 import com.netscape.certsrv.dbs.Modification;
 import com.netscape.certsrv.dbs.ModificationSet;
 import com.netscape.certsrv.logging.ILogger;
@@ -77,22 +70,17 @@ import com.netscape.certsrv.logging.event.SecurityDataArchivalRequestEvent;
 import com.netscape.certsrv.profile.EProfileException;
 import com.netscape.certsrv.request.IService;
 import com.netscape.certsrv.request.RequestId;
-import com.netscape.cms.logging.Logger;
-import com.netscape.cms.logging.SignedAuditLogger;
 import com.netscape.cms.profile.common.Profile;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.connector.HttpConnector;
 import com.netscape.cmscore.connector.LocalConnector;
 import com.netscape.cmscore.connector.RemoteAuthority;
 import com.netscape.cmscore.crmf.CRMFParser;
 import com.netscape.cmscore.crmf.PKIArchiveOptionsContainer;
-import com.netscape.cmscore.dbs.CRLIssuingPointRecord;
-import com.netscape.cmscore.dbs.CRLRepository;
 import com.netscape.cmscore.dbs.CertRecord;
-import com.netscape.cmscore.dbs.CertRecordList;
 import com.netscape.cmscore.dbs.CertificateRepository;
 import com.netscape.cmscore.dbs.RevocationInfo;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.profile.ProfileSubsystem;
 import com.netscape.cmscore.request.Request;
 import com.netscape.cmsutil.crypto.CryptoUtil;
@@ -103,7 +91,6 @@ import com.netscape.cmsutil.crypto.CryptoUtil;
 public class CAService implements IService {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CAService.class);
-    private static Logger signedAuditLogger = SignedAuditLogger.getLogger();
 
     public static final String CRMF_REQUEST = "CRMFRequest";
     public static final String CHALLENGE_PHRASE = "challengePhrase";
@@ -112,62 +99,60 @@ public class CAService implements IService {
     // CCA->CLA connector
     protected static Connector mCLAConnector = null;
 
-    private CertificateAuthority mCA = null;
     private Hashtable<String, IServant> mServants = new Hashtable<>();
     private Connector mKRAConnector = null;
-    private ConfigStore mConfig;
+    private ConnectorsConfig connectorsConfig;
     private boolean mArchivalRequired = true;
 
-    public CAService(CertificateAuthority ca) {
-        mCA = ca;
+    public CAService() {
 
         // init services.
         mServants.put(
                 Request.ENROLLMENT_REQUEST,
-                new serviceIssue(this));
+                new ServiceIssue(this));
         mServants.put(
                 Request.RENEWAL_REQUEST,
-                new serviceRenewal(this));
+                new ServiceRenewal(this));
         mServants.put(
                 Request.REVOCATION_REQUEST,
-                new serviceRevoke(this));
+                new ServiceRevoke(this));
         mServants.put(
                 Request.CMCREVOKE_REQUEST,
-                new serviceRevoke(this));
+                new ServiceRevoke(this));
         mServants.put(
                 Request.REVOCATION_CHECK_CHALLENGE_REQUEST,
-                new serviceCheckChallenge(this));
+                new ServiceCheckChallenge(this));
         mServants.put(
                 Request.GETCERTS_FOR_CHALLENGE_REQUEST,
-                new getCertsForChallenge(this));
+                new GetCertsForChallenge(this));
         mServants.put(
                 Request.UNREVOCATION_REQUEST,
-                new serviceUnrevoke(this));
+                new ServiceUnrevoke(this));
         mServants.put(
                 Request.GETCACHAIN_REQUEST,
-                new serviceGetCAChain(this));
+                new ServiceGetCAChain());
         mServants.put(
                 Request.GETCRL_REQUEST,
-                new serviceGetCRL(this));
+                new ServiceGetCRL(this));
         mServants.put(
                 Request.GETREVOCATIONINFO_REQUEST,
-                new serviceGetRevocationInfo(this));
+                new ServiceGetRevocationInfo(this));
         mServants.put(
                 Request.GETCERTS_REQUEST,
-                new serviceGetCertificates(this));
+                new ServiceGetCertificates(this));
         mServants.put(
                 Request.CLA_CERT4CRL_REQUEST,
-                new serviceCert4Crl(this));
+                new ServiceCert4Crl(this));
         mServants.put(
                 Request.CLA_UNCERT4CRL_REQUEST,
-                new serviceUnCert4Crl(this));
+                new ServiceUnCert4Crl(this));
         mServants.put(
                 Request.GETCERT_STATUS_REQUEST,
-                new getCertStatus(this));
+                new GetCertStatus());
     }
 
-    public void init(ConfigStore config) throws EBaseException {
-        mConfig = config;
+    public void init(ConnectorsConfig connectorsConfig) throws EBaseException {
+        this.connectorsConfig = connectorsConfig;
 
         try {
             // MOVED TO com.netscape.certsrv.apps.CMS
@@ -188,7 +173,7 @@ public class CAService implements IService {
     }
 
     public void startup() throws EBaseException {
-        ConfigStore kraConfig = mConfig.getSubStore("KRA", ConfigStore.class);
+        ConnectorConfig kraConfig = connectorsConfig.getConnectorConfig("KRA");
 
         if (kraConfig != null) {
             mArchivalRequired = kraConfig.getBoolean(
@@ -201,7 +186,7 @@ public class CAService implements IService {
         }
 
         // clone ca to CLA (clone master) connector
-        ConfigStore claConfig = mConfig.getSubStore("CLA", ConfigStore.class);
+        ConnectorConfig claConfig = connectorsConfig.getConnectorConfig("CLA");
 
         if (claConfig != null) {
             mCLAConnector = getConnector(claConfig);
@@ -211,10 +196,6 @@ public class CAService implements IService {
                 mCLAConnector.start();
             }
         }
-    }
-
-    protected CertificateAuthority getCA() {
-        return mCA;
     }
 
     /**
@@ -230,7 +211,7 @@ public class CAService implements IService {
         mKRAConnector = c;
     }
 
-    public Connector getConnector(ConfigStore config) throws EBaseException {
+    public Connector getConnector(ConnectorConfig config) throws EBaseException {
 
         CAEngine engine = CAEngine.getInstance();
         CAEngineConfig cs = engine.getConfig();
@@ -240,15 +221,18 @@ public class CAService implements IService {
         if (config == null || config.size() <= 0) {
             return null;
         }
-        boolean enable = config.getBoolean("enable", true);
+        boolean enable = config.getEnable();
         // provide a way to register a 3rd connector into RA
-        String extConnector = config.getString("class", null);
+        String extConnector = config.getClassName();
 
         if (extConnector != null) {
             try {
                 connector = (Connector) Class.forName(extConnector).getDeclaredConstructor().newInstance();
+                connector.setCMSEngine(engine);
+                connector.init();
                 // connector.start() will be called later on
                 return connector;
+
             } catch (Exception e) {
                 // ignore external class if error
                 logger.warn(CMS.getLogMessage("CMSCORE_CA_LOAD_CONNECTOR", extConnector, e.toString()), e);
@@ -257,11 +241,11 @@ public class CAService implements IService {
 
         if (!enable)
             return null;
-        boolean local = config.getBoolean("local");
+        boolean local = config.getLocal();
         IAuthority authority = null;
 
         if (local) {
-            String id = config.getString("id");
+            String id = config.getID();
 
             authority = (IAuthority) engine.getSubsystem(id);
             if (authority == null) {
@@ -270,15 +254,18 @@ public class CAService implements IService {
                 logger.error(CMS.getLogMessage("CMSCORE_CA_AUTHORITY_NOT_FOUND", id));
                 throw new EBaseException(msg);
             }
-            connector = new LocalConnector(mCA, authority);
+            connector = new LocalConnector(authority);
+            connector.setCMSEngine(engine);
+            connector.init();
             // logger.info("local Connector to "+id+" inited");
+
         } else {
-            String host = config.getString("host");
-            int port = config.getInteger("port");
-            String uri = config.getString("uri");
+            String host = config.getHost();
+            int port = config.getPort();
+            String uri = config.getURI();
 
             // Use client cert specified in KRA connector
-            String nickname = config.getString("nickName", null);
+            String nickname = config.getNickname();
             if (nickname == null) {
                 // Use subsystem cert as client cert
                 nickname = cs.getString("ca.subsystem.nickname");
@@ -287,7 +274,7 @@ public class CAService implements IService {
                 if (!CryptoUtil.isInternalToken(tokenname)) nickname = tokenname + ":" + nickname;
             }
 
-            int resendInterval = config.getInteger("resendInterval", -1);
+            int resendInterval = config.getResendInterval();
             // Inserted by beomsuk
             int timeout = config.getInteger("timeout", 0);
             // Insert end
@@ -301,14 +288,18 @@ public class CAService implements IService {
             //connector =
             //	new HttpConnector(mCA, nickname, remauthority, resendInterval);
 
-            String clientCiphers = config.getString("clientCiphers", null);
-            if (timeout == 0)
+            String clientCiphers = config.getClientCiphers();
+            if (timeout == 0) {
                 connector = new HttpConnector(nickname, clientCiphers, remauthority, resendInterval,
                         config);
-            else
+            } else {
                 connector =
                         new HttpConnector(nickname, clientCiphers, remauthority, resendInterval,
                                 config, timeout);
+            }
+
+            connector.setCMSEngine(engine);
+            connector.init();
             // Change end
 
             // logger.info("remote authority " + host+":"+port+" "+uri+" inited");
@@ -377,6 +368,10 @@ public class CAService implements IService {
      */
     @Override
     public boolean serviceRequest(Request request) {
+
+        CAEngine engine = CAEngine.getInstance();
+
+        Auditor auditor = engine.getAuditor();
         String auditSubjectID = auditSubjectID();
         String auditRequesterID = auditRequesterID();
         RequestId requestId = request.getRequestId();
@@ -427,7 +422,7 @@ public class CAService implements IService {
 
                 logger.debug("CAService: Sending enrollment request to KRA");
 
-                signedAuditLogger.log(SecurityDataArchivalRequestEvent.createSuccessEvent(
+                auditor.log(SecurityDataArchivalRequestEvent.createSuccessEvent(
                         auditSubjectID,
                         auditRequesterID,
                         requestId,
@@ -442,7 +437,7 @@ public class CAService implements IService {
                                 Request.RES_ERROR);
                         request.setExtData(Request.ERROR, new ECAException(message));
 
-                        signedAuditLogger.log(SecurityDataArchivalRequestEvent.createFailureEvent(
+                        auditor.log(SecurityDataArchivalRequestEvent.createFailureEvent(
                                 auditSubjectID,
                                 auditRequesterID,
                                 requestId,
@@ -459,7 +454,7 @@ public class CAService implements IService {
                     String message = request.getExtDataInString(Request.ERROR);
                     if (message != null) {
 
-                        signedAuditLogger.log(SecurityDataArchivalRequestEvent.createFailureEvent(
+                        auditor.log(SecurityDataArchivalRequestEvent.createFailureEvent(
                                 auditSubjectID,
                                 auditRequesterID,
                                 requestId,
@@ -482,7 +477,7 @@ public class CAService implements IService {
             if (!(type.equals(Request.REVOCATION_REQUEST) ||
                     type.equals(Request.UNREVOCATION_REQUEST) || type.equals(Request.CMCREVOKE_REQUEST))) {
 
-                signedAuditLogger.log(SecurityDataArchivalRequestEvent.createFailureEvent(
+                auditor.log(SecurityDataArchivalRequestEvent.createFailureEvent(
                         auditSubjectID,
                         auditRequesterID,
                         requestId,
@@ -499,7 +494,7 @@ public class CAService implements IService {
         if (!(type.equals(Request.REVOCATION_REQUEST) ||
                 type.equals(Request.UNREVOCATION_REQUEST) || type.equals(Request.CMCREVOKE_REQUEST))) {
 
-            signedAuditLogger.log(SecurityDataArchivalRequestEvent.createSuccessEvent(
+            auditor.log(SecurityDataArchivalRequestEvent.createSuccessEvent(
                     auditSubjectID,
                     auditRequesterID,
                     requestId,
@@ -551,7 +546,7 @@ public class CAService implements IService {
             String profileId, String rid)
             throws EBaseException {
         logger.debug("issueX509Cert");
-        X509CertImpl certImpl = issueX509Cert(aid, "", certi, false, null);
+        X509CertImpl certImpl = issueX509Cert(aid, rid, certi, false, null);
 
         logger.debug("storeX509Cert " + certImpl.getSerialNumber());
         storeX509Cert(profileId, rid, certImpl);
@@ -605,10 +600,14 @@ public class CAService implements IService {
         CAEngine engine = CAEngine.getInstance();
         CertificateRepository cr = engine.getCertificateRepository();
 
+        CertificateAuthority hostCA = engine.getCA();
         CertificateAuthority ca = engine.getCA(aid);
 
-        if (ca == null)
+        if (ca == null) {
             throw new CANotFoundException("No such CA: " + aid);
+        }
+
+        logger.info("CAService: Issuing cert using " + (aid == null ? "host CA" : "CA " + aid));
 
         String algname = null;
         X509CertImpl cert = null;
@@ -616,20 +615,14 @@ public class CAService implements IService {
         // NOTE:  In this implementation, the "oldSerialNo"
         //        parameter is NOT used!
 
-        boolean doUTF8 = mConfig.getBoolean("dnUTF8Encoding", false);
-
-        logger.debug("dnUTF8Encoding " + doUTF8);
-
         CertificateExtensions exts = null;
         try {
             // check required fields in certinfo.
-            if (certi.get(X509CertInfo.SUBJECT) == null ||
-                    certi.get(X509CertInfo.KEY) == null) {
+            if (certi.get(X509CertInfo.SUBJECT) == null || certi.get(X509CertInfo.KEY) == null) {
 
                 logger.error(CMS.getLogMessage("CMSCORE_CA_MISSING_ATTR"));
                 // XXX how do you reject a request in the service object ?
-                throw new ECAException(
-                        CMS.getUserMessage("CMS_CA_MISSING_REQD_FIELDS_IN_CERTISSUE"));
+                throw new ECAException(CMS.getUserMessage("CMS_CA_MISSING_REQD_FIELDS_IN_CERTISSUE"));
             }
 
             // set default cert version. If policies added a extensions
@@ -641,25 +634,24 @@ public class CAService implements IService {
             // set default validity if not set.
             // validity would normally be set by policies or by
             // agent or by authentication module.
-            CertificateValidity validity = (CertificateValidity)
-                    certi.get(X509CertInfo.VALIDITY);
+            CertificateValidity validity = (CertificateValidity) certi.get(X509CertInfo.VALIDITY);
             Date begin = null, end = null;
 
             if (validity != null) {
-                begin = (Date)
-                        validity.get(CertificateValidity.NOT_BEFORE);
-                end = (Date)
-                        validity.get(CertificateValidity.NOT_AFTER);
+                logger.info("CAService: - using provided cert validity:");
+                begin = (Date) validity.get(CertificateValidity.NOT_BEFORE);
+                end = (Date) validity.get(CertificateValidity.NOT_AFTER);
             }
-            if (validity == null ||
-                    (begin.getTime() == 0 && end.getTime() == 0)) {
-                logger.debug("setting default validity");
 
+            if (validity == null || begin.getTime() == 0 && end.getTime() == 0) {
+                logger.info("CAService: - using default cert validity:");
                 begin = new Date();
                 end = new Date(begin.getTime() + engine.getDefaultCertValidity());
-                certi.set(CertificateValidity.NAME,
-                        new CertificateValidity(begin, end));
+                certi.set(CertificateValidity.NAME, new CertificateValidity(begin, end));
             }
+
+            logger.info("CAService:   - not before: " + begin);
+            logger.info("CAService:   - not after: " + end);
 
             /*
              * For non-CA certs, check if validity exceeds CA time.
@@ -672,8 +664,7 @@ public class CAService implements IService {
             BasicConstraintsExtension bc_ext = null;
 
             try {
-                exts = (CertificateExtensions)
-                        certi.get(X509CertInfo.EXTENSIONS);
+                exts = (CertificateExtensions) certi.get(X509CertInfo.EXTENSIONS);
                 if (exts != null) {
                     Enumeration<Extension> e = exts.getAttributes();
 
@@ -690,12 +681,14 @@ public class CAService implements IService {
                         is_ca = isCA.booleanValue();
                     }
                 } // exts != null
+
             } catch (Exception e) {
-                logger.warn("EnrollDefault: getExtension " + e.toString());
+                logger.warn("CAService: Unable to process cert extensions: " + e.getMessage(), e);
             }
 
-            Date caNotAfter =
-                    ca.getSigningUnit().getCertImpl().getNotAfter();
+            logger.info("CAService: - CA cert: " + is_ca);
+
+            Date caNotAfter = ca.getSigningUnit().getCertImpl().getNotAfter();
 
             if (begin.after(caNotAfter)) {
                 logger.error(CMS.getLogMessage("CMSCORE_CA_PAST_VALIDITY"));
@@ -703,12 +696,11 @@ public class CAService implements IService {
             }
 
             if (end.after(caNotAfter)) {
-                logger.debug("CAService: issueX509Cert: notAfter past CA's NOT_AFTER");
+                logger.info("CAService: issueX509Cert: notAfter past CA's NOT_AFTER");
                 if (!is_ca) {
                     if (!engine.getEnablePastCATime()) {
                         end = caNotAfter;
-                        certi.set(CertificateValidity.NAME,
-                                new CertificateValidity(begin, caNotAfter));
+                        certi.set(CertificateValidity.NAME, new CertificateValidity(begin, caNotAfter));
                         logger.debug("CAService: issueX509Cert: ca.enablePastCATime != true...resetting to match CA's notAfter");
                     } else {
                         logger.debug("CAService: issueX509Cert: ca.enablePastCATime = true...not resetting");
@@ -717,8 +709,7 @@ public class CAService implements IService {
                     logger.debug("CAService: issueX509Cert: request issuance of a ca signing cert");
                     if (!engine.getEnablePastCATime_caCert()) {
                         end = caNotAfter;
-                        certi.set(CertificateValidity.NAME,
-                                new CertificateValidity(begin, caNotAfter));
+                        certi.set(CertificateValidity.NAME, new CertificateValidity(begin, caNotAfter));
                         logger.debug("CAService: issueX509Cert: ca.enablePastCATime_caCert != true...resetting to match CA's notAfter");
                     } else {
                         logger.debug("CAService: issueX509Cert: ca.enablePastCATime_caCert = true...not resetting");
@@ -729,76 +720,72 @@ public class CAService implements IService {
             }
 
             // check algorithm in certinfo.
+            CertificateAlgorithmId algor = (CertificateAlgorithmId) certi.get(X509CertInfo.ALGORITHM_ID);
             AlgorithmId algid = null;
-            CertificateAlgorithmId algor = (CertificateAlgorithmId)
-                    certi.get(X509CertInfo.ALGORITHM_ID);
 
             if (algor == null || algor.toString().equals(CertInfo.SERIALIZE_ALGOR.toString())) {
                 algname = ca.getSigningUnit().getDefaultAlgorithm();
                 algid = AlgorithmId.get(algname);
-                certi.set(X509CertInfo.ALGORITHM_ID,
-                        new CertificateAlgorithmId(algid));
+                certi.set(X509CertInfo.ALGORITHM_ID, new CertificateAlgorithmId(algid));
+
             } else {
-                algid = (AlgorithmId)
-                        algor.get(CertificateAlgorithmId.ALGORITHM);
+                algid = (AlgorithmId) algor.get(CertificateAlgorithmId.ALGORITHM);
                 algname = algid.getName();
             }
+
+            logger.info("CAService: - signing algorithm: " + algname);
 
         } catch (CertificateException e) {
             String message = CMS.getLogMessage("CMSCORE_CA_BAD_FIELD", e.toString());
             logger.error(message, e);
-            throw new ECAException(
-                    CMS.getUserMessage("CMS_CA_ERROR_GETTING_FIELDS_IN_ISSUE"));
+            throw new ECAException(CMS.getUserMessage("CMS_CA_ERROR_GETTING_FIELDS_IN_ISSUE"));
 
         } catch (IOException e) {
             String message = CMS.getLogMessage("CMSCORE_CA_BAD_FIELD", e.toString());
             logger.error(message, e);
-            throw new ECAException(
-                    CMS.getUserMessage("CMS_CA_ERROR_GETTING_FIELDS_IN_ISSUE"));
+            throw new ECAException(CMS.getUserMessage("CMS_CA_ERROR_GETTING_FIELDS_IN_ISSUE"));
 
         } catch (NoSuchAlgorithmException e) {
             String message = CMS.getLogMessage("CMSCORE_CA_SIGNING_ALG_NOT_SUPPORTED", algname);
             logger.error(message, e);
-            throw new ECAException(
-                    CMS.getUserMessage("CMS_CA_SIGNING_ALGOR_NOT_SUPPORTED", algname));
+            throw new ECAException(CMS.getUserMessage("CMS_CA_SIGNING_ALGOR_NOT_SUPPORTED", algname));
         }
 
         // get old cert serial number if renewal
-        if (renewal) {
-            try {
-                CertificateSerialNumber serialno = (CertificateSerialNumber)
-                        certi.get(X509CertInfo.SERIAL_NUMBER);
+        try {
+            if (renewal) {
+                CertificateSerialNumber serialno = (CertificateSerialNumber) certi.get(X509CertInfo.SERIAL_NUMBER);
 
                 if (serialno == null) {
                     logger.error(CMS.getLogMessage("CMSCORE_CA_NULL_SERIAL_NUMBER"));
-                    throw new ECAException(
-                            CMS.getUserMessage("CMS_CA_MISSING_INFO_IN_RENEWREQ"));
+                    throw new ECAException(CMS.getUserMessage("CMS_CA_MISSING_INFO_IN_RENEWREQ"));
                 }
-                SerialNumber serialnum = (SerialNumber)
-                        serialno.get(CertificateSerialNumber.NUMBER);
+
+                SerialNumber serialnum = (SerialNumber) serialno.get(CertificateSerialNumber.NUMBER);
 
                 if (serialnum == null) {
                     logger.error(CMS.getLogMessage("CMSCORE_CA_NULL_SERIAL_NUMBER"));
-                    throw new ECAException(
-                            CMS.getUserMessage("CMS_CA_MISSING_INFO_IN_RENEWREQ"));
+                    throw new ECAException(CMS.getUserMessage("CMS_CA_MISSING_INFO_IN_RENEWREQ"));
                 }
-            } catch (CertificateException e) {
-                // not possible
-                logger.error(CMS.getLogMessage("CMSCORE_CA_NO_ORG_SERIAL", e.getMessage()));
-                throw new ECAException(
-                        CMS.getUserMessage("CMS_CA_MISSING_INFO_IN_RENEWREQ"));
-            } catch (IOException e) {
-                // not possible.
-                logger.error(CMS.getLogMessage("CMSCORE_CA_NO_ORG_SERIAL", e.getMessage()));
-                throw new ECAException(
-                        CMS.getUserMessage("CMS_CA_MISSING_INFO_IN_RENEWREQ"));
+
+                logger.info("CAService: - old serial: " + serialnum.getNumber());
             }
+
+        } catch (CertificateException e) {
+            // not possible
+            logger.error(CMS.getLogMessage("CMSCORE_CA_NO_ORG_SERIAL", e.getMessage()));
+            throw new ECAException(CMS.getUserMessage("CMS_CA_MISSING_INFO_IN_RENEWREQ"));
+
+        } catch (IOException e) {
+            // not possible.
+            logger.error(CMS.getLogMessage("CMSCORE_CA_NO_ORG_SERIAL", e.getMessage()));
+            throw new ECAException(CMS.getUserMessage("CMS_CA_MISSING_INFO_IN_RENEWREQ"));
         }
 
-        // set issuer, serial number
+        BigInteger serialNo;
         try {
-            BigInteger serialNo = cr.getNextSerialNumber();
-            logger.info("CAService: Signing cert 0x" + serialNo.toString(16));
+            serialNo = cr.getNextSerialNumber();
+            logger.info("CAService: - serial: 0x" + serialNo.toString(16));
 
             certi.set(X509CertInfo.SERIAL_NUMBER, new CertificateSerialNumber(serialNo));
 
@@ -808,65 +795,70 @@ public class CAService implements IService {
 
         } catch (CertificateException e) {
             logger.error(CMS.getLogMessage("CMSCORE_CA_SET_SERIAL", e.toString()), e);
-            throw new ECAException(
-                    CMS.getUserMessage("CMS_CA_SET_SERIALNO_FAILED", rid), e);
+            throw new ECAException(CMS.getUserMessage("CMS_CA_SET_SERIALNO_FAILED", rid), e);
 
         } catch (IOException e) {
             logger.error(CMS.getLogMessage("CMSCORE_CA_SET_SERIAL", e.toString()), e);
-            throw new ECAException(
-                    CMS.getUserMessage("CMS_CA_SET_SERIALNO_FAILED", rid), e);
+            throw new ECAException(CMS.getUserMessage("CMS_CA_SET_SERIALNO_FAILED", rid), e);
         }
 
         try {
-            if (ca.getIssuerObj() != null) {
+            CertificateIssuerName issuer = ca.getIssuerObj();
+            if (issuer != null) {
                 // this ensures the isserDN has the same encoding as the
                 // subjectDN of the CA signing cert
-                logger.debug("CAService: issueX509Cert: setting issuerDN using exact CA signing cert subjectDN encoding");
-                certi.set(X509CertInfo.ISSUER,
-                        ca.getIssuerObj());
+                // TODO: should this be ca.getSubjectObj() instead?
+                logger.info("CAService: - issuer: " + issuer);
+                certi.set(X509CertInfo.ISSUER, issuer);
+
             } else {
-                logger.debug("CAService: issueX509Cert: ca.getIssuerObj() is null, creating new CertificateIssuerName");
-                certi.set(X509CertInfo.ISSUER,
-                        new CertificateIssuerName(ca.getX500Name()));
+                issuer = new CertificateIssuerName(ca.getX500Name());
+                logger.info("CAService: - new issuer: " + issuer);
+                certi.set(X509CertInfo.ISSUER, issuer);
             }
+
         } catch (CertificateException e) {
             logger.error(CMS.getLogMessage("CMSCORE_CA_SET_ISSUER", e.toString()), e);
             throw new ECAException(CMS.getUserMessage("CMS_CA_SET_ISSUER_FAILED", rid), e);
+
         } catch (IOException e) {
             logger.error(CMS.getLogMessage("CMSCORE_CA_SET_ISSUER", e.toString()), e);
             throw new ECAException(CMS.getUserMessage("CMS_CA_SET_ISSUER_FAILED", rid), e);
         }
 
-        byte[] utf8_encodingOrder = { DerValue.tag_UTF8String };
+        try {
+            String subject = certi.get(X509CertInfo.SUBJECT).toString();
+            logger.info("CAService: - subject: " + subject);
 
-        if (doUTF8) {
-            try {
+            boolean doUTF8 = connectorsConfig.getBoolean("dnUTF8Encoding", false);
+            logger.info("CAService: - UTF-8 encoding: " + doUTF8);
 
-                logger.debug("doUTF8 true, updating subject.");
+            if (doUTF8) {
+                LdapDNStrConverter converter = new LdapV3DNStrConverter(X500NameAttrMap.getDirDefault(), true);
+                byte[] utf8_encodingOrder = { DerValue.tag_UTF8String };
 
-                String subject = certi.get(X509CertInfo.SUBJECT).toString();
+                X500Name subjectName = new X500Name(subject, converter, utf8_encodingOrder);
+                logger.info("CAService:   - updated subject: " + subjectName);
 
-                certi.set(X509CertInfo.SUBJECT, new CertificateSubjectName(
-                        new X500Name(subject,
-                                new LdapV3DNStrConverter(X500NameAttrMap.getDirDefault(), true), utf8_encodingOrder)));
-
-            } catch (CertificateException e) {
-                logger.error(CMS.getLogMessage("CMSCORE_CA_SET_SUBJECT", e.toString()), e);
-                throw new ECAException(CMS.getUserMessage("CMS_CA_SET_ISSUER_FAILED", rid), e);
-            } catch (IOException e) {
-                logger.error(CMS.getLogMessage("CMSCORE_CA_SET_SUBJECT", e.toString()), e);
-                throw new ECAException(CMS.getUserMessage("CMS_CA_SET_ISSUER_FAILED", rid), e);
+                certi.set(X509CertInfo.SUBJECT, new CertificateSubjectName(subjectName));
             }
+
+        } catch (CertificateException e) {
+            logger.error(CMS.getLogMessage("CMSCORE_CA_SET_SUBJECT", e.toString()), e);
+            throw new ECAException(CMS.getUserMessage("CMS_CA_SET_ISSUER_FAILED", rid), e);
+
+        } catch (IOException e) {
+            logger.error(CMS.getLogMessage("CMSCORE_CA_SET_SUBJECT", e.toString()), e);
+            throw new ECAException(CMS.getUserMessage("CMS_CA_SET_ISSUER_FAILED", rid), e);
         }
 
-        /*
-         * handle possible Certificate Transparency processing
-         */
+        logger.info("CAService: Processing CT for cert 0x" + serialNo.toString(16));
         CTEngine ctEngine = new CTEngine();
-        ctEngine.process(certi, mCA, aid, algname);
+        ctEngine.process(certi, hostCA, aid, algname);
 
-        logger.debug("CAService: issueX509Cert: About to ca.sign cert.");
-        cert = ca.sign(certi, algname);
+        logger.info("CAService: Signing cert 0x" + serialNo.toString(16));
+        cert = engine.sign(ca, certi, algname);
+
         return cert;
     }
 
@@ -1293,908 +1285,5 @@ public class CAService implements IService {
         }
 
         return requesterID;
-    }
-}
-
-///
-/// servant classes
-///
-
-interface IServant {
-    public boolean service(Request request) throws EBaseException;
-}
-
-class serviceIssue implements IServant {
-
-    public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(serviceIssue.class);
-
-    private CAService mService;
-
-    public serviceIssue(CAService service) {
-        mService = service;
-    }
-
-    @Override
-    public boolean service(Request request)
-            throws EBaseException {
-        // XXX This is ugly. should associate attributes with
-        // request types, not policy.
-        // XXX how do we know what to look for in request ?
-
-        boolean requestContentsAreNull = request.getExtDataInCertInfoArray(Request.CERT_INFO) == null;
-        return !requestContentsAreNull && serviceX509(request);
-    }
-
-    public boolean serviceX509(Request request)
-            throws EBaseException {
-        // XXX This is ugly. should associate attributes with
-        // request types, not policy.
-        // XXX how do we know what to look for in request ?
-        X509CertInfo certinfos[] =
-                request.getExtDataInCertInfoArray(Request.CERT_INFO);
-
-        if (certinfos == null || certinfos[0] == null) {
-            logger.error(CMS.getLogMessage("CMSCORE_CA_CERT_REQUEST_NOT_FOUND", request.getRequestId().toString()));
-            throw new ECAException(CMS.getUserMessage("CMS_CA_MISSING_INFO_IN_ISSUEREQ"));
-        }
-
-        CAEngine engine = CAEngine.getInstance();
-        CertificateRepository cr = engine.getCertificateRepository();
-
-        String challengePassword =
-                request.getExtDataInString(CAService.CHALLENGE_PHRASE);
-
-        X509CertImpl[] certs = new X509CertImpl[certinfos.length];
-        String rid = request.getRequestId().toString();
-        int i;
-
-        for (i = 0; i < certinfos.length; i++) {
-            try {
-                certs[i] = mService.issueX509Cert(rid, certinfos[i]);
-            } catch (EBaseException e) {
-                logger.error(CMS.getLogMessage("CMSCORE_CA_ISSUE_ERROR", Integer.toString(i), rid, e.toString()), e);
-                throw e;
-            }
-        }
-        String crmfReqId = request.getExtDataInString(Request.CRMF_REQID);
-        EBaseException ex = null;
-
-        for (i = 0; i < certs.length; i++) {
-            try {
-                mService.storeX509Cert(rid, certs[i], crmfReqId, challengePassword);
-            } catch (EBaseException e) {
-                String message = CMS.getLogMessage("CMSCORE_CA_STORE_ERROR", Integer.toString(i), rid, e.toString());
-                logger.warn(message, e);
-                ex = e; // save to throw later.
-                break;
-            }
-        }
-        if (ex != null) {
-            for (int j = 0; j < i; j++) {
-                // delete the stored cert records from the database.
-                // we issue all or nothing.
-                BigInteger serialNo =
-                        ((X509Certificate) certs[i]).getSerialNumber();
-
-                try {
-                    cr.deleteCertificateRecord(serialNo);
-                } catch (EBaseException e) {
-                    logger.warn(CMS.getLogMessage("CMSCORE_CA_DELETE_CERT_ERROR", serialNo.toString(), e.toString()), e);
-                }
-            }
-            throw ex;
-        }
-
-        request.setExtData(Request.ISSUED_CERTS, certs);
-
-        return true;
-    }
-}
-
-class serviceRenewal implements IServant {
-
-    public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(serviceRenewal.class);
-
-    private CAService mService;
-
-    public serviceRenewal(CAService service) {
-        mService = service;
-    }
-
-    @Override
-    public boolean service(Request request)
-            throws EBaseException {
-        // XXX if one fails should all fail ? - can't backtrack.
-        X509CertInfo certinfos[] =
-                request.getExtDataInCertInfoArray(Request.CERT_INFO);
-
-        if (certinfos == null || certinfos[0] == null) {
-            logger.error(CMS.getLogMessage("CMSCORE_CA_CERT_REQUEST_NOT_FOUND", request.getRequestId().toString()));
-            throw new ECAException(
-                    CMS.getUserMessage("CMS_CA_MISSING_INFO_IN_RENEWREQ"));
-        }
-
-        CAEngine engine = CAEngine.getInstance();
-        CertificateRepository cr = engine.getCertificateRepository();
-
-        X509CertImpl issuedCerts[] = new X509CertImpl[certinfos.length];
-
-        for (int j = 0; j < issuedCerts.length; j++)
-            issuedCerts[j] = null;
-        String svcerrors[] = new String[certinfos.length];
-
-        for (int k = 0; k < svcerrors.length; k++)
-            svcerrors[k] = null;
-        String rid = request.getRequestId().toString();
-
-        for (int i = 0; i < certinfos.length; i++) {
-            try {
-                // get old serial number.
-                SerialNumber serialnum = null;
-
-                try {
-                    CertificateSerialNumber serialno = (CertificateSerialNumber)
-                            certinfos[i].get(X509CertInfo.SERIAL_NUMBER);
-
-                    if (serialno == null) {
-                        logger.error(CMS.getLogMessage("CMSCORE_CA_NULL_SERIAL_NUMBER"));
-                        throw new ECAException(
-                                CMS.getUserMessage("CMS_CA_MISSING_INFO_IN_RENEWREQ"));
-                    }
-                    serialnum = (SerialNumber)
-                            serialno.get(CertificateSerialNumber.NUMBER);
-
-                } catch (IOException e) {
-                    String message = CMS.getLogMessage("CMSCORE_CA_ERROR_GET_CERT", e.toString());
-                    logger.error(message, e);
-                    throw new ECAException(
-                            CMS.getUserMessage("CMS_CA_MISSING_INFO_IN_RENEWREQ"));
-
-                } catch (CertificateException e) {
-                    String message = CMS.getLogMessage("CMSCORE_CA_ERROR_GET_CERT", e.toString());
-                    logger.error(message, e);
-                    throw new ECAException(
-                            CMS.getUserMessage("CMS_CA_MISSING_INFO_IN_RENEWREQ"));
-                }
-
-                if (serialnum == null) {
-                    logger.error(CMS.getLogMessage("CMSCORE_CA_ERROR_GET_CERT", ""));
-                    throw new ECAException(
-                            CMS.getUserMessage("CMS_CA_MISSING_INFO_IN_RENEWREQ"));
-                }
-                BigInt serialnumBigInt = serialnum.getNumber();
-                BigInteger oldSerialNo = serialnumBigInt.toBigInteger();
-
-                // get cert record
-                CertRecord certRecord = cr.readCertificateRecord(oldSerialNo);
-
-                if (certRecord == null) {
-                    logger.error(CMS.getLogMessage("CMSCORE_CA_NOT_FROM_CA", oldSerialNo.toString()));
-                    svcerrors[i] = new ECAException(
-                            CMS.getUserMessage("CMS_CA_CANT_FIND_CERT_SERIAL",
-                                    oldSerialNo.toString())).toString();
-                    continue;
-                }
-
-                // check if cert has been revoked.
-                String certStatus = certRecord.getStatus();
-
-                if (certStatus.equals(CertRecord.STATUS_REVOKED) ||
-                        certStatus.equals(CertRecord.STATUS_REVOKED_EXPIRED)) {
-                    logger.error(CMS.getLogMessage("CMSCORE_CA_RENEW_REVOKED", oldSerialNo.toString()));
-                    svcerrors[i] = new ECAException(
-                            CMS.getUserMessage("CMS_CA_CANNOT_RENEW_REVOKED_CERT",
-                                    "0x" + oldSerialNo.toString(16))).toString();
-                    continue;
-                }
-
-                // check if cert has already been renewed.
-                MetaInfo metaInfo = certRecord.getMetaInfo();
-
-                if (metaInfo != null) {
-                    String renewed = (String) metaInfo.get(CertRecord.META_RENEWED_CERT);
-
-                    if (renewed != null) {
-                        BigInteger serial = new BigInteger(renewed);
-                        X509CertImpl cert = cr.getX509Certificate(serial);
-
-                        if (cert == null) {
-                            // something wrong
-                            logger.error(CMS.getLogMessage("CMSCORE_CA_MISSING_RENEWED", serial.toString()));
-                            svcerrors[i] = new ECAException(
-                                    CMS.getUserMessage("CMS_CA_ERROR_GETTING_RENEWED_CERT",
-                                            oldSerialNo.toString(), serial.toString())).toString();
-                            continue;
-                        }
-                        // get cert record
-                        CertRecord cRecord = cr.readCertificateRecord(serial);
-
-                        if (cRecord == null) {
-                            logger.error(CMS.getLogMessage("CMSCORE_CA_NOT_FROM_CA", serial.toString()));
-                            svcerrors[i] = new ECAException(
-                                    CMS.getUserMessage("CMS_CA_CANT_FIND_CERT_SERIAL",
-                                            serial.toString())).toString();
-                            continue;
-                        }
-                        // Check renewed certificate already REVOKED or EXPIRED
-                        String status = cRecord.getStatus();
-
-                        if (status.equals(CertRecord.STATUS_REVOKED) ||
-                                status.equals(CertRecord.STATUS_REVOKED_EXPIRED)) {
-                            logger.debug("It is already revoked or Expired !!!");
-                        } // it is still new ... So just return this certificate to user
-                        else {
-                            logger.debug("It is still new !!!");
-                            issuedCerts[i] = cert;
-                            continue;
-                        }
-                    }
-                }
-
-                // issue the cert.
-                issuedCerts[i] =
-                        mService.issueX509Cert(rid, certinfos[i], true, oldSerialNo);
-                mService.storeX509Cert(rid, issuedCerts[i], true, oldSerialNo);
-            } catch (ECAException e) {
-                svcerrors[i] = e.toString();
-                logger.warn(CMS.getLogMessage("CMSCORE_CA_CANNOT_RENEW", Integer.toString(i), request
-                        .getRequestId().toString()), e);
-            }
-        }
-
-        // always set issued certs regardless of error.
-        request.setExtData(Request.ISSUED_CERTS, issuedCerts);
-
-        // set and throw error if any.
-        int l;
-
-        for (l = svcerrors.length - 1; l >= 0 && svcerrors[l] == null; l--)
-            ;
-        if (l >= 0) {
-            request.setExtData(Request.SVCERRORS, svcerrors);
-            logger.error(CMS.getLogMessage("CMSCORE_CA_NO_RENEW", request.getRequestId().toString()));
-            throw new ECAException(CMS.getUserMessage("CMS_CA_RENEW_FAILED"));
-        }
-        return true;
-    }
-}
-
-class getCertsForChallenge implements IServant {
-
-    public getCertsForChallenge(CAService service) {
-    }
-
-    @Override
-    public boolean service(Request request)
-            throws EBaseException {
-
-        CAEngine engine = CAEngine.getInstance();
-        CertificateRepository cr = engine.getCertificateRepository();
-
-        BigInteger[] serialNoArray =
-                request.getExtDataInBigIntegerArray(CAService.SERIALNO_ARRAY);
-        if (serialNoArray == null) {
-            throw new ECAException(CMS.getLogMessage("CMS_CA_MISSING_SERIAL_NUMBER"));
-        }
-        X509CertImpl[] certs = new X509CertImpl[serialNoArray.length];
-
-        for (int i = 0; i < serialNoArray.length; i++) {
-            certs[i] = cr.getX509Certificate(serialNoArray[i]);
-        }
-        request.setExtData(Request.OLD_CERTS, certs);
-        return true;
-    }
-}
-
-class getCertStatus implements IServant {
-
-    public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(getCertStatus.class);
-
-    private CertificateAuthority mCA;
-    private CAService mService;
-
-    public getCertStatus(CAService service) {
-        mService = service;
-        mCA = mService.getCA();
-    }
-
-    @Override
-    public boolean service(Request request) throws EBaseException {
-        BigInteger serialno = request.getExtDataInBigInteger("serialNumber");
-        String issuerDN = request.getExtDataInString("issuerDN");
-
-        CAEngine engine = CAEngine.getInstance();
-        CertificateRepository certDB = engine.getCertificateRepository();
-
-        String status = null;
-
-        if (serialno != null) {
-            CertRecord record = null;
-
-            try {
-                record = certDB.readCertificateRecord(serialno);
-            } catch (EBaseException ee) {
-                logger.warn(ee.toString());
-            }
-
-            if (record != null) {
-                status = record.getStatus();
-                if (status.equals("VALID")) {
-                    X509CertImpl cacert = mCA.getCACert();
-                    Principal p = cacert.getSubjectName();
-
-                    if (!p.toString().equals(issuerDN)) {
-                        status = "INVALIDCERTROOT";
-                    }
-                }
-            }
-        }
-
-        request.setExtData(Request.CERT_STATUS, status);
-        return true;
-    }
-}
-
-class serviceCheckChallenge implements IServant {
-
-    public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(serviceCheckChallenge.class);
-
-    private MessageDigest mSHADigest = null;
-
-    public serviceCheckChallenge(CAService service) {
-        try {
-            mSHADigest = MessageDigest.getInstance("SHA-256");
-        } catch (NoSuchAlgorithmException e) {
-            logger.warn(CMS.getLogMessage("OPERATION_ERROR", e.toString()), e);
-        }
-    }
-
-    @Override
-    public boolean service(Request request)
-            throws EBaseException {
-        // note: some request attributes used below are set in
-        // authentication/ChallengePhraseAuthentication.java :(
-        BigInteger serialno = request.getExtDataInBigInteger("serialNumber");
-        String pwd = request.getExtDataInString(
-                CAService.CHALLENGE_PHRASE);
-
-        CAEngine engine = CAEngine.getInstance();
-        CertificateRepository certDB = engine.getCertificateRepository();
-
-        BigInteger[] bigIntArray = null;
-
-        if (serialno != null) {
-            CertRecord record = null;
-
-            try {
-                record = certDB.readCertificateRecord(serialno);
-            } catch (EBaseException ee) {
-                logger.warn(ee.toString());
-            }
-            if (record != null) {
-                String status = record.getStatus();
-
-                if (status.equals("VALID")) {
-                    boolean samepwd = compareChallengePassword(record, pwd);
-
-                    if (samepwd) {
-                        bigIntArray = new BigInteger[1];
-                        bigIntArray[0] = record.getSerialNumber();
-                    }
-                } else {
-                    bigIntArray = new BigInteger[0];
-                }
-            } else
-                bigIntArray = new BigInteger[0];
-        } else {
-            String subjectName = request.getExtDataInString("subjectName");
-
-            if (subjectName != null) {
-                String filter = "(&(x509cert.subject=" + subjectName + ")(certStatus=VALID))";
-                CertRecordList list = certDB.findCertRecordsInList(filter, null, 10);
-                int size = list.getSize();
-                Enumeration<CertRecord> en = list.getCertRecords(0, size - 1);
-
-                if (!en.hasMoreElements()) {
-                    bigIntArray = new BigInteger[0];
-                } else {
-                    Vector<BigInteger> idv = new Vector<>();
-
-                    while (en.hasMoreElements()) {
-                        CertRecord record = en.nextElement();
-                        boolean samepwd = compareChallengePassword(record, pwd);
-
-                        if (samepwd) {
-                            BigInteger id = record.getSerialNumber();
-
-                            idv.addElement(id);
-                        }
-                    }
-                    bigIntArray = new BigInteger[idv.size()];
-                    idv.copyInto(bigIntArray);
-                }
-            }
-        }
-
-        if (bigIntArray == null)
-            bigIntArray = new BigInteger[0];
-
-        request.setExtData(CAService.SERIALNO_ARRAY, bigIntArray);
-        return true;
-    }
-
-    private boolean compareChallengePassword(CertRecord record, String pwd)
-            throws EBaseException {
-        MetaInfo metaInfo = (MetaInfo) record.get(CertRecord.ATTR_META_INFO);
-
-        if (metaInfo == null) {
-            throw new EBaseException(CMS.getUserMessage("CMS_BASE_INVALID_ATTRIBUTE", "metaInfo"));
-        }
-
-        String hashpwd = hashPassword(pwd);
-
-        // got metaInfo
-        String challengeString =
-                (String) metaInfo.get(CertRecord.META_CHALLENGE_PHRASE);
-
-        return challengeString.equals(hashpwd);
-    }
-
-    private String hashPassword(String pwd) {
-        String salt = "lala123";
-        byte[] pwdDigest = mSHADigest.digest((salt + pwd).getBytes());
-        String b64E = Utils.base64encode(pwdDigest, true);
-
-        return "{SHA-256}" + b64E;
-    }
-}
-
-class serviceRevoke implements IServant {
-
-    public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(serviceRevoke.class);
-
-    private CAService mService;
-
-    public serviceRevoke(CAService service) {
-        mService = service;
-    }
-
-    @Override
-    public boolean service(Request request)
-            throws EBaseException {
-        boolean sendStatus = true;
-        // XXX Need to think passing as array.
-        // XXX every implemented according to servlet.
-        RevokedCertImpl crlentries[] =
-                request.getExtDataInRevokedCertArray(Request.CERT_INFO);
-
-        if (crlentries == null ||
-                crlentries.length == 0 ||
-                crlentries[0] == null) {
-            // XXX should this be an error ?
-            logger.error(CMS.getLogMessage("CMSCORE_CA_CRL_NOT_FOUND", request.getRequestId().toString()));
-            throw new ECAException(CMS.getUserMessage("CMS_CA_MISSING_INFO_IN_REVREQ"));
-        }
-
-        RevokedCertImpl revokedCerts[] =
-                new RevokedCertImpl[crlentries.length];
-        String svcerrors[] = null;
-
-        for (int i = 0; i < crlentries.length; i++) {
-            try {
-                mService.revokeCert(crlentries[i], request.getRequestId().toString());
-                revokedCerts[i] = crlentries[i];
-            } catch (ECAException e) {
-                logger.error(CMS.getLogMessage("CMSCORE_CA_CANNOT_REVOKE", Integer.toString(i), request
-                        .getRequestId().toString(), e.toString()), e);
-                revokedCerts[i] = null;
-                if (svcerrors == null) {
-                    svcerrors = new String[revokedCerts.length];
-                }
-                svcerrors[i] = e.toString();
-            }
-        }
-
-        // #605941 - request.get(Request.CERT_INFO) store exact same thing
-        // request.set(Request.REVOKED_CERTS, revokedCerts);
-
-        // if clone ca, send revoked cert records to CLA
-        if (CAService.mCLAConnector != null) {
-            logger.debug(CMS.getLogMessage("CMSCORE_CA_CLONE_READ_REVOKED"));
-            BigInteger revokedCertIds[] =
-                    new BigInteger[revokedCerts.length];
-
-            for (int i = 0; i < revokedCerts.length; i++) {
-                revokedCertIds[i] = revokedCerts[i].getSerialNumber();
-            }
-            request.deleteExtData(Request.CERT_INFO);
-            request.deleteExtData(Request.OLD_CERTS);
-            request.setExtData(Request.REVOKED_CERT_RECORDS, revokedCertIds);
-
-            logger.debug(CMS.getLogMessage("CMSCORE_CA_CLONE_READ_REVOKED_CONNECTOR"));
-
-            request.setRequestType(Request.CLA_CERT4CRL_REQUEST);
-            sendStatus = CAService.mCLAConnector.send(request);
-            if (sendStatus && request.getExtDataInString(Request.ERROR) != null) {
-                request.setExtData(Request.RESULT, Request.RES_SUCCESS);
-                request.deleteExtData(Request.ERROR);
-            } else {
-                request.setExtData(Request.RESULT,
-                        Request.RES_ERROR);
-                request.setExtData(Request.ERROR,
-                        new ECAException(CMS.getUserMessage("CMS_CA_SEND_CLA_REQUEST")));
-                return sendStatus;
-            }
-            if (request.getExtDataInString(Request.ERROR) != null) {
-                return sendStatus;
-            }
-        }
-
-        if (svcerrors != null) {
-            request.setExtData(Request.SVCERRORS, svcerrors);
-            throw new ECAException(CMS.getUserMessage("CMS_CA_REVOKE_FAILED"));
-        }
-
-        logger.debug("serviceRevoke sendStatus=" + sendStatus);
-
-        return sendStatus;
-    }
-}
-
-class serviceUnrevoke implements IServant {
-
-    public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(serviceUnrevoke.class);
-
-    private CAService mService;
-
-    public serviceUnrevoke(CAService service) {
-        mService = service;
-    }
-
-    @Override
-    public boolean service(Request request)
-            throws EBaseException {
-        boolean sendStatus = true;
-        BigInteger oldSerialNo[] =
-                request.getExtDataInBigIntegerArray(Request.OLD_SERIALS);
-
-        if (oldSerialNo == null || oldSerialNo.length < 1) {
-            logger.error(CMS.getLogMessage("CMSCORE_CA_UNREVOKE_MISSING_SERIAL"));
-            throw new ECAException(
-                    CMS.getUserMessage("CMS_CA_MISSING_SERIAL_NUMBER"));
-        }
-
-        CAEngine engine = CAEngine.getInstance();
-        CertificateRepository cr = engine.getCertificateRepository();
-
-        String svcerrors[] = null;
-        boolean needOldCerts = false;
-        X509CertImpl oldCerts[] = request.getExtDataInCertArray(Request.OLD_CERTS);
-
-        if (oldCerts == null || oldCerts.length < 1) {
-            needOldCerts = true;
-            oldCerts = new X509CertImpl[oldSerialNo.length];
-        }
-
-        for (int i = 0; i < oldSerialNo.length; i++) {
-            try {
-                if (oldSerialNo[i].compareTo(new BigInteger("0")) < 0) {
-                    logger.error(CMS.getLogMessage("CMSCORE_CA_UNREVOKE_MISSING_SERIAL"));
-                    throw new ECAException(
-                            CMS.getUserMessage("CMS_CA_MISSING_SERIAL_NUMBER"));
-                }
-                if (needOldCerts) {
-                    CertRecord certRec = cr.readCertificateRecord(oldSerialNo[i]);
-
-                    oldCerts[i] = certRec.getCertificate();
-                }
-                mService.unrevokeCert(oldSerialNo[i], request.getRequestId().toString());
-            } catch (ECAException e) {
-                logger.warn(CMS.getLogMessage("CMSCORE_CA_UNREVOKE_FAILED", oldSerialNo[i].toString(),
-                        request.getRequestId().toString()), e);
-                if (svcerrors == null) {
-                    svcerrors = new String[oldSerialNo.length];
-                }
-                svcerrors[i] = e.toString();
-            }
-        }
-
-        // if clone ca, send unrevoked cert serials to CLA
-        if (CAService.mCLAConnector != null) {
-            request.setRequestType(Request.CLA_UNCERT4CRL_REQUEST);
-            sendStatus = CAService.mCLAConnector.send(request);
-            if (sendStatus && request.getExtDataInString(Request.ERROR) != null) {
-                request.setExtData(Request.RESULT, Request.RES_SUCCESS);
-                request.deleteExtData(Request.ERROR);
-            } else {
-                request.setExtData(Request.RESULT,
-                        Request.RES_ERROR);
-                request.setExtData(Request.ERROR,
-                        new ECAException(CMS.getUserMessage("CMS_CA_SEND_CLA_REQUEST")));
-                return sendStatus;
-            }
-
-        }
-
-        if (needOldCerts) {
-            request.setExtData(Request.OLD_CERTS, oldCerts);
-        }
-
-        if (svcerrors != null) {
-            request.setExtData(Request.SVCERRORS, svcerrors);
-            throw new ECAException(CMS.getUserMessage("CMS_CA_UNREVOKE_FAILED"));
-        }
-
-        return sendStatus;
-    }
-}
-
-class serviceGetCAChain implements IServant {
-
-    public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(serviceGetCAChain.class);
-
-    private CertificateAuthority mCA;
-    private CAService mService;
-
-    public serviceGetCAChain(CAService service) {
-        mService = service;
-        mCA = mService.getCA();
-    }
-
-    @Override
-    public boolean service(Request request) throws EBaseException {
-        CertificateChain certChain = mCA.getCACertChain();
-        ByteArrayOutputStream certChainOut = new ByteArrayOutputStream();
-        try {
-            certChain.encode(certChainOut);
-        } catch (IOException e) {
-            logger.error(e.toString(), e);
-            throw new EBaseException(e.toString(), e);
-        }
-        request.setExtData(Request.CACERTCHAIN, certChainOut.toByteArray());
-        return true;
-    }
-}
-
-class serviceGetCRL implements IServant {
-
-    public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(serviceGetCRL.class);
-
-    public serviceGetCRL(CAService service) {
-    }
-
-    @Override
-    public boolean service(Request request)
-            throws EBaseException {
-        try {
-            CAEngine engine = CAEngine.getInstance();
-            CRLRepository crlRepository = engine.getCRLRepository();
-
-            CRLIssuingPointRecord crlRec = crlRepository.readCRLIssuingPointRecord(CertificateAuthority.PROP_MASTER_CRL);
-            X509CRLImpl crl = new X509CRLImpl(crlRec.getCRL());
-
-            request.setExtData(Request.CRL, crl.getEncoded());
-
-        } catch (EBaseException e) {
-            logger.error(CMS.getLogMessage("CMSCORE_CA_GETCRL_FIND_CRL"), e);
-            throw new ECAException(
-                    CMS.getUserMessage("CMS_CA_CRL_ISSUEPT_NOT_FOUND", e.toString()), e);
-
-        } catch (CRLException e) {
-            logger.error(CMS.getLogMessage("CMSCORE_CA_GETCRL_INST_CRL", CertificateAuthority.PROP_MASTER_CRL), e);
-            throw new ECAException(
-                    CMS.getUserMessage("CMS_CA_CRL_ISSUEPT_NOGOOD", CertificateAuthority.PROP_MASTER_CRL), e);
-
-        } catch (X509ExtensionException e) {
-            logger.error(CMS.getLogMessage("CMSCORE_CA_GETCRL_NO_ISSUING_REC"), e);
-            throw new ECAException(
-                    CMS.getUserMessage("CMS_CA_CRL_ISSUEPT_EXT_NOGOOD",
-                            CertificateAuthority.PROP_MASTER_CRL), e);
-        }
-        return true;
-    }
-}
-
-class serviceGetRevocationInfo implements IServant {
-
-    public serviceGetRevocationInfo(CAService service) {
-    }
-
-    @Override
-    public boolean service(Request request)
-            throws EBaseException {
-
-        CAEngine engine = CAEngine.getInstance();
-        CertificateRepository certDB = engine.getCertificateRepository();
-
-        Enumeration<String> enum1 = request.getExtDataKeys();
-
-        while (enum1.hasMoreElements()) {
-            String name = enum1.nextElement();
-            RevocationInfo info = null;
-            if (name.equals(Request.ISSUED_CERTS)) {
-                X509CertImpl certsToCheck[] =
-                        request.getExtDataInCertArray(Request.ISSUED_CERTS);
-                if (certsToCheck != null) {
-                    info = certDB.isCertificateRevoked(certsToCheck[0]);
-                }
-                if (info != null) {
-                    RevokedCertImpl revokedCerts[] = new RevokedCertImpl[1];
-                    RevokedCertImpl revokedCert = new RevokedCertImpl(
-                            certsToCheck[0].getSerialNumber(),
-                            info.getRevocationDate(),
-                            info.getCRLEntryExtensions());
-
-                    revokedCerts[0] = revokedCert;
-                    request.setExtData(Request.REVOKED_CERTS, revokedCerts);
-                }
-            }
-        }
-        return true;
-    }
-}
-
-class serviceGetCertificates implements IServant {
-
-    public serviceGetCertificates(CAService service) {
-    }
-
-    @Override
-    public boolean service(Request request)
-            throws EBaseException {
-
-        CAEngine engine = CAEngine.getInstance();
-        CertificateRepository certDB = engine.getCertificateRepository();
-
-        Enumeration<String> enum1 = request.getExtDataKeys();
-
-        while (enum1.hasMoreElements()) {
-            String name = enum1.nextElement();
-
-            if (name.equals(Request.CERT_FILTER)) {
-                String filter = request.getExtDataInString(Request.CERT_FILTER);
-                X509CertImpl[] certs = certDB.getX509Certificates(filter);
-
-                if (certs != null) {
-                    request.setExtData(Request.OLD_CERTS, certs);
-                }
-            }
-        }
-        return true;
-    }
-}
-
-class serviceCert4Crl implements IServant {
-
-    public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(serviceCert4Crl.class);
-
-    public serviceCert4Crl(CAService service) {
-    }
-
-    @Override
-    public boolean service(Request request)
-            throws EBaseException {
-        // XXX Need to think passing as array.
-        // XXX every implemented according to servlet.
-        BigInteger revokedCertIds[] = request.getExtDataInBigIntegerArray(
-                Request.REVOKED_CERT_RECORDS);
-        if (revokedCertIds == null ||
-                revokedCertIds.length == 0) {
-            logger.error(CMS.getLogMessage("CMSCORE_CA_CERT4CRL_NO_ENTRY", request.getRequestId().toString()));
-            throw new ECAException(CMS.getUserMessage("CMS_CA_MISSING_INFO_IN_CLAREQ"));
-        }
-
-        CAEngine engine = CAEngine.getInstance();
-        CertificateRepository cr = engine.getCertificateRepository();
-
-        CertRecord revokedCertRecs[] = new CertRecord[revokedCertIds.length];
-        for (int i = 0; i < revokedCertIds.length; i++) {
-            revokedCertRecs[i] = cr.readCertificateRecord(revokedCertIds[i]);
-        }
-
-        if (revokedCertRecs == null ||
-                revokedCertRecs.length == 0 ||
-                revokedCertRecs[0] == null) {
-            // XXX should this be an error ?
-            logger.error(CMS.getLogMessage("CMSCORE_CA_CERT4CRL_NO_ENTRY", request.getRequestId().toString()));
-            throw new ECAException(CMS.getUserMessage("CMS_CA_MISSING_INFO_IN_CLAREQ"));
-        }
-
-        CertRecord recordedCerts[] =
-                new CertRecord[revokedCertRecs.length];
-        String svcerrors[] = null;
-
-        for (int i = 0; i < revokedCertRecs.length; i++) {
-            try {
-                // for CLA, record it into cert repost
-                cr.addRevokedCertRecord(revokedCertRecs[i]);
-                //				mService.revokeCert(crlentries[i]);
-                recordedCerts[i] = revokedCertRecs[i];
-
-                // inform all CRLIssuingPoints about revoked certificate
-
-                for (CRLIssuingPoint ip : engine.getCRLIssuingPoints()) {
-                    // form RevokedCertImpl
-                    RevokedCertImpl rci =
-                            new RevokedCertImpl(revokedCertRecs[i].getSerialNumber(),
-                                    revokedCertRecs[i].getRevokedOn());
-
-                    if (ip != null) {
-                        ip.addRevokedCert(revokedCertRecs[i].getSerialNumber(), rci);
-                    }
-                }
-
-            } catch (ECAException e) {
-                logger.warn(CMS.getLogMessage("CMSCORE_CA_CERT4CRL_NO_REC", Integer.toString(i),
-                        request.getRequestId().toString(), e.toString()), e);
-                recordedCerts[i] = null;
-                if (svcerrors == null) {
-                    svcerrors = new String[recordedCerts.length];
-                }
-                svcerrors[i] = e.toString();
-            }
-        }
-        //need to record which gets recorded and which failed...cfu
-        //		request.set(Request.REVOKED_CERTS, revokedCerts);
-        if (svcerrors != null) {
-            request.setExtData(Request.SVCERRORS, svcerrors);
-            throw new ECAException(CMS.getUserMessage("CMS_CA_CERT4CRL_FAILED"));
-        }
-
-        return true;
-    }
-}
-
-class serviceUnCert4Crl implements IServant {
-
-    public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(serviceUnCert4Crl.class);
-
-    public serviceUnCert4Crl(CAService service) {
-    }
-
-    @Override
-    public boolean service(Request request)
-            throws EBaseException {
-        BigInteger oldSerialNo[] =
-                request.getExtDataInBigIntegerArray(Request.OLD_SERIALS);
-
-        if (oldSerialNo == null || oldSerialNo.length < 1) {
-            logger.error(CMS.getLogMessage("CMSCORE_CA_UNREVOKE_MISSING_SERIAL"));
-            throw new ECAException(
-                    CMS.getUserMessage("CMS_CA_MISSING_SERIAL_NUMBER"));
-        }
-
-        CAEngine engine = CAEngine.getInstance();
-        CertificateRepository cr = engine.getCertificateRepository();
-
-        String svcerrors[] = null;
-
-        for (int i = 0; i < oldSerialNo.length; i++) {
-            try {
-                cr.deleteCertificateRecord(oldSerialNo[i]);
-
-                // inform all CRLIssuingPoints about unrevoked certificate
-
-                for (CRLIssuingPoint ip : engine.getCRLIssuingPoints()) {
-                    if (ip != null) {
-                        ip.addUnrevokedCert(oldSerialNo[i]);
-                    }
-                }
-            } catch (EBaseException e) {
-                logger.warn(CMS.getLogMessage("CMSCORE_CA_DELETE_CERT_ERROR", oldSerialNo[i].toString(), e.toString()), e);
-                if (svcerrors == null) {
-                    svcerrors = new String[oldSerialNo.length];
-                }
-                svcerrors[i] = e.toString();
-            }
-
-        }
-
-        if (svcerrors != null) {
-            request.setExtData(Request.SVCERRORS, svcerrors);
-            throw new ECAException(CMS.getUserMessage("CMS_CA_UNCERT4CRL_FAILED"));
-        }
-
-        return true;
     }
 }

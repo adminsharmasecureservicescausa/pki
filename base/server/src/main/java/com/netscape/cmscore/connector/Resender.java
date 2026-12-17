@@ -18,6 +18,7 @@
 package com.netscape.cmscore.connector;
 
 import java.io.IOException;
+import java.util.Collection;
 import java.util.Enumeration;
 import java.util.Vector;
 import java.util.concurrent.Executors;
@@ -25,16 +26,14 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 
-import org.dogtagpki.server.PKIClientSocketListener;
-
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.request.RequestId;
 import com.netscape.certsrv.request.RequestStatus;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.request.Request;
-import com.netscape.cmscore.request.RequestList;
 import com.netscape.cmscore.request.RequestQueue;
+import com.netscape.cmscore.request.RequestRecord;
 import com.netscape.cmscore.request.RequestRepository;
 import com.netscape.cmsutil.http.JssSSLSocketFactory;
 
@@ -50,6 +49,7 @@ public class Resender implements Runnable {
 
     public static final int MINUTE = 60;
 
+    protected CMSEngine engine;
     protected RequestRepository requestRepository;
     RequestQueue mQueue;
     protected RemoteAuthority mDest;
@@ -73,9 +73,6 @@ public class Resender implements Runnable {
             String nickName,
             String clientCiphers,
             RemoteAuthority dest) {
-        CMSEngine engine = CMS.getCMSEngine();
-        requestRepository = engine.getRequestRepository();
-        mQueue = engine.getRequestQueue();
         mDest = dest;
         mNickName = nickName;
         mClientCiphers = clientCiphers;
@@ -86,9 +83,6 @@ public class Resender implements Runnable {
             String clientCiphers,
             RemoteAuthority dest,
             int interval) {
-        CMSEngine engine = CMS.getCMSEngine();
-        requestRepository = engine.getRequestRepository();
-        mQueue = engine.getRequestQueue();
         mDest = dest;
         mNickName = nickName;
         mClientCiphers = clientCiphers;
@@ -96,14 +90,26 @@ public class Resender implements Runnable {
             mInterval = interval; // interval specified in seconds.
     }
 
-    // must be done after a subsystem 'start' so queue is initialized.
-    private void initRequests() {
-        // get all requests in mAuthority that are still pending.
-        RequestList list =
-                mQueue.listRequestsByStatus(RequestStatus.SVC_PENDING);
+    public CMSEngine getCMSEngine() {
+        return engine;
+    }
 
-        while (list != null && list.hasMoreElements()) {
-            RequestId rid = list.nextRequestId();
+    public void setCMSEngine(CMSEngine engine) {
+        this.engine = engine;
+    }
+
+    public void init() {
+        requestRepository = engine.getRequestRepository();
+        mQueue = engine.getRequestQueue();
+    }
+
+    // must be done after a subsystem 'start' so queue is initialized.
+    private void initRequests() throws EBaseException {
+        // get all requests in mAuthority that are still pending.
+        Collection<RequestRecord> records = mQueue.listRequestsByStatus(RequestStatus.SVC_PENDING);
+
+        for (RequestRecord record : records) {
+            RequestId rid = record.getRequestId();
             logger.debug("added request Id " + rid + " in init to resend queue.");
             // note these are added as strings
             mRequestIds.addElement(rid.toString());
@@ -139,17 +145,26 @@ public class Resender implements Runnable {
 
     @Override
     public void run() {
-        CMSEngine engine = CMS.getCMSEngine();
+        try {
+            runImpl();
+        } catch (Exception e) {
+            logger.error("Resender: " + e.getMessage(), e);
+        }
+    }
+
+    public void runImpl() throws Exception {
         if (! engine.isInRunningState())
             return;
 
         if (! connected) {
             logger.debug("Connecting ...");
-            PKIClientSocketListener sockListener = new PKIClientSocketListener();
             JssSSLSocketFactory factory = new JssSSLSocketFactory(mNickName, mClientCiphers);
-            factory.addSocketListener(sockListener);
+            factory.addSocketListener(engine.getClientSocketListener());
 
             mConn = new HttpConnection(mDest, factory);
+            mConn.setCMSEngine(engine);
+            mConn.init();
+
             initRequests();
             connected = true;
         }

@@ -19,27 +19,31 @@ package com.netscape.cmscore.request;
 
 import java.math.BigInteger;
 import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Date;
 import java.util.Hashtable;
+import java.util.Iterator;
+import java.util.Set;
 
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.SessionContext;
-import com.netscape.certsrv.dbs.EDBRecordNotFoundException;
+import com.netscape.certsrv.dbs.DBPagedSearch;
+import com.netscape.certsrv.dbs.DBRecordNotFoundException;
+import com.netscape.certsrv.dbs.DBVirtualList;
 import com.netscape.certsrv.dbs.IDBObj;
-import com.netscape.certsrv.dbs.IDBVirtualList;
 import com.netscape.certsrv.dbs.Modification;
 import com.netscape.certsrv.dbs.ModificationSet;
 import com.netscape.certsrv.request.IRequestVirtualList;
 import com.netscape.certsrv.request.RequestId;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.apps.DatabaseConfig;
 import com.netscape.cmscore.dbs.DBSSession;
 import com.netscape.cmscore.dbs.DBSearchResults;
 import com.netscape.cmscore.dbs.DBSubsystem;
+import com.netscape.cmscore.dbs.RecordPagedList;
 import com.netscape.cmscore.dbs.Repository;
 import com.netscape.cmscore.dbs.RepositoryRecord;
-import com.netscape.cmscore.security.JssSubsystem;
 
 /**
  * TODO: what does this class provide beyond the Repository
@@ -54,7 +58,11 @@ public class RequestRepository extends Repository {
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(RequestRepository.class);
 
     public static final String PROP_REQUEST_ID_GENERATOR = "request.id.generator";
+    public static final String PROP_REQUEST_ID_RADIX = "request.id.radix";
+    public static final String DEFAULT_REQUEST_ID_GENERATOR = "legacy";
+
     public static final String PROP_REQUEST_ID_LENGTH = "request.id.length";
+    public static final int DEFAULT_REQUEST_ID_LENGTH = 128;
 
     protected String filter;
 
@@ -65,8 +73,21 @@ public class RequestRepository extends Repository {
      * @param dbSubsystem
      *            the LDAP database system.
      */
-    public RequestRepository(DBSubsystem dbSubsystem, String filter) {
-        super(dbSubsystem, 10);
+    public RequestRepository(
+            SecureRandom secureRandom,
+            DBSubsystem dbSubsystem,
+            String filter) {
+
+        super(dbSubsystem, DEC);
+        DatabaseConfig dbc = dbSubsystem.getDBConfigStore();
+        try {
+            this.mRadix = dbc.getInteger(PROP_REQUEST_ID_RADIX, DEC);
+            logger.debug("CertificateRepository: number radix {}", this.mRadix);
+
+        } catch (EBaseException ex) {
+            logger.debug("CertificateRepository: error reading number radix config, using default {} for ", HEX);
+        }
+        this.secureRandom = secureRandom;
         this.filter = filter;
     }
 
@@ -81,20 +102,16 @@ public class RequestRepository extends Repository {
         mBaseDN = dbConfig.getRequestDN() + "," + dbSubsystem.getBaseDN();
         logger.debug("RequestRepository: - base DN: " + mBaseDN);
 
-        String value = dbConfig.getString(PROP_REQUEST_ID_GENERATOR, null);
+        String value = dbConfig.getString(PROP_REQUEST_ID_GENERATOR, DEFAULT_REQUEST_ID_GENERATOR);
         logger.debug("RequestRepository: - request ID generator: " + value);
+        setIDGenerator(value);
 
-        if (value != null) {
-            setIDGenerator(value);
-        }
+        if (idGenerator == IDGenerator.RANDOM) {
 
-        if (idGenerator == RANDOM) {
-
-            idLength = dbConfig.getInteger(PROP_REQUEST_ID_LENGTH);
+            idLength = dbConfig.getInteger(PROP_REQUEST_ID_LENGTH, DEFAULT_REQUEST_ID_LENGTH);
             logger.debug("RequestRepository: - request ID length: " + idLength);
-
-            secureRandom = SecureRandom.getInstance("pkcs11prng", "Mozilla-JSS");
-
+        } else if (idGenerator == IDGenerator.LEGACY_2) {
+            initLegacy2Generator();
         } else {
             initLegacyGenerator();
         }
@@ -104,6 +121,41 @@ public class RequestRepository extends Repository {
         RequestRecord.register(dbSubsystem);
     }
 
+    protected void initLegacy2Generator() throws EBaseException {
+        DatabaseConfig dbConfig = dbSubsystem.getDBConfigStore();
+
+        rangeDN = dbConfig.getRequestRangeDN() + "," + dbSubsystem.getBaseDN();
+        logger.debug("RequestRepository: - range DN: " + rangeDN);
+
+        mMinSerialNo = dbConfig.getBigInteger(DatabaseConfig.MIN_REQUEST_NUMBER, null);
+        logger.debug("RequestRepository: - min serial: " + mMinSerialNo);
+
+        mMaxSerialNo = dbConfig.getBigInteger(DatabaseConfig.MAX_REQUEST_NUMBER, null);
+        logger.debug("RequestRepository: - max serial: " + mMaxSerialNo);
+
+        String nextMinSerial = dbConfig.getNextBeginRequestNumber();
+        if (nextMinSerial == null || nextMinSerial.equals("-1")) {
+            mNextMinSerialNo = null;
+        } else {
+            mNextMinSerialNo = dbConfig.getBigInteger(DatabaseConfig.NEXT_MIN_REQUEST_NUMBER, null);
+        }
+        logger.debug("RequestRepository: - next min serial: " + mNextMinSerialNo);
+
+        String nextMaxSerial = dbConfig.getNextEndRequestNumber();
+        if (nextMaxSerial == null || nextMaxSerial.equals("-1")) {
+            mNextMaxSerialNo = null;
+        } else {
+            mNextMaxSerialNo = dbConfig.getBigInteger(DatabaseConfig.NEXT_MAX_REQUEST_NUMBER, null);
+        }
+        logger.debug("RequestRepository: - next max serial: " + mNextMaxSerialNo);
+
+        mLowWaterMarkNo = dbConfig.getBigInteger(DatabaseConfig.REQUEST_LOW_WATER_MARK, null);
+        logger.debug("RequestRepository: - low water mark serial: " + mNextMaxSerialNo);
+
+        mIncrementNo = dbConfig.getBigInteger(DatabaseConfig.REQUEST_INCREMENT, null);
+        logger.debug("RequestRepository: - increment serial: " + mIncrementNo);
+    }
+
     public void initLegacyGenerator() throws Exception {
 
         DatabaseConfig dbConfig = dbSubsystem.getDBConfigStore();
@@ -111,21 +163,18 @@ public class RequestRepository extends Repository {
         rangeDN = dbConfig.getRequestRangeDN() + "," + dbSubsystem.getBaseDN();
         logger.debug("RequestRepository: - range DN: " + rangeDN);
 
-        minSerialName = DBSubsystem.PROP_MIN_REQUEST_NUMBER;
         String minSerial = dbConfig.getBeginRequestNumber();
         if (minSerial != null) {
             mMinSerialNo = new BigInteger(minSerial, mRadix);
         }
         logger.debug("RequestRepository: - min serial: " + mMinSerialNo);
 
-        maxSerialName = DBSubsystem.PROP_MAX_REQUEST_NUMBER;
         String maxSerial = dbConfig.getEndRequestNumber();
         if (maxSerial != null) {
             mMaxSerialNo = new BigInteger(maxSerial, mRadix);
         }
         logger.debug("RequestRepository: - max serial: " + mMaxSerialNo);
 
-        nextMinSerialName = DBSubsystem.PROP_NEXT_MIN_REQUEST_NUMBER;
         String nextMinSerial = dbConfig.getNextBeginRequestNumber();
         if (nextMinSerial == null || nextMinSerial.equals("-1")) {
             mNextMinSerialNo = null;
@@ -134,7 +183,6 @@ public class RequestRepository extends Repository {
         }
         logger.debug("RequestRepository: - next min serial: " + mNextMinSerialNo);
 
-        nextMaxSerialName = DBSubsystem.PROP_NEXT_MAX_REQUEST_NUMBER;
         String nextMaxSerial = dbConfig.getNextEndRequestNumber();
         if (nextMaxSerial == null || nextMaxSerial.equals("-1")) {
             mNextMaxSerialNo = null;
@@ -154,6 +202,75 @@ public class RequestRepository extends Repository {
         }
     }
 
+    public String getNextRangeDN() {
+
+        if (idGenerator == IDGenerator.LEGACY_2) {
+            // store nextRange in range subtree for SSNv2
+            return rangeDN;
+        }
+
+        // store nextRange in repository subtree for SSNv1
+        return super.getNextRangeDN();
+    }
+
+    public void setMinSerialConfig() throws EBaseException {
+
+        DatabaseConfig dbConfig = dbSubsystem.getDBConfigStore();
+        String serial = mMinSerialNo.toString(mRadix);
+        if (mRadix == HEX && idGenerator == IDGenerator.LEGACY_2) {
+           serial = "0x" + serial;
+        }
+        logger.debug("RequestRepository: Setting min serial number: " + serial);
+        dbConfig.setBeginRequestNumber(serial);
+    }
+
+    public void setMaxSerialConfig() throws EBaseException {
+
+        DatabaseConfig dbConfig = dbSubsystem.getDBConfigStore();
+        String serial = mMaxSerialNo.toString(mRadix);
+        if (mRadix == HEX && idGenerator == IDGenerator.LEGACY_2) {
+           serial = "0x" + serial;
+        }
+        logger.debug("RequestRepository: Setting max serial number: " + serial);
+        dbConfig.setEndRequestNumber(serial);
+    }
+
+    public void setNextMinSerialConfig() throws EBaseException {
+
+        DatabaseConfig dbConfig = dbSubsystem.getDBConfigStore();
+
+        if (mNextMinSerialNo == null) {
+            logger.debug("RequestRepository: Removing next min number");
+            dbConfig.removeNextBeginRequestNumber();
+
+        } else {
+            String serial = mNextMinSerialNo.toString(mRadix);
+            if (mRadix == HEX && idGenerator == IDGenerator.LEGACY_2) {
+               serial = "0x" + serial;
+            }
+            logger.debug("RequestRepository: Setting next min number: " + serial);
+            dbConfig.setNextBeginRequestNumber(serial);
+        }
+    }
+
+    public void setNextMaxSerialConfig() throws EBaseException {
+
+        DatabaseConfig dbConfig = dbSubsystem.getDBConfigStore();
+
+        if (mNextMaxSerialNo == null) {
+            logger.debug("RequestRepository: Removing next max number");
+            dbConfig.removeNextEndRequestNumber();
+
+        } else {
+            String serial = mNextMaxSerialNo.toString(mRadix);
+            if (mRadix == HEX && idGenerator == IDGenerator.LEGACY_2) {
+               serial = "0x" + serial;
+            }
+            logger.debug("RequestRepository: Setting next max number: " + serial);
+            dbConfig.setNextEndRequestNumber(serial);
+        }
+    }
+
     public void init(Hashtable<String, String> repositoryConfig) throws Exception {
 
         this.repositoryConfig = repositoryConfig;
@@ -166,21 +283,6 @@ public class RequestRepository extends Repository {
     public RequestId createRequestID() throws EBaseException {
         BigInteger nextSerialNumber = getNextSerialNumber();
         return new RequestId(nextSerialNumber);
-    }
-
-    public RequestId createRequestID(boolean ephemeral) throws EBaseException {
-
-        if (!ephemeral) {
-            return createRequestID();
-        }
-
-        CMSEngine engine = CMS.getCMSEngine();
-        JssSubsystem jssSubsystem = engine.getJSSSubsystem();
-
-        SecureRandom random = jssSubsystem.getRandomNumberGenerator();
-        long id = System.currentTimeMillis() * 10000 + random.nextInt(10000);
-
-        return new RequestId(id);
     }
 
     public Request createRequest(RequestId requestID, String requestType) throws EBaseException {
@@ -214,8 +316,10 @@ public class RequestRepository extends Repository {
 
     public void addRequest(Request request) throws EBaseException {
 
+        Set<String> excludedLdapAttrs = dbSubsystem.getExcludedLdapAttr();
+
         RequestRecord requestRecord = new RequestRecord();
-        requestRecord.add(request);
+        requestRecord.add(request, excludedLdapAttrs);
 
         DBSSession dbs = dbSubsystem.createSession();
 
@@ -242,7 +346,7 @@ public class RequestRepository extends Repository {
         try {
             record = (RequestRecord) dbs.read(name);
 
-        } catch (EDBRecordNotFoundException e) {
+        } catch (DBRecordNotFoundException e) {
             return null;
 
         } finally {
@@ -298,8 +402,10 @@ public class RequestRepository extends Repository {
 
     public void modifyRequest(Request request) throws EBaseException {
 
+        Set<String> excludedLdapAttrs = dbSubsystem.getExcludedLdapAttr();
+
         ModificationSet mods = new ModificationSet();
-        RequestRecord.mod(mods, request);
+        RequestRecord.mod(mods, request, excludedLdapAttrs);
 
         // mods.add(IRequestRecord.ATTR_REQUEST_STATE,
         // Modification.MOD_REPLACE, r.getRequestStatus());
@@ -323,7 +429,24 @@ public class RequestRepository extends Repository {
             dbs.modify(dn, mods);
 
         } catch (EBaseException e) {
-            logger.warn("RequestRepository: " + e.getMessage(), e);
+            logger.error("RequestRepository: " + e.getMessage(), e);
+            throw e;
+
+        } finally {
+            dbs.close();
+        }
+    }
+
+    public void removeRequest(RequestId requestID) throws EBaseException {
+
+        DBSSession dbs = dbSubsystem.createSession();
+
+        try {
+            String name = "cn=" + requestID + "," + mBaseDN;
+            dbs.delete(name);
+
+        } catch (EBaseException e) {
+            logger.error("RequestRepository: " + e.getMessage(), e);
             throw e;
 
         } finally {
@@ -349,63 +472,149 @@ public class RequestRepository extends Repository {
         }
     }
 
-    public RequestList listRequestsByFilter(String filter) throws EBaseException {
+    /**
+     * Finds a list of request records that satisfies the filter.
+     *
+     * The filter should follow RFC1558 LDAP filter syntax.
+     * For example,
+     *
+     * {@code (&(certRecordId=5)(x509Cert.notBefore=934398398))}
+     *
+     * @param filter search filter
+     * @param timeLimit timeout value
+     * @param start first entry to return from the list
+     * @param size max size to return
+     * @return a list of certificates
+     * @exception EBaseException failed to search
+     */
+    public Iterator<RequestRecord> searchRequest(String filter, int timeLimit, int start, int size)
+            throws EBaseException {
 
+        ArrayList<RequestRecord> records = new ArrayList<>();
+        logger.debug("searchRequest: filter {filter}, start {start} and size {size}", filter, start, size);
+        try (DBSSession s = dbSubsystem.createSession()) {
+            DBSearchResults sr  = s.pagedSearch(mBaseDN, filter, start, size, timeLimit);
+            while (sr.hasMoreElements()) {
+                records.add((RequestRecord) sr.nextElement());
+            }
+        }
+        return records.iterator();
+    }
+
+    public Collection<RequestRecord> listRequestsByFilter(String filter) throws EBaseException {
+
+        Collection<RequestRecord> records = new ArrayList<>();
         DBSSession s = dbSubsystem.createSession();
-        DBSearchResults results = null;
 
         try {
-            results = s.search(mBaseDN, filter);
+            DBSearchResults sr = s.search(mBaseDN, filter);
+
+            while (sr.hasMoreElements()) {
+                RequestRecord record = (RequestRecord) sr.nextElement();
+                records.add(record);
+            }
 
         } finally {
             s.close();
         }
 
-        if (results == null) {
-            return null;
-        }
-
-        return new SearchEnumeration(results);
+        return records;
     }
 
-    public RequestList listRequestsByFilter(String filter, int maxSize) throws EBaseException {
+    public Collection<RequestRecord> listRequestsByFilter(String filter, int maxSize) throws EBaseException {
 
+        Collection<RequestRecord> records = new ArrayList<>();
         DBSSession dbs = dbSubsystem.createSession();
-        DBSearchResults results = null;
 
         try {
-            results = dbs.search(mBaseDN, filter, maxSize);
+            DBSearchResults sr = dbs.search(mBaseDN, filter, maxSize);
+
+            while (sr.hasMoreElements()) {
+                RequestRecord record = (RequestRecord) sr.nextElement();
+                records.add(record);
+            }
 
         } finally {
             dbs.close();
         }
 
-        if (results == null) {
-            return null;
-        }
-
-        return new SearchEnumeration(results);
+        return records;
     }
 
-    public RequestList listRequestsByFilter(String filter, int maxSize, int timeLimit) throws EBaseException {
+    public Collection<RequestRecord> listRequestsByFilter(String filter, int maxSize, int timeLimit) throws EBaseException {
 
+        Collection<RequestRecord> records = new ArrayList<>();
         DBSSession dbs = dbSubsystem.createSession();
-        DBSearchResults results = null;
 
         try {
-            results = dbs.search(mBaseDN, filter, maxSize, timeLimit);
+            DBSearchResults sr = dbs.search(mBaseDN, filter, maxSize, timeLimit);
+
+            while (sr.hasMoreElements()) {
+                RequestRecord record = (RequestRecord) sr.nextElement();
+                records.add(record);
+            }
 
         } finally {
             dbs.close();
         }
 
-        if (results == null) {
-            return null;
-        }
-
-        return new SearchEnumeration(results);
+        return records;
     }
 
+    /**
+     * Gets a paginated list of Request entries in this queue.
+     *
+     * @param toID request id to end with
+     * @param filter search filter
+     * @param pageSize page size
+     * @param sortKey the attributes to sort by
+     * @return request list
+     */
+    public RecordPagedList<RequestRecord> getPagedRequestsByFilter(
+            RequestId toID,
+            String filter,
+            int pageSize,
+            String sortKey) throws EBaseException {
+        if (toID != null) {
+            if(!filter.startsWith("(")) {
+                filter = "(" + filter + ")";
+            }
+            filter = "(& (requestID <= " + toID + ")" + filter +")";
+        }
+        return getPagedRequestsByFilter(filter, pageSize, sortKey);
+    }
+
+    /**
+     * Gets a paginated list of Request entries in this queue.
+     *
+     * @param filter search filter
+     * @param pageSize page size
+     * @param sortKey the attributes to sort by
+     * @return request list
+     */
+    public RecordPagedList<RequestRecord> getPagedRequestsByFilter(
+            String filter,
+            int pageSize,
+            String sortKey) throws EBaseException {
+        try(DBSSession session = dbSubsystem.createSession()){
+            DBPagedSearch<RequestRecord> pages;
+            pages = session.createPagedSearch(RequestRecord.class, mBaseDN, filter, null, sortKey);
+            return new RecordPagedList<>(pages);
+        }
+    }
+
+    /**
+     * Gets the total number of request entries.
+     *
+     * @param filter search filter
+     * @return number of entries
+     */
+    public int getTotalRequestsByFilter(
+            String filter) throws EBaseException {
+        try(DBSSession session = dbSubsystem.createSession()){
+            return session.countEntries(RequestRecord.class, mBaseDN, filter, -1);
+        }
+    }
     /**
      * Gets a pageable list of Request entries in this queue. This
      * jumps right to the end of the list.
@@ -416,7 +625,9 @@ public class RequestRepository extends Repository {
      * @param pageSize page size
      * @param sortKey the attributes to sort by
      * @return request list
+     * @deprecated As of release 11.6.0
      */
+    @Deprecated(since = "11.6.0", forRemoval = true)
     public IRequestVirtualList getPagedRequestsByFilter(
             RequestId fromID,
             boolean jumpToEnd,
@@ -425,7 +636,7 @@ public class RequestRepository extends Repository {
             String sortKey) throws EBaseException {
 
         DBSSession session = dbSubsystem.createSession();
-        IDBVirtualList<IDBObj> results;
+        DBVirtualList<IDBObj> results;
 
         try {
             if (fromID == null) {
@@ -472,57 +683,44 @@ public class RequestRepository extends Repository {
     public BigInteger getLastSerialNumberInRange(BigInteger min, BigInteger max) throws EBaseException {
 
         logger.debug("RequestRepository: Getting last serial number in range");
-        logger.debug("RequestRepository: - min: " + min);
-        logger.debug("RequestRepository: - max: " + max);
+        logger.debug("RequestRepository: - min: {}", min);
+        logger.debug("RequestRepository: - max: {}", max);
 
         if (min == null || max == null || min.compareTo(max) >= 0) {
             logger.warn("RequestRepository: Bad upper and lower bound range");
             return null;
         }
 
-        RequestId fromID = new RequestId(max);
-        logger.debug("RequestRepository: - from ID: " + fromID);
+        RequestId toID = new RequestId(max);
+        logger.debug("RequestRepository: - to ID: {}", toID);
+
 
         logger.debug("RequestRepository: Searching for requests");
-        ListEnumeration recList = (ListEnumeration) getPagedRequestsByFilter(
-                fromID,
-                false,
-                filter,
-                5 * -1,
-                "requestId");
-
-        int size = recList.getSize();
-        logger.debug("RequestRepository: - size: " + size);
-
-        int ltSize = recList.getSizeBeforeJumpTo();
-        logger.debug("RequestRepository: - size before jump: " + ltSize);
-
-        if (size <= 0) {
-            BigInteger requestID = min.subtract(BigInteger.ONE);
-            logger.debug("RequestRepository: There are no requests, returning " + requestID);
-            return requestID;
-        }
+        RecordPagedList<RequestRecord> reqRecords = getPagedRequestsByFilter(
+                toID,
+                filter, 5,
+                "-requestId");
+        Iterator<RequestRecord> iReqs = reqRecords.iterator();
 
         logger.debug("RequestRepository: Requests:");
-        for (int i = 0; i < 5; i++) {
-            Request request = recList.getElementAt(i);
+        if (iReqs.hasNext()) {
+            RequestRecord recReq = iReqs.next();
+            Request request = recReq.toRequest();
 
-            if (request == null) {
-                continue;
-            }
+            if (request != null) {
+                BigInteger requestID = request.getRequestId().toBigInteger();
+                logger.debug("RequestRepository: - request ID: {}", requestID);
 
-            BigInteger requestID = request.getRequestId().toBigInteger();
-            logger.debug("RequestRepository: - request ID: " + requestID);
-
-            // if request ID within range, return it
-            if (requestID.compareTo(min) >= 0 && requestID.compareTo(max) <= 0) {
-                logger.debug("RequestRepository: Found last request ID: " + requestID);
-                return requestID;
+                // if request ID within range, return it
+                if (requestID.compareTo(min) >= 0) {
+                    logger.debug("RequestRepository: Found last request ID: {}", requestID);
+                    return requestID;
+                }
             }
         }
 
         BigInteger requestID = min.subtract(BigInteger.ONE);
-        logger.debug("RequestRepository: No request found, returning " + requestID);
+        logger.debug("RequestRepository: No request found, returning {}", requestID);
 
         return requestID;
     }
@@ -587,5 +785,36 @@ public class RequestRepository extends Repository {
                 }
             }
         }
+    }
+
+    /**
+     * Locates all requests with a particular SourceId.
+     *
+     * @param id an identifier for the record that is based on the source
+     *  of the request
+     * @return A list of requests corresponding to this source id. null is
+     *  returned if the source id does not exist.
+     */
+    public Collection<RequestRecord> findRequestsBySourceId(String id) throws EBaseException {
+        String filter = "(" + RequestRecord.ATTR_SOURCE_ID + "=" + id + ")";
+        return listRequestsByFilter(filter);
+    }
+
+    /**
+     * Locates a request from the SourceId.
+     *
+     * @param id a unique identifier for the record that is based on the source
+     *  of the request, and possibly an identify assigned by the source.
+     * @return The requestid corresponding to this source id. null is
+     *  returned if the source id does not exist.
+     */
+    public RequestId findRequestBySourceId(String id) throws EBaseException {
+        Collection<RequestRecord> records = findRequestsBySourceId(id);
+
+        if (records.isEmpty())
+            return null;
+
+        RequestRecord record = records.iterator().next();
+        return record.getRequestId();
     }
 }

@@ -11,19 +11,20 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.netscape.certsrv.group.GroupNotFoundException;
+import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.apps.EngineConfig;
 import com.netscape.cmscore.ldapconn.LDAPConfig;
 import com.netscape.cmscore.ldapconn.PKISocketConfig;
 import com.netscape.cmscore.usrgrp.Group;
 import com.netscape.cmscore.usrgrp.UGSubsystem;
 import com.netscape.cmscore.usrgrp.UGSubsystemConfig;
-import com.netscape.cmsutil.password.IPasswordStore;
+import com.netscape.cmsutil.password.PasswordStore;
 import com.netscape.cmsutil.password.PasswordStoreConfig;
 
 /**
  * @author Endi S. Dewata
  */
-public class SubsystemGroupMemberAddCLI extends SubsystemCLI {
+public class SubsystemGroupMemberAddCLI extends ServerCommandCLI {
 
     public static Logger logger = LoggerFactory.getLogger(SubsystemGroupMemberAddCLI.class);
 
@@ -54,12 +55,12 @@ public class SubsystemGroupMemberAddCLI extends SubsystemCLI {
 
         UGSubsystemConfig ugConfig = cs.getUGSubsystemConfig();
         LDAPConfig ldapConfig = ugConfig.getLDAPConfig();
-        ldapConfig.putInteger("minConns", 1);
+        ldapConfig.setMinConnections(0);
 
         PKISocketConfig socketConfig = cs.getSocketConfig();
 
         PasswordStoreConfig psc = cs.getPasswordStoreConfig();
-        IPasswordStore passwordStore = IPasswordStore.create(psc);
+        PasswordStore passwordStore = CMS.createPasswordStore(psc);
 
         UGSubsystem ugSubsystem = new UGSubsystem();
 

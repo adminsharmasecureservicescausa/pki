@@ -28,8 +28,6 @@ import com.netscape.cmscore.request.Request;
 
 public class CertRequestProcessedEvent extends SignedAuditEvent {
 
-    private static final long serialVersionUID = 1L;
-
     private final static String LOGGING_PROPERTY =
             "LOGGING_SIGNED_AUDIT_CERT_REQUEST_PROCESSED";
 
@@ -67,7 +65,7 @@ public class CertRequestProcessedEvent extends SignedAuditEvent {
         event.setAttribute("SubjectID", subjectID);
         event.setAttribute("Outcome", ILogger.SUCCESS);
         event.setAttribute("ReqID", requesterID);
-        event.setAttribute("CertSerialNum", x509cert.getSerialNumber());
+        event.setAttribute("CertSerialNum", "0x" + x509cert.getSerialNumber().toString(16));
 
         return event;
     }
@@ -141,17 +139,11 @@ public class CertRequestProcessedEvent extends SignedAuditEvent {
             cert = base64Data.replace("\r", "").replace("\n", "");
         }
 
-        if (cert != null) {
-            cert = cert.trim();
-
-            if (cert.equals("")) {
-                return ILogger.SIGNED_AUDIT_EMPTY_VALUE;
-            } else {
-                return cert;
-            }
-        } else {
+        if (cert == null) {
             return ILogger.SIGNED_AUDIT_EMPTY_VALUE;
         }
+        cert = cert.trim();
+        return cert.equals("") ? ILogger.SIGNED_AUDIT_EMPTY_VALUE : cert;
     }
 
     /**

@@ -23,32 +23,20 @@ import java.security.interfaces.DSAParams;
 import java.util.Locale;
 import java.util.Vector;
 
-import org.dogtagpki.server.ca.CAConfig;
-import org.dogtagpki.server.ca.CAEngine;
 import org.dogtagpki.server.ca.CAEngineConfig;
-import org.mozilla.jss.CryptoManager;
-import org.mozilla.jss.crypto.CryptoToken;
-import org.mozilla.jss.crypto.EncryptionAlgorithm;
-import org.mozilla.jss.crypto.IVParameterSpec;
-import org.mozilla.jss.crypto.KeyGenAlgorithm;
-import org.mozilla.jss.crypto.KeyWrapAlgorithm;
-import org.mozilla.jss.crypto.SymmetricKey;
 import org.mozilla.jss.netscape.security.provider.DSAPublicKey;
 import org.mozilla.jss.netscape.security.provider.RSAPublicKey;
 import org.mozilla.jss.netscape.security.x509.AlgorithmId;
-import org.mozilla.jss.netscape.security.x509.CertificateSubjectName;
 import org.mozilla.jss.netscape.security.x509.CertificateX509Key;
-import org.mozilla.jss.netscape.security.x509.X500Name;
 import org.mozilla.jss.netscape.security.x509.X509CertInfo;
 import org.mozilla.jss.netscape.security.x509.X509Key;
 
-import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.profile.EProfileException;
 import com.netscape.certsrv.property.Descriptor;
 import com.netscape.certsrv.property.EPropertyException;
 import com.netscape.certsrv.property.IDescriptor;
+import com.netscape.cms.profile.common.PolicyDefaultConfig;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.request.Request;
 import com.netscape.cmsutil.crypto.CryptoUtil;
 
@@ -61,13 +49,14 @@ import com.netscape.cmsutil.crypto.CryptoUtil;
  */
 public class ServerKeygenUserKeyDefault extends EnrollDefault {
 
-    public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(SubjectNameDefault.class);
+    public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(ServerKeygenUserKeyDefault.class);
 
     public static final String CONFIG_ENABLE_ARCHIVAL = "enableArchival";
     public static final String CONFIG_LEN = "keySize";
     public static final String CONFIG_TYPE = "keyType";
     public static final String VAL_LEN = "LEN";
     public static final String VAL_TYPE = "TYPE";
+    public static final String CONFIG_KEY_GEN_USAGES = "keyGenUsages";
 
     //  DO NOT REMOVE
     private static final String TEMP_PUBKEY_RSA_1024 = "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDBz6H2rT2r1RpHdr3JyYr7thSjfwWPbIJ6U09NziHSekLsNZQKsjdLS/LPCfe/aXkhpzPztlx++tkPucpt/xT0exp08feAPIE+Y6gVoyXzEw+Ztz+Zez9Y1cQWxAyp7z11flytjL+4zBGDXmEoe3ZlQvij9DGypPjBC9PhWm0lBwIDAQAB";
@@ -88,7 +77,7 @@ public class ServerKeygenUserKeyDefault extends EnrollDefault {
     }
 
     @Override
-    public void init(CAEngineConfig engineConfig, ConfigStore config) throws EProfileException {
+    public void init(CAEngineConfig engineConfig, PolicyDefaultConfig config) throws EProfileException {
         super.init(engineConfig, config);
     }
 
@@ -183,10 +172,10 @@ public class ServerKeygenUserKeyDefault extends EnrollDefault {
                     return Integer.toString(getRSAKeyLen(k));
                 } else if (k.getAlgorithm().equals("EC")) {
                     Vector<String> vect = CryptoUtil.getECKeyCurve(k);
-                    if (vect != null)
-                        return vect.toString();
-                    else
+                    if (vect == null) {
                         return null;
+                    }
+                    return vect.toString();
                 } else {
                     return Integer.toString(getDSAKeyLen(k));
                 }
@@ -226,7 +215,7 @@ public class ServerKeygenUserKeyDefault extends EnrollDefault {
 
     @Override
     public String getText(Locale locale) {
-        String params[] = {
+        String[] params = {
                 getConfig(CONFIG_TYPE),
                 getConfig(CONFIG_LEN)
             };
@@ -281,105 +270,7 @@ public class ServerKeygenUserKeyDefault extends EnrollDefault {
                 logger.debug(method + "p12passwd not found");
                 throw new EPropertyException(CMS.getUserMessage("CMS_PASSWORD_EMPTY_PASSWORD"));
             }
-
-            // Encrypt the password before putting it back in
-            String transportCertStr = null;
-            CryptoManager cm = CryptoManager.getInstance();
-            org.mozilla.jss.crypto.X509Certificate transCert = null;
-            try {
-                CAEngine engine = CAEngine.getInstance();
-                CertificateAuthority ca = engine.getCA();
-                CAConfig caConfig = ca.getConfigStore();
-                String transportNickname = caConfig.getString("connector.KRA.transportCertNickname", "KRA Transport Certificate");
-                transCert = cm.findCertByNickname(transportNickname);
-            } catch (Exception e) {
-                logger.debug(method + "'KRA transport certificate' not found in nssdb; need to be manually setup for Server-Side keygen enrollment");
-                throw new EPropertyException(CMS.getUserMessage("CMS_MISSING_KRA_TRANSPORT_CERT_IN_CA_NSSDB"));
-
-                /* future; cert nickname can't be controlled yet at import in jss
-                logger.debug(method + "KRA transport certificate not found in nssdb; getting from CS.cfg");
-                transportCertStr = CMS.getConfigStore().getString("ca.connector.KRA.transportCert", "");
-                logger.debug(method + "transportCert found in CS.cfg: " + transportCertStr);
-
-                byte[] transportCertB = Utils.base64decode(transportCertStr);
-                logger.debug(method + "transportCertB.length=" + transportCertB.length);
-                // hmmm, can't yet control the nickname
-                transCert = cm.importCACertPackage(transportCertB);
-                logger.debug(method + "KRA transport certificate imported");
-                */
-            }
-
-            {
-                // todo: make things configurable in CS.cfg or profile
-                CryptoToken ct =
-                    CryptoUtil.getCryptoToken(CryptoUtil.INTERNAL_TOKEN_NAME);
-                if (ct == null)
-                    logger.debug(method + "crypto token null");
-
-                EncryptionAlgorithm encryptAlgorithm =
-                        EncryptionAlgorithm.AES_128_CBC_PAD;
-
-                CAEngine engine = CAEngine.getInstance();
-                ConfigStore caCfg = engine.getConfigStore();
-
-                boolean useOAEP = caCfg.getBoolean("keyWrap.useOAEP",false);
-
-                KeyWrapAlgorithm wrapAlgorithm = KeyWrapAlgorithm.RSA;
-                if(useOAEP == true) {
-                    wrapAlgorithm = KeyWrapAlgorithm.RSA_OAEP;
-                }
-
-                logger.debug(method + "KeyWrapAlgorithm: " + wrapAlgorithm);
-
-                SymmetricKey sessionKey = CryptoUtil.generateKey(
-                        ct,
-                        KeyGenAlgorithm.AES,
-                        128,
-                        null,
-                        true);
-
-                byte[] iv = { 0x1, 0x1, 0x1, 0x1, 0x1, 0x1, 0x1, 0x1, 0x1, 0x1, 0x1, 0x1, 0x1, 0x1, 0x1, 0x1 };
-                byte[] sessionWrappedPassphrase = CryptoUtil.encryptUsingSymmetricKey(
-                        ct,
-                        sessionKey,
-                        p12passwd.getBytes("UTF-8"),
-                        encryptAlgorithm,
-                        new IVParameterSpec(iv));
-
-                logger.debug(method + "sessionWrappedPassphrase.length=" + sessionWrappedPassphrase.length);
-
-                byte[] transWrappedSessionKey = CryptoUtil.wrapUsingPublicKey(
-                        ct,
-                        transCert.getPublicKey(),
-                        sessionKey,
-                        wrapAlgorithm);
-                logger.debug(method + " transWrappedSessionKey.length =" +transWrappedSessionKey.length);
-
-                CertificateSubjectName reqSubj =
-                        request.getExtDataInCertSubjectName(Request.REQUEST_SUBJECT_NAME);
-                String subj = "unknown serverKeyGenUser";
-                if (reqSubj != null) {
-                    X500Name xN = reqSubj.getX500Name();
-                    subj = xN.toString();
-                    logger.debug(method + "subj = " + subj);
-                }
-                // store in request to pass to kra
-                request.setExtData(Request.SECURITY_DATA_CLIENT_KEY_ID,
-                        subj);
-
-                request.setExtData("serverSideKeygenP12PasswdEnc",
-                        sessionWrappedPassphrase);
-                request.setExtData("serverSideKeygenP12PasswdTransSession",
-                        transWrappedSessionKey);
-
-                // delete
-                request.setExtData("serverSideKeygenP12Passwd", "");
-                request.deleteExtData("serverSideKeygenP12Passwd");
-            }
-
-            //
             request.setExtData("isServerSideKeygen", "true");
-            CryptoToken token = cm.getInternalKeyStorageToken();
 
             String keyTypeStr = request.getExtDataInString("keyType");
             String keyType = "RSA";
@@ -405,6 +296,7 @@ public class ServerKeygenUserKeyDefault extends EnrollDefault {
                 } else {
                     logger.debug("ServerKeygenUserKeyDefault: populate: keySize in request null;  default to" + keySize);
                 }
+
                 // Do things when RSA is selected
             } else if (keyType.contentEquals("EC")) {
                 isEC = true;
@@ -420,6 +312,14 @@ public class ServerKeygenUserKeyDefault extends EnrollDefault {
             } else {
                 throw new Exception("Unsupported keyType: " + keyType);
             }
+
+            // Set PKCS#11 key usages if configured
+            String keyGenUsages = getConfig(CONFIG_KEY_GEN_USAGES);
+            if (keyGenUsages != null && !keyGenUsages.isEmpty()) {
+                logger.debug(method + "keyGenUsages: " + keyGenUsages);
+                request.setExtData(Request.KEY_GEN_USAGES, keyGenUsages);
+            }
+
             request.setExtData(Request.KEY_GEN_ALGORITHM, keyType);
             if(keyType.contentEquals("RSA")) {
                 request.setExtData(Request.KEY_GEN_SIZE, keySize);
@@ -491,6 +391,7 @@ public class ServerKeygenUserKeyDefault extends EnrollDefault {
             request.setExtData(Request.SERVER_SIDE_KEYGEN_ENROLL_ENABLE_ARCHIVAL, enableArchival? "true":"false");
 
             info.set(X509CertInfo.KEY, certKey);
+            logger.debug(method + "fake key injected for SSK.");
         } catch (Exception e) {
             logger.debug("ServerKeygenUserKeyDefault: populate " + e.toString());
             throw new EProfileException(e.getMessage());

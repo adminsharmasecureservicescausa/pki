@@ -20,13 +20,14 @@ package com.netscape.cms.servlet.cert;
 import java.io.IOException;
 import java.math.BigInteger;
 import java.util.Date;
-import java.util.Enumeration;
 import java.util.Locale;
 import java.util.Vector;
 
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
 import javax.servlet.ServletOutputStream;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
@@ -45,7 +46,6 @@ import com.netscape.ca.CRLIssuingPoint;
 import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.authentication.EMissingCredential;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
 import com.netscape.certsrv.logging.AuditFormat;
 import com.netscape.certsrv.logging.ILogger;
 import com.netscape.certsrv.logging.event.CertStatusChangeRequestEvent;
@@ -59,27 +59,40 @@ import com.netscape.cms.servlet.common.ECMSGWException;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ArgBlock;
 import com.netscape.cmscore.dbs.CertRecord;
-import com.netscape.cmscore.dbs.CertRecordList;
 import com.netscape.cmscore.dbs.CertificateRepository;
+import com.netscape.cmscore.dbs.RecordPagedList;
 import com.netscape.cmscore.ldap.CAPublisherProcessor;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.request.CertRequestRepository;
 import com.netscape.cmscore.request.Request;
 import com.netscape.cmscore.request.RequestQueue;
 
 /**
  * Revoke a certificate with a CMC-formatted revocation request
- *
- * @version $Revision$, $Date$
  */
+@WebServlet(
+        name = "caCMCRevReq",
+        urlPatterns = "/ee/ca/CMCRevReq",
+        initParams = {
+                @WebInitParam(name="GetClientCert", value="false"),
+                @WebInitParam(name="AuthzMgr",      value="BasicAclAuthz"),
+                @WebInitParam(name="authority",     value="ca"),
+                @WebInitParam(name="templatePath",  value="/ee/ca/revocationResult.template"),
+                @WebInitParam(name="ID",            value="caCMCRevReq"),
+                @WebInitParam(name="AuthMgr",       value="CMCAuth"),
+                @WebInitParam(name="resourceID",    value="certServer.ca.certificates"),
+                @WebInitParam(name="interface",     value="ee")
+        }
+)
 public class CMCRevReqServlet extends CMSServlet {
 
-    public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CMCRevReqServlet.class);
+    public static final org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CMCRevReqServlet.class);
 
     private static final long serialVersionUID = 4731070386698127770L;
-    public final static String GETCERTS_FOR_CHALLENGE_REQUEST = "getCertsForChallenge";
+    public static final String GETCERTS_FOR_CHALLENGE_REQUEST = "getCertsForChallenge";
     public static final String TOKEN_CERT_SERIAL = "certSerialToRevoke";
     // revocation templates.
-    private final static String TPL_FILE = "revocationResult.template";
+    private static final String TPL_FILE = "revocationResult.template";
     public static final String CRED_CMC = "cmcRequest";
 
     private CertificateRepository mCertDB;
@@ -87,9 +100,9 @@ public class CMCRevReqServlet extends CMSServlet {
     private RequestQueue mQueue;
     private CAPublisherProcessor mPublisherProcessor;
     private String mRequestID = null;
-    private final static String REVOKE = "revoke";
-    private final static String ON_HOLD = "on-hold";
-    private final static int ON_HOLD_REASON = 6;
+    private static final String REVOKE = "revoke";
+    private static final String ON_HOLD = "on-hold";
+    private static final int ON_HOLD_REASON = 6;
     // http params
     public static final String SERIAL_NO = TOKEN_CERT_SERIAL;
     public static final String REASON_CODE = "reasonCode";
@@ -113,14 +126,11 @@ public class CMCRevReqServlet extends CMSServlet {
         super.init(sc);
 
         CAEngine engine = CAEngine.getInstance();
-        String authorityId = mAuthority.getId();
 
-        mFormPath = "/" + authorityId + "/" + TPL_FILE;
+        mFormPath = "/ca/" + TPL_FILE;
 
         mTemplates.remove(CMSRequest.SUCCESS);
-        if (mAuthority instanceof CertificateAuthority) {
-            mCertDB = engine.getCertificateRepository();
-        }
+        mCertDB = engine.getCertificateRepository();
 
         mPublisherProcessor = engine.getPublisherProcessor();
         mQueue = engine.getRequestQueue();
@@ -140,10 +150,10 @@ public class CMCRevReqServlet extends CMSServlet {
     @Override
     protected void process(CMSRequest cmsReq) throws EBaseException {
         String method = "CMCRevReqServlet: process: ";
-        logger.debug(method + "begins");
+        logger.debug("{}begins", method);
 
         String cmcAgentSerialNumber = null;
-        IArgBlock httpParams = cmsReq.getHttpParams();
+        ArgBlock httpParams = cmsReq.getHttpParams();
         HttpServletRequest req = cmsReq.getHttpReq();
         HttpServletResponse resp = cmsReq.getHttpResp();
 
@@ -153,7 +163,7 @@ public class CMCRevReqServlet extends CMSServlet {
         CMSTemplate form = null;
         Locale[] locale = new Locale[1];
 
-        logger.debug(method + "**** mFormPath = " + mFormPath);
+        logger.debug("{}**** mFormPath = {}", method, mFormPath);
         try {
             form = getTemplate(mFormPath, req, locale);
         } catch (IOException e) {
@@ -175,7 +185,7 @@ public class CMCRevReqServlet extends CMSServlet {
 
         AuthzToken authzToken = null;
         try {
-            authzToken = authorize(mAclMethod, authToken, mAuthzResourceName, "revoke");
+            authzToken = authorize(mAclMethod, authToken, mAuthzResourceName, REVOKE);
         } catch (Exception e) {
             // do nothing for now
         }
@@ -231,12 +241,10 @@ public class CMCRevReqServlet extends CMSServlet {
         }
 
         if ((serialNoArray != null) && (serialNoArray.length > 0)) {
-            if (mAuthority instanceof CertificateAuthority) {
-                certs = new X509CertImpl[serialNoArray.length];
+            certs = new X509CertImpl[serialNoArray.length];
 
-                for (int i = 0; i < serialNoArray.length; i++) {
-                    certs[i] = cr.getX509Certificate(serialNoArray[i]);
-                }
+            for (int i = 0; i < serialNoArray.length; i++) {
+                certs[i] = cr.getX509Certificate(serialNoArray[i]);
             }
 
             header.addIntegerValue("totalRecordCount", serialNoArray.length);
@@ -327,7 +335,7 @@ public class CMCRevReqServlet extends CMSServlet {
      * @param locale the system locale
      * @exception EBaseException an error has occurred
      */
-    private void process(CMSTemplateParams argSet, IArgBlock header,
+    private void process(CMSTemplateParams argSet, ArgBlock header,
             int reason, Date invalidityDate,
             String initiative,
             HttpServletRequest req,
@@ -351,6 +359,7 @@ public class CMCRevReqServlet extends CMSServlet {
             }
         }
 
+        Auditor auditor = engine.getAuditor();
         boolean auditRequest = true;
         String auditSubjectID = auditSubjectID();
         String auditRequesterID = auditRequesterID(req);
@@ -366,7 +375,7 @@ public class CMCRevReqServlet extends CMSServlet {
 
             // Construct a CRL reason code extension.
             RevocationReason revReason = RevocationReason.valueOf(reason);
-            header.addIntegerValue("reasonCode", reason);
+            header.addIntegerValue(REASON_CODE, reason);
             if (revReason != null) {
                 header.addStringValue("reason", revReason.toString());
             } else {
@@ -391,36 +400,32 @@ public class CMCRevReqServlet extends CMSServlet {
                 entryExtn.set(invalidityDateExtn.getName(), invalidityDateExtn);
             }
 
-            if (mAuthority instanceof CertificateAuthority) {
-                CertRecordList list = mCertDB.findCertRecordsInList(revokeAll, null, totalRecordCount);
-                Enumeration<CertRecord> e = list.getCertRecords(0, totalRecordCount - 1);
+            RecordPagedList<CertRecord> list = mCertDB.findPagedCertRecords(revokeAll, null, null);
 
-                while (e != null && e.hasMoreElements()) {
-                    CertRecord rec = e.nextElement();
-                    X509CertImpl cert = rec.getCertificate();
-                    ArgBlock rarg = new ArgBlock();
+            for (CertRecord rec: list) {
+                X509CertImpl cert = rec.getCertificate();
+                ArgBlock rarg = new ArgBlock();
 
-                    rarg.addBigIntegerValue("serialNumber",
-                            cert.getSerialNumber(), 16);
+                rarg.addBigIntegerValue("serialNumber",
+                        cert.getSerialNumber(), 16);
 
-                    if ((rec.getStatus().equals(CertRecord.STATUS_REVOKED)) &&
-                        (revReason == null || revReason != RevocationReason.REMOVE_FROM_CRL)) {
-                        rarg.addStringValue("error", "Certificate " +
-                                cert.getSerialNumber().toString() +
-                                " is already revoked.");
-                    } else {
-                        oldCertsV.addElement(cert);
+                if ((rec.getStatus().equals(CertRecord.STATUS_REVOKED)) &&
+                    (revReason == null || revReason != RevocationReason.REMOVE_FROM_CRL)) {
+                    rarg.addStringValue("error", "Certificate " +
+                            cert.getSerialNumber().toString() +
+                            " is already revoked.");
+                } else {
+                    oldCertsV.addElement(cert);
 
-                        RevokedCertImpl revCertImpl =
-                                new RevokedCertImpl(cert.getSerialNumber(),
-                                        new Date(), entryExtn);
+                    RevokedCertImpl revCertImpl =
+                            new RevokedCertImpl(cert.getSerialNumber(),
+                                    new Date(), entryExtn);
 
-                        revCertImplsV.addElement(revCertImpl);
-                        count++;
-                        rarg.addStringValue("error", null);
-                    }
-                    argSet.addRepeatRecord(rarg);
+                    revCertImplsV.addElement(revCertImpl);
+                    count++;
+                    rarg.addStringValue("error", null);
                 }
+                argSet.addRepeatRecord(rarg);
             }
 
             header.addIntegerValue("totalRecordCount", count);
@@ -443,7 +448,7 @@ public class CMCRevReqServlet extends CMSServlet {
                 revReq = requestRepository.createRequest(Request.REVOCATION_REQUEST);
             }
 
-            audit(new CertStatusChangeRequestEvent(
+            auditor.log(new CertStatusChangeRequestEvent(
                         auditSubjectID,
                         ILogger.SUCCESS,
                         auditRequesterID,
@@ -524,7 +529,7 @@ public class CMCRevReqServlet extends CMSServlet {
                     }
                 }
 
-                header.addStringValue("revoked", "yes");
+                header.addStringValue(REVOKE, "yes");
 
                 Integer updateCRLResult =
                         revReq.getExtDataInInteger(Request.CRL_UPDATE_STATUS);
@@ -560,54 +565,53 @@ public class CMCRevReqServlet extends CMSServlet {
                         }
                     }
                 }
-                if (mAuthority instanceof CertificateAuthority) {
-                    // let known update and publish status of all crls.
-                    for (CRLIssuingPoint crl : engine.getCRLIssuingPoints()) {
-                        String crlId = crl.getId();
 
-                        if (crlId.equals(CertificateAuthority.PROP_MASTER_CRL))
+                // let known update and publish status of all crls.
+                for (CRLIssuingPoint crl : engine.getCRLIssuingPoints()) {
+                    String crlId = crl.getId();
+
+                    if (crlId.equals(CertificateAuthority.PROP_MASTER_CRL))
+                        continue;
+                    String updateStatusStr = crl.getCrlUpdateStatusStr();
+                    Integer updateResult = revReq.getExtDataInInteger(updateStatusStr);
+
+                    if (updateResult != null) {
+                        if (updateResult.equals(Request.RES_SUCCESS)) {
+                            logger.debug("CMCRevReqServlet: " + CMS.getLogMessage("ADMIN_SRVLT_ADDING_HEADER",
+                                    updateStatusStr));
+                            header.addStringValue(updateStatusStr, "yes");
+                        } else {
+                            String updateErrorStr = crl.getCrlUpdateErrorStr();
+
+                            logger.debug("CMCRevReqServlet: " + CMS.getLogMessage("ADMIN_SRVLT_ADDING_HEADER_NO",
+                                    updateStatusStr));
+                            header.addStringValue(updateStatusStr, "no");
+                            String error =
+                                    revReq.getExtDataInString(updateErrorStr);
+
+                            if (error != null)
+                                header.addStringValue(updateErrorStr,
+                                        error);
+                        }
+                        String publishStatusStr = crl.getCrlPublishStatusStr();
+                        Integer publishResult =
+                                revReq.getExtDataInInteger(publishStatusStr);
+
+                        if (publishResult == null)
                             continue;
-                        String updateStatusStr = crl.getCrlUpdateStatusStr();
-                        Integer updateResult = revReq.getExtDataInInteger(updateStatusStr);
+                        if (publishResult.equals(Request.RES_SUCCESS)) {
+                            header.addStringValue(publishStatusStr, "yes");
+                        } else {
+                            String publishErrorStr =
+                                    crl.getCrlPublishErrorStr();
 
-                        if (updateResult != null) {
-                            if (updateResult.equals(Request.RES_SUCCESS)) {
-                                logger.debug("CMCRevReqServlet: " + CMS.getLogMessage("ADMIN_SRVLT_ADDING_HEADER",
-                                        updateStatusStr));
-                                header.addStringValue(updateStatusStr, "yes");
-                            } else {
-                                String updateErrorStr = crl.getCrlUpdateErrorStr();
+                            header.addStringValue(publishStatusStr, "no");
+                            String error =
+                                    revReq.getExtDataInString(publishErrorStr);
 
-                                logger.debug("CMCRevReqServlet: " + CMS.getLogMessage("ADMIN_SRVLT_ADDING_HEADER_NO",
-                                        updateStatusStr));
-                                header.addStringValue(updateStatusStr, "no");
-                                String error =
-                                        revReq.getExtDataInString(updateErrorStr);
-
-                                if (error != null)
-                                    header.addStringValue(updateErrorStr,
-                                            error);
-                            }
-                            String publishStatusStr = crl.getCrlPublishStatusStr();
-                            Integer publishResult =
-                                    revReq.getExtDataInInteger(publishStatusStr);
-
-                            if (publishResult == null)
-                                continue;
-                            if (publishResult.equals(Request.RES_SUCCESS)) {
-                                header.addStringValue(publishStatusStr, "yes");
-                            } else {
-                                String publishErrorStr =
-                                        crl.getCrlPublishErrorStr();
-
-                                header.addStringValue(publishStatusStr, "no");
-                                String error =
-                                        revReq.getExtDataInString(publishErrorStr);
-
-                                if (error != null)
-                                    header.addStringValue(
-                                            publishErrorStr, error);
-                            }
+                            if (error != null)
+                                header.addStringValue(
+                                        publishErrorStr, error);
                         }
                     }
                 }
@@ -663,9 +667,9 @@ public class CMCRevReqServlet extends CMSServlet {
 
             } else {
                 Vector<String> errors = revReq.getExtDataInStringVector(Request.ERRORS);
-                StringBuffer errorStr = new StringBuffer();
+                StringBuilder errorStr = new StringBuilder();
 
-                if (errors != null && errors.size() > 0) {
+                if (errors != null && !errors.isEmpty()) {
                     for (int ii = 0; ii < errors.size(); ii++) {
                         errorStr.append(errors.elementAt(ii));
                         ;
@@ -696,7 +700,7 @@ public class CMCRevReqServlet extends CMSServlet {
                     auditApprovalStatus == RequestStatus.REJECTED ||
                     auditApprovalStatus == RequestStatus.CANCELED) {
 
-                audit(new CertStatusChangeRequestProcessedEvent(
+                auditor.log(new CertStatusChangeRequestProcessedEvent(
                         auditSubjectID,
                         ILogger.SUCCESS,
                         auditRequesterID,
@@ -711,7 +715,7 @@ public class CMCRevReqServlet extends CMSServlet {
 
             if (auditRequest) {
 
-                audit(new CertStatusChangeRequestEvent(
+                auditor.log(new CertStatusChangeRequestEvent(
                         auditSubjectID,
                         ILogger.FAILURE,
                         auditRequesterID,
@@ -727,7 +731,7 @@ public class CMCRevReqServlet extends CMSServlet {
                         auditApprovalStatus == RequestStatus.REJECTED ||
                         auditApprovalStatus == RequestStatus.CANCELED) {
 
-                    audit(new CertStatusChangeRequestProcessedEvent(
+                    auditor.log(new CertStatusChangeRequestProcessedEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             auditRequesterID,
@@ -745,7 +749,7 @@ public class CMCRevReqServlet extends CMSServlet {
 
             if (auditRequest) {
 
-                audit(new CertStatusChangeRequestEvent(
+                auditor.log(new CertStatusChangeRequestEvent(
                         auditSubjectID,
                         ILogger.FAILURE,
                         auditRequesterID,
@@ -761,7 +765,7 @@ public class CMCRevReqServlet extends CMSServlet {
                         auditApprovalStatus == RequestStatus.REJECTED ||
                         auditApprovalStatus == RequestStatus.CANCELED) {
 
-                    audit(new CertStatusChangeRequestProcessedEvent(
+                    auditor.log(new CertStatusChangeRequestProcessedEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             auditRequesterID,
@@ -777,7 +781,7 @@ public class CMCRevReqServlet extends CMSServlet {
         } catch (Exception e) {
             if (auditRequest) {
 
-                audit(new CertStatusChangeRequestEvent(
+                auditor.log(new CertStatusChangeRequestEvent(
                         auditSubjectID,
                         ILogger.FAILURE,
                         auditRequesterID,
@@ -793,7 +797,7 @@ public class CMCRevReqServlet extends CMSServlet {
                         auditApprovalStatus == RequestStatus.REJECTED ||
                         auditApprovalStatus == RequestStatus.CANCELED) {
 
-                    audit(new CertStatusChangeRequestProcessedEvent(
+                    auditor.log(new CertStatusChangeRequestProcessedEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             auditRequesterID,
@@ -855,7 +859,7 @@ public class CMCRevReqServlet extends CMSServlet {
             // convert it to hexadecimal
             serialNumber = "0x"
                     + Integer.toHexString(
-                            Integer.valueOf(serialNumber).intValue());
+                            Integer.parseInt(serialNumber));
         } else {
             serialNumber = ILogger.SIGNED_AUDIT_EMPTY_VALUE;
         }

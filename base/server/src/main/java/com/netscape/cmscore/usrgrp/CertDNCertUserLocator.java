@@ -19,12 +19,9 @@ package com.netscape.cmscore.usrgrp;
 
 import java.security.cert.X509Certificate;
 
-import com.netscape.certsrv.ldap.ELdapException;
 import com.netscape.certsrv.usrgrp.CertUserLocator;
 import com.netscape.certsrv.usrgrp.Certificates;
 import com.netscape.certsrv.usrgrp.EUsrGrpException;
-import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.apps.CMSEngine;
 
 import netscape.ldap.LDAPException;
 
@@ -37,8 +34,8 @@ import netscape.ldap.LDAPException;
  * @author cfu
  * @version $Revision$, $Date$
  */
-public class CertDNCertUserLocator implements CertUserLocator {
-    private UGSubsystem mUG = null;
+public class CertDNCertUserLocator extends CertUserLocator {
+
     protected static final String LDAP_ATTR_CERTDN = "seeAlso";
 
     /**
@@ -62,10 +59,9 @@ public class CertDNCertUserLocator implements CertUserLocator {
      */
     @Override
     public User locateUser(Certificates certs) throws
-            EUsrGrpException, LDAPException, ELdapException {
+            EUsrGrpException, LDAPException {
 
-        CMSEngine engine = CMS.getCMSEngine();
-        mUG = engine.getUGSubsystem();
+        UGSubsystem mUG = engine.getUGSubsystem();
 
         X509Certificate certificates[] = certs.getCertificates();
 

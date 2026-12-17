@@ -21,9 +21,9 @@ import java.util.Vector;
 
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.IExtendedPluginInfo;
-import com.netscape.certsrv.ldap.ELdapException;
+import com.netscape.certsrv.dbs.DBException;
 import com.netscape.certsrv.ldap.ELdapServerDownException;
-import com.netscape.certsrv.publish.ILdapPublisher;
+import com.netscape.certsrv.publish.Publisher;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ConfigStore;
 
@@ -39,11 +39,10 @@ import netscape.ldap.LDAPv3;
 /**
  * module for publishing a cross certificate pair to ldap
  * crossCertificatePair attribute
- *
- * @version $Revision$, $Date$
  */
 public class LdapCertificatePairPublisher
-        implements ILdapPublisher, IExtendedPluginInfo {
+        extends Publisher
+        implements IExtendedPluginInfo {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(LdapCertificatePairPublisher.class);
 
@@ -166,7 +165,7 @@ public class LdapCertificatePairPublisher
      */
     @Override
     public synchronized void publish(LDAPConnection conn, String dn, Object pair)
-            throws ELdapException {
+            throws DBException {
         publish(conn, dn, (byte[]) pair);
     }
 
@@ -180,7 +179,7 @@ public class LdapCertificatePairPublisher
      */
     public synchronized void publish(LDAPConnection conn, String dn,
             byte[] pair)
-            throws ELdapException {
+            throws DBException {
 
         if (conn == null) {
             logger.info("LdapCertificatePairPublisher: no LDAP connection");
@@ -293,10 +292,9 @@ public class LdapCertificatePairPublisher
                 // "DSA is unavailable" which confuses with DSA PKI.
                 logger.error(CMS.getLogMessage("PUBLISH_NO_LDAP_SERVER"), e);
                 throw new ELdapServerDownException(CMS.getUserMessage("CMS_LDAP_SERVER_UNAVAILABLE", conn.getHost(), "" + conn.getPort()), e);
-            } else {
-                logger.error(CMS.getLogMessage("PUBLISH_PUBLISHER_EXCEPTION", "", e.toString()), e);
-                throw new ELdapException("Unable to publishing cross cert pair:" + e.toString(), e);
             }
+            logger.error(CMS.getLogMessage("PUBLISH_PUBLISHER_EXCEPTION", "", e.toString()), e);
+            throw new DBException("Unable to publishing cross cert pair:" + e.toString(), e);
         }
         return;
     }
@@ -306,7 +304,7 @@ public class LdapCertificatePairPublisher
      */
     @Override
     public void unpublish(LDAPConnection conn, String dn, Object certObj)
-            throws ELdapException {
+            throws DBException {
         logger.debug("LdapCertificatePairPublisher: unpublish() is unsupported in this revision");
     }
 }

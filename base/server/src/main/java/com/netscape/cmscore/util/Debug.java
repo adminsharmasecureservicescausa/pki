@@ -34,11 +34,7 @@ public class Debug {
     public static final int WARN = 15;
 
     private static char getNybble(byte b) {
-        if (b < 10) {
-            return (char)('0' + b);
-        } else {
-            return (char)('a' + b - 10);
-        }
+        return b < 10 ? (char)('0' + b) : (char)('a' + b - 10);
     }
 
     public static String dump(byte[] b) {
@@ -73,22 +69,22 @@ public class Debug {
 
     public static void setLevel(int level) {
 
-        PKILogger.Level logLevel;
+        PKILogger.LogLevel logLevel;
 
         if (level <= OBNOXIOUS) {
-            logLevel = PKILogger.Level.TRACE;
+            logLevel = PKILogger.LogLevel.TRACE;
 
         } else if (level <= VERBOSE) {
-            logLevel = PKILogger.Level.DEBUG;
+            logLevel = PKILogger.LogLevel.DEBUG;
 
         } else if (level <= INFORM) {
-            logLevel = PKILogger.Level.INFO;
+            logLevel = PKILogger.LogLevel.INFO;
 
         } else if (level <= WARN) {
-            logLevel = PKILogger.Level.WARN;
+            logLevel = PKILogger.LogLevel.WARN;
 
         } else {
-            logLevel = PKILogger.Level.ERROR;
+            logLevel = PKILogger.LogLevel.ERROR;
         }
 
         PKILogger.setLevel(logLevel);
@@ -106,5 +102,15 @@ public class Debug {
         logger.debug("============================================");
         logger.debug("=====  DEBUG SUBSYSTEM INITIALIZED   =======");
         logger.debug("============================================");
+
+        logger.info("OS name: " + System.getProperty("os.name"));
+        logger.info("OS version: " + System.getProperty("os.version"));
+        logger.info("OS arch: " + System.getProperty("os.arch"));
+
+        logger.info("Java vendor: " + System.getProperty("java.vendor"));
+        logger.info("Java version: " + System.getProperty("java.version"));
+        logger.info("Java home: " + System.getProperty("java.home"));
+
+        logger.info("Catalina base: " + System.getProperty("catalina.base"));
     }
 }

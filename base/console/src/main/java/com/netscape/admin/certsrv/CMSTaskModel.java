@@ -205,7 +205,7 @@ public class CMSTaskModel extends TaskModel implements IMenuInfo {
 
 			while ( result.hasMoreElements() ) {
 				String sJavaClassName = null;
-				LDAPEntry findEntry = (LDAPEntry)result.nextElement();
+				LDAPEntry findEntry = result.next();
 				Debug.println( "Found task " + findEntry.getDN() );
 				LDAPAttribute anAttr =
 					findEntry.getAttribute( attrs[0] );
@@ -264,9 +264,8 @@ public class CMSTaskModel extends TaskModel implements IMenuInfo {
 			order = p.getString( PREFERENCES_TASK_LIST );
 			if ( (order != null) && (order.trim().length() > 0) ) {
 				return order;
-			} else {
-				order = null;
 			}
+			order = null;
 		}
 
 		LDAPConnection ldc = mConsoleInfo.getLDAPConnection();

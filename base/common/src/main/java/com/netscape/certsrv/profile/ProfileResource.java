@@ -20,7 +20,10 @@ public interface ProfileResource {
     @ACLMapping("profiles.list")
     public Response listProfiles(
             @QueryParam("start") Integer start,
-            @QueryParam("size") Integer size);
+            @QueryParam("size") Integer size,
+            @QueryParam("visible") Boolean visible,
+            @QueryParam("enable") Boolean enable,
+            @QueryParam("enableBy") String enableBy);
 
     @GET
     @Path("{id}")
@@ -39,7 +42,7 @@ public interface ProfileResource {
     @POST
     @Path("raw")
     @ACLMapping("profiles.create")
-    public Response createProfileRaw(byte[] data);
+    public Response createProfileRaw(byte[] data) throws Exception;
 
     @POST
     @Path("{id}")

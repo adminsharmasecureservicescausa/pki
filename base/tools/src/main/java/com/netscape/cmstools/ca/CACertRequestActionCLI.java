@@ -7,16 +7,17 @@ import java.nio.file.Paths;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
-import org.dogtagpki.cli.CommandCLI;
 
 import com.netscape.certsrv.ca.CACertClient;
 import com.netscape.certsrv.cert.CertRequestInfo;
 import com.netscape.certsrv.cert.CertReviewResponse;
+import com.netscape.certsrv.client.PKIClient;
 import com.netscape.certsrv.request.RequestId;
 import com.netscape.certsrv.util.JSONSerializer;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
-public class CACertRequestActionCLI extends CommandCLI {
+public class CACertRequestActionCLI extends SubsystemCommandCLI {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CACertRequestActionCLI.class);
 
@@ -37,6 +38,9 @@ public class CACertRequestActionCLI extends CommandCLI {
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
+
         Option option = new Option(null, "input-file", true, "Input file containing certificate request.");
         option.setArgName("filename");
         options.addOption(option);
@@ -66,8 +70,10 @@ public class CACertRequestActionCLI extends CommandCLI {
         MainCLI mainCLI = (MainCLI) getRoot();
         mainCLI.init();
 
-        logger.info("Retrieving certificate request " + requestId);
-        CACertClient certClient = certRequestCLI.getCertClient();
+        PKIClient client = getPKIClient();
+        CACertClient certClient = certRequestCLI.getCertClient(client);
+
+        logger.info("Retrieving certificate request " + requestId.toHexString());
         CertReviewResponse reviewInfo = certClient.reviewRequest(requestId);
 
         // save new nonce

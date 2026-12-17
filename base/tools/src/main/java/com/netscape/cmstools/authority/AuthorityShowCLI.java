@@ -2,16 +2,18 @@ package com.netscape.cmstools.authority;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
-import org.dogtagpki.cli.CommandCLI;
 
 import com.netscape.certsrv.authority.AuthorityClient;
 import com.netscape.certsrv.authority.AuthorityData;
-import com.netscape.certsrv.authority.AuthorityResource;
+import com.netscape.certsrv.client.PKIClient;
+import com.netscape.certsrv.client.SubsystemClient;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
-public class AuthorityShowCLI extends CommandCLI {
+public class AuthorityShowCLI extends SubsystemCommandCLI {
 
     public AuthorityCLI authorityCLI;
+    private static final String HOST_AUTHORITY = "host-authority";
 
     public AuthorityShowCLI(AuthorityCLI authorityCLI) {
         super("show", "Show CAs", authorityCLI);
@@ -20,6 +22,9 @@ public class AuthorityShowCLI extends CommandCLI {
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
+
         Option optParent = new Option(
             null, "host-authority", false, "Show host authority");
         options.addOption(optParent);
@@ -50,7 +55,7 @@ public class AuthorityShowCLI extends CommandCLI {
             if (caIDString != null) {
                 throw new Exception("Authority ID and --host-authority are mutually exclusive.");
             }
-            caIDString = AuthorityResource.HOST_AUTHORITY;
+            caIDString = HOST_AUTHORITY;
         }
 
         if (caIDString == null) {
@@ -60,7 +65,9 @@ public class AuthorityShowCLI extends CommandCLI {
         MainCLI mainCLI = (MainCLI) getRoot();
         mainCLI.init();
 
-        AuthorityClient authorityClient = authorityCLI.getAuthorityClient();
+        PKIClient client = getPKIClient();
+        SubsystemClient subsystemClient = getSubsystemClient(client);
+        AuthorityClient authorityClient = new AuthorityClient(subsystemClient);
         AuthorityData data = authorityClient.getCA(caIDString);
         AuthorityCLI.printAuthorityData(data);
     }

@@ -1,20 +1,24 @@
 package com.netscape.certsrv.authority;
 
-import static org.junit.Assert.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.math.BigInteger;
 
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.netscape.certsrv.util.JSONSerializer;
 
 public class AuthorityDataTest {
 
+    public static Logger logger = LoggerFactory.getLogger(AuthorityDataTest.class);
+
     private static AuthorityData before = new AuthorityData();
 
-    @Before
-    public void setUpBefore() {
+    @BeforeAll
+    public static void setUpBefore() {
         before.setDescription("Test AuthorityData");
         before.setDn("dn");
         before.setEnabled(true);
@@ -30,10 +34,10 @@ public class AuthorityDataTest {
     public void testJSON() throws Exception {
         // Act
         String json = before.toJSON();
-        System.out.println("JSON (before): " + json);
+        logger.debug("JSON (before): " + json);
 
         AuthorityData afterJSON = JSONSerializer.fromJSON(json, AuthorityData.class);
-        System.out.println("JSON (after): " + afterJSON.toJSON());
+        logger.debug("JSON (after): " + afterJSON.toJSON());
 
         // Assert
         assertEquals(before, afterJSON);

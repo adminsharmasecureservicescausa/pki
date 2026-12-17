@@ -30,15 +30,15 @@ import org.mozilla.jss.netscape.security.x509.X509CRLImpl;
 import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.MetaInfo;
+import com.netscape.certsrv.dbs.DBException;
 import com.netscape.certsrv.dbs.Modification;
 import com.netscape.certsrv.dbs.ModificationSet;
-import com.netscape.certsrv.ldap.ELdapException;
-import com.netscape.certsrv.publish.ILdapMapper;
-import com.netscape.certsrv.publish.ILdapPublisher;
+import com.netscape.certsrv.dbs.certdb.CertId;
+import com.netscape.certsrv.publish.Mapper;
+import com.netscape.certsrv.publish.Publisher;
 import com.netscape.cms.publish.mappers.LdapCertSubjMap;
 import com.netscape.cms.publish.publishers.FileBasedPublisher;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.dbs.CertRecord;
 import com.netscape.cmscore.dbs.CertificateRepository;
 import com.netscape.cmscore.request.Request;
@@ -58,9 +58,6 @@ public class CAPublisherProcessor extends PublisherProcessor {
     public final static String PROP_LOCAL_CRL = "crl";
     public final static String PROP_CERTS = "certs";
     public final static String PROP_XCERT = "xcert";
-
-    public final static String PROP_CERT_ENABLE = "cert.enable";
-    public final static String PROP_CRL_ENABLE = "crl.enable";
 
     protected CertificateAuthority ca;
     private boolean createOwnDNEntry;
@@ -88,31 +85,31 @@ public class CAPublisherProcessor extends PublisherProcessor {
 
         CAEngine engine = CAEngine.getInstance();
 
-        if (mConfig.getBoolean(PROP_ENABLE, false)) {
+        if (mConfig.isEnabled()) {
 
             if (requestListener != null) {
                 engine.registerRequestListener(requestListener);
             }
 
-            ConfigStore queueConfig = mConfig.getSubStore(PROP_QUEUE_PUBLISH_SUBSTORE, ConfigStore.class);
+            PublishingQueueConfig queueConfig = mConfig.getQueueConfig();
 
             if (queueConfig != null) {
 
                 logger.info("CAPublisherProcessor: Publishing queue:");
 
-                boolean isPublishingQueueEnabled = queueConfig.getBoolean("enable", false);
+                boolean isPublishingQueueEnabled = queueConfig.isEnabled();
                 logger.info("CAPublisherProcessor: - enabled: " + isPublishingQueueEnabled);
 
-                int publishingQueuePriorityLevel = queueConfig.getInteger("priorityLevel", 0);
+                int publishingQueuePriorityLevel = queueConfig.getPriorityLevel();
                 logger.info("CAPublisherProcessor: - priority level: " + publishingQueuePriorityLevel);
 
-                int maxNumberOfPublishingThreads = queueConfig.getInteger("maxNumberOfThreads", 1);
+                int maxNumberOfPublishingThreads = queueConfig.getMaxNumberOfThreads();
                 logger.info("CAPublisherProcessor: - max threads: " + maxNumberOfPublishingThreads);
 
-                int publishingQueuePageSize = queueConfig.getInteger("pageSize", 100);
+                int publishingQueuePageSize = queueConfig.getPageSize();
                 logger.info("CAPublisherProcessor: - page size: " + publishingQueuePageSize);
 
-                int savePublishingStatus = queueConfig.getInteger("saveStatus", 0);
+                int savePublishingStatus = queueConfig.getSaveStatus();
                 logger.info("CAPublisherProcessor: - save status: " + savePublishingStatus);
 
                 RequestNotifier requestNotifier = engine.getRequestNotifier();
@@ -179,10 +176,10 @@ public class CAPublisherProcessor extends PublisherProcessor {
      * Publish ca cert, UpdateDir.java, jobs, request listeners
      *
      * @param cert X509 certificate to be published.
-     * @exception ELdapException publish failed due to Ldap error.
-     * @throws ELdapException
+     * @exception DBException publish failed due to Ldap error.
+     * @throws DBException
      */
-    public void publishCACert(X509Certificate cert) throws ELdapException {
+    public void publishCACert(X509Certificate cert) throws DBException {
 
         boolean error = false;
         StringBuffer errorRule = new StringBuffer();
@@ -200,11 +197,10 @@ public class CAPublisherProcessor extends PublisherProcessor {
             if (ca.isClone()) {
                 logger.warn("CAPublisherProcessor: No rule is found for publishing: " + PROP_LOCAL_CA + " in this clone.");
                 return;
-            } else {
-                logger.warn(CMS.getLogMessage("CMSCORE_LDAP_NO_RULE_FOUND", PROP_LOCAL_CA));
-                //throw new ELdapException(CMS.getUserMessage("CMS_LDAP_NO_RULE_MATCHED", PROP_LOCAL_CA));
-                return;
             }
+            logger.warn(CMS.getLogMessage("CMSCORE_LDAP_NO_RULE_FOUND", PROP_LOCAL_CA));
+            //throw new DBException(CMS.getUserMessage("CMS_LDAP_NO_RULE_MATCHED", PROP_LOCAL_CA));
+            return;
         }
 
         while (rules.hasMoreElements()) {
@@ -212,7 +208,7 @@ public class CAPublisherProcessor extends PublisherProcessor {
 
             if (rule == null) {
                 logger.error("CAPublisherProcessor: Missing publishing rule");
-                throw new ELdapException("Missing publishing rule");
+                throw new DBException("Missing publishing rule");
             }
 
             logger.info("CAPublisherProcessor: publish certificate type=" + PROP_LOCAL_CA +
@@ -220,7 +216,7 @@ public class CAPublisherProcessor extends PublisherProcessor {
                     rule.getPublisher());
 
             try {
-                ILdapMapper mapper = null;
+                Mapper mapper = null;
 
                 String mapperName = rule.getMapper();
 
@@ -242,16 +238,16 @@ public class CAPublisherProcessor extends PublisherProcessor {
         if (!error) {
             setPublishedFlag(cert.getSerialNumber(), true);
         } else {
-            throw new ELdapException(CMS.getUserMessage("CMS_LDAP_PUBLISH_FAILED", errorRule.toString()));
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_PUBLISH_FAILED", errorRule.toString()));
         }
     }
 
     /**
      * This function is never called. CMS does not unpublish
      * CA certificate.
-     * @throws ELdapException
+     * @throws DBException
      */
-    public void unpublishCACert(X509Certificate cert) throws ELdapException {
+    public void unpublishCACert(X509Certificate cert) throws DBException {
 
         boolean error = false;
         StringBuffer errorRule = new StringBuffer();
@@ -267,10 +263,9 @@ public class CAPublisherProcessor extends PublisherProcessor {
             if (ca.isClone()) {
                 logger.warn("CAPublisherProcessor: No rule is found for unpublishing: " + PROP_LOCAL_CA + " in this clone.");
                 return;
-            } else {
-                logger.error("CAPublisherProcessor: " + CMS.getLogMessage("CMSCORE_LDAP_NO_UNPUBLISHING_RULE_FOUND", PROP_LOCAL_CA));
-                throw new ELdapException(CMS.getUserMessage("CMS_LDAP_NO_RULE_MATCHED", PROP_LOCAL_CA));
             }
+            logger.error("CAPublisherProcessor: " + CMS.getLogMessage("CMSCORE_LDAP_NO_UNPUBLISHING_RULE_FOUND", PROP_LOCAL_CA));
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_NO_RULE_MATCHED", PROP_LOCAL_CA));
         }
 
         while (rules.hasMoreElements()) {
@@ -279,7 +274,7 @@ public class CAPublisherProcessor extends PublisherProcessor {
             if (rule == null) {
                 logger.error("CAPublisherProcessor::unpublishCACert() - "
                          + "rule is null!");
-                throw new ELdapException("rule is null");
+                throw new DBException("rule is null");
             }
 
             try {
@@ -287,7 +282,7 @@ public class CAPublisherProcessor extends PublisherProcessor {
                         PROP_LOCAL_CA + " rule=" + rule.getInstanceName() +
                         " publisher=" + rule.getPublisher());
 
-                ILdapMapper mapper = null;
+                Mapper mapper = null;
 
                 String mapperName = rule.getMapper();
 
@@ -310,7 +305,7 @@ public class CAPublisherProcessor extends PublisherProcessor {
         if (!error) {
             setPublishedFlag(cert.getSerialNumber(), false);
         } else {
-            throw new ELdapException(CMS.getUserMessage("CMS_LDAP_UNPUBLISH_FAILED", errorRule.toString()));
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_UNPUBLISH_FAILED", errorRule.toString()));
         }
     }
 
@@ -318,10 +313,10 @@ public class CAPublisherProcessor extends PublisherProcessor {
      * Publish crossCertificatePair
      *
      * @param pair Byte array representing cert pair.
-     * @throws ELdapException
-     * @exception EldapException publish failed due to Ldap error.
+     * @throws DBException
+     * @exception DBException publish failed due to Ldap error.
      */
-    public void publishXCertPair(byte[] pair) throws ELdapException {
+    public void publishXCertPair(byte[] pair) throws DBException {
 
         String errorRule = "";
 
@@ -338,10 +333,9 @@ public class CAPublisherProcessor extends PublisherProcessor {
             if (ca.isClone()) {
                 logger.warn("CAPublisherProcessor: No rule is found for publishing: " + PROP_LOCAL_CA + " in this clone.");
                 return;
-            } else {
-                logger.error("CAPublisherProcessor: " + CMS.getLogMessage("CMSCORE_LDAP_NO_RULE_FOUND", PROP_XCERT));
-                throw new ELdapException(CMS.getUserMessage("CMS_LDAP_NO_RULE_MATCHED", PROP_XCERT));
             }
+            logger.error("CAPublisherProcessor: " + CMS.getLogMessage("CMSCORE_LDAP_NO_RULE_FOUND", PROP_XCERT));
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_NO_RULE_MATCHED", PROP_XCERT));
         }
 
         while (rules.hasMoreElements()) {
@@ -349,14 +343,14 @@ public class CAPublisherProcessor extends PublisherProcessor {
 
             if (rule == null) {
                 logger.error("CAPublisherProcessor: Missing publishing rule");
-                throw new ELdapException("Missing publishing rule");
+                throw new DBException("Missing publishing rule");
             }
 
             logger.info("CAPublisherProcessor: publish certificate type=" + PROP_XCERT +
                     " rule=" + rule.getInstanceName() + " publisher=" +
                     rule.getPublisher());
             try {
-                ILdapMapper mapper = null;
+                Mapper mapper = null;
 
                 String mapperName = rule.getMapper();
 
@@ -384,12 +378,13 @@ public class CAPublisherProcessor extends PublisherProcessor {
      *
      * @param cert X509 certificate to be published.
      * @param req request which provides the criteria
-     * @exception ELdapException publish failed due to Ldap error.
-     * @throws ELdapException
+     * @exception DBException publish failed due to Ldap error.
+     * @throws DBException
      */
-    public void publishCert(X509Certificate cert, Request req) throws ELdapException {
+    public void publishCert(X509Certificate cert, Request req) throws DBException {
 
-        logger.info("CAPublisherProcessor: Publishing cert " + cert.getSerialNumber());
+        CertId certID = new CertId(cert.getSerialNumber());
+        logger.info("CAPublisherProcessor: Publishing cert " + certID.toHexString());
 
         if (!isCertPublishingEnabled()) {
             logger.info("CAPublisherProcessor: Cert publishing disabled");
@@ -417,12 +412,12 @@ public class CAPublisherProcessor extends PublisherProcessor {
             try {
                 String publisherName = rule.getPublisher();
                 logger.info("CAPublisherProcessor: - publisher: " + publisherName);
-                ILdapPublisher p = getActivePublisherInstance(publisherName);
+                Publisher p = getActivePublisherInstance(publisherName);
 
                 String mapperName = rule.getMapper();
                 logger.info("CAPublisherProcessor: - mapper: " + mapperName);
 
-                ILdapMapper m = null;
+                Mapper m = null;
                 if (mapperName != null) {
                     m = getActiveMapperInstance(mapperName);
                 }
@@ -443,7 +438,7 @@ public class CAPublisherProcessor extends PublisherProcessor {
             setPublishedFlag(cert.getSerialNumber(), true);
         } else {
             logger.error("PublishProcessor::publishCert : " + CMS.getUserMessage("CMS_LDAP_PUBLISH_FAILED", errorRule.toString()));
-            throw new ELdapException(CMS.getUserMessage("CMS_LDAP_PUBLISH_FAILED", errorRule.toString()));
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_PUBLISH_FAILED", errorRule.toString()));
         }
     }
 
@@ -453,12 +448,13 @@ public class CAPublisherProcessor extends PublisherProcessor {
      *
      * @param cert X509 certificate to be unpublished.
      * @param req request which provides the criteria
-     * @exception ELdapException unpublish failed due to Ldap error.
-     * @throws ELdapException
+     * @exception DBException unpublish failed due to Ldap error.
+     * @throws DBException
      */
-    public void unpublishCert(X509Certificate cert, Request req) throws ELdapException {
+    public void unpublishCert(X509Certificate cert, Request req) throws DBException {
 
-        logger.info("CAPublisherProcessor: Unpublishing cert 0x" + cert.getSerialNumber().toString(16));
+        CertId certID = new CertId(cert.getSerialNumber());
+        logger.info("CAPublisherProcessor: Unpublishing cert " + certID.toHexString());
 
         if (!isCertPublishingEnabled()) {
             logger.info("CAPublisherProcessor: Cert publishing disabled");
@@ -473,7 +469,7 @@ public class CAPublisherProcessor extends PublisherProcessor {
 
         if (rules == null || !rules.hasMoreElements()) {
             logger.error("CAPublisherProcessor: " + CMS.getLogMessage("CMSCORE_LDAP_NO_UNPUBLISHING_RULE_FOUND_FOR_REQUEST", "certs", req.getRequestId().toHexString()));
-            throw new ELdapException(CMS.getUserMessage("CMS_LDAP_NO_RULE_MATCHED", req.getRequestId().toString()));
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_NO_RULE_MATCHED", req.getRequestId().toString()));
         }
 
         while (rules.hasMoreElements()) {
@@ -481,13 +477,13 @@ public class CAPublisherProcessor extends PublisherProcessor {
 
             if (rule == null) {
                 logger.error("CAPublisherProcessor: Missing publishing rule");
-                throw new ELdapException("Missing publishing rule");
+                throw new DBException("Missing publishing rule");
             }
 
             try {
                 logger.info("CAPublisherProcessor: Unpublishing cert (with request) type=certs rule=" + rule.getInstanceName() + " publisher=" + rule.getPublisher());
 
-                ILdapMapper mapper = null;
+                Mapper mapper = null;
                 String mapperName = rule.getMapper();
 
                 if (mapperName != null && !mapperName.trim().equals("")) {
@@ -510,7 +506,7 @@ public class CAPublisherProcessor extends PublisherProcessor {
         if (!error) {
             setPublishedFlag(cert.getSerialNumber(), false);
         } else {
-            throw new ELdapException(CMS.getUserMessage("CMS_LDAP_UNPUBLISH_FAILED", errorRule.toString()));
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_UNPUBLISH_FAILED", errorRule.toString()));
         }
     }
 
@@ -521,10 +517,10 @@ public class CAPublisherProcessor extends PublisherProcessor {
      *
      * @param crl Certificate Revocation List
      * @param crlIssuingPointId name of the issuing point.
-     * @exception ELdapException publish failed due to Ldap error.
-     * @throws ELdapException
+     * @exception DBException publish failed due to Ldap error.
+     * @throws DBException
      */
-    public void publishCRL(X509CRLImpl crl, String crlIssuingPointId) throws ELdapException {
+    public void publishCRL(X509CRLImpl crl, String crlIssuingPointId) throws DBException {
 
         if (!isCRLPublishingEnabled()) {
             return;
@@ -540,7 +536,7 @@ public class CAPublisherProcessor extends PublisherProcessor {
 
         if (rules == null || !rules.hasMoreElements()) {
             logger.error("CAPublisherProcessor: " + CMS.getLogMessage("CMSCORE_LDAP_NO_RULE_FOR_CRL"));
-            throw new ELdapException(CMS.getUserMessage("CMS_LDAP_NO_RULE_MATCHED", PROP_LOCAL_CRL));
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_NO_RULE_MATCHED", PROP_LOCAL_CRL));
         }
 
         LDAPConnection conn = null;
@@ -557,7 +553,7 @@ public class CAPublisherProcessor extends PublisherProcessor {
                 LdapRule rule = rules.nextElement();
                 logger.info("CAPublisherProcessor: - rule: " + rule.getInstanceName());
 
-                ILdapMapper mapper = null;
+                Mapper mapper = null;
                 dn = null;
 
                 try {
@@ -576,7 +572,7 @@ public class CAPublisherProcessor extends PublisherProcessor {
                         if (!createOwnDNEntry) {
                             if (dn == null) {
                                 logger.error("CAPublisherProcessor: " + CMS.getLogMessage("CMSCORE_LDAP_MAPPER_NOT_MAP", rule.getMapper()));
-                                throw new ELdapException(CMS.getUserMessage("CMS_LDAP_NO_MATCH", crl.getIssuerDN().toString()));
+                                throw new DBException(CMS.getUserMessage("CMS_LDAP_NO_MATCH", crl.getIssuerDN().toString()));
                             }
                         }
                     }
@@ -586,7 +582,7 @@ public class CAPublisherProcessor extends PublisherProcessor {
                     String publisherName = rule.getPublisher();
                     logger.info("CAPublisherProcessor: - publisher: " + publisherName);
 
-                    ILdapPublisher publisher = getActivePublisherInstance(publisherName);
+                    Publisher publisher = getActivePublisherInstance(publisherName);
 
                     if (publisher != null) {
 
@@ -607,7 +603,7 @@ public class CAPublisherProcessor extends PublisherProcessor {
                 }
             }
 
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             logger.error("Error publishing CRL to " + dn + ": " + e.getMessage(), e);
             throw e;
 
@@ -618,7 +614,7 @@ public class CAPublisherProcessor extends PublisherProcessor {
         }
 
         if (error) {
-            throw new ELdapException(CMS.getUserMessage("CMS_LDAP_PUBLISH_FAILED", errorRule));
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_PUBLISH_FAILED", errorRule));
         }
     }
 
@@ -628,10 +624,10 @@ public class CAPublisherProcessor extends PublisherProcessor {
      *
      * @param dn Distinguished name to publish.
      * @param crl Certificate Revocation List
-     * @exception ELdapException publish failed due to Ldap error.
-     * @throws ELdapException
+     * @exception DBException publish failed due to Ldap error.
+     * @throws DBException
      */
-    public void publishCRL(String dn, X509CRL crl) throws ELdapException {
+    public void publishCRL(String dn, X509CRL crl) throws DBException {
 
         boolean error = false;
         String errorRule = "";
@@ -645,12 +641,12 @@ public class CAPublisherProcessor extends PublisherProcessor {
 
         if (rules == null || !rules.hasMoreElements()) {
             logger.error("CAPublisherProcessor: " + CMS.getLogMessage("CMSCORE_LDAP_NO_RULE_FOR_CRL"));
-            throw new ELdapException(CMS.getUserMessage("CMS_LDAP_NO_RULE_MATCHED",
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_NO_RULE_MATCHED",
                     PROP_LOCAL_CRL));
         }
 
         LDAPConnection conn = null;
-        ILdapPublisher publisher = null;
+        Publisher publisher = null;
 
         try {
             if (mLdapConnModule != null) {
@@ -677,7 +673,7 @@ public class CAPublisherProcessor extends PublisherProcessor {
                 }
             }
 
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             logger.error("Error publishing CRL to " + dn + ": " + e.getMessage(), e);
             throw e;
 
@@ -688,11 +684,11 @@ public class CAPublisherProcessor extends PublisherProcessor {
         }
 
         if (error) {
-            throw new ELdapException(CMS.getUserMessage("CMS_LDAP_PUBLISH_FAILED", errorRule));
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_PUBLISH_FAILED", errorRule));
         }
     }
 
-    private void publishNow(ILdapMapper mapper, ILdapPublisher publisher, Request r, Object obj) throws ELdapException {
+    private void publishNow(Mapper mapper, Publisher publisher, Request r, Object obj) throws DBException {
 
         if (!isCertPublishingEnabled()) {
             return;
@@ -709,7 +705,7 @@ public class CAPublisherProcessor extends PublisherProcessor {
                 if (mLdapConnModule != null) {
                     try {
                         conn = mLdapConnModule.getConn();
-                    } catch (ELdapException e) {
+                    } catch (DBException e) {
                         throw e;
                     }
                 }
@@ -755,11 +751,11 @@ public class CAPublisherProcessor extends PublisherProcessor {
 
             logger.info("CAPublisherProcessor: Published cert 0x" + cert.getSerialNumber().toString(16));
 
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             throw e;
 
         } catch (Throwable e) {
-            throw new ELdapException(CMS.getUserMessage("CMS_LDAP_NO_MATCH", e.toString()));
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_NO_MATCH", e.toString()));
 
         } finally {
             if (conn != null) {
@@ -769,7 +765,7 @@ public class CAPublisherProcessor extends PublisherProcessor {
     }
 
     // for crosscerts
-    private void publishNow(ILdapMapper mapper, ILdapPublisher publisher, Request r, byte[] bytes) throws EBaseException {
+    private void publishNow(Mapper mapper, Publisher publisher, Request r, byte[] bytes) throws EBaseException {
 
         if (!isCertPublishingEnabled()) {
             return;
@@ -810,11 +806,11 @@ public class CAPublisherProcessor extends PublisherProcessor {
 
             logger.info("CAPublisherProcessor: published crossCertPair");
 
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             throw e;
 
         } catch (Throwable e) {
-            throw new ELdapException(CMS.getUserMessage("CMS_LDAP_NO_MATCH", e.toString()));
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_NO_MATCH", e.toString()));
 
         } finally {
             if (conn != null) {
@@ -823,7 +819,7 @@ public class CAPublisherProcessor extends PublisherProcessor {
         }
     }
 
-    private void unpublishNow(ILdapMapper mapper, ILdapPublisher publisher, Request r, Object obj) throws ELdapException {
+    private void unpublishNow(Mapper mapper, Publisher publisher, Request r, Object obj) throws DBException {
 
         if (!isCertPublishingEnabled()) {
             return;
@@ -848,7 +844,7 @@ public class CAPublisherProcessor extends PublisherProcessor {
 
             logger.info("CAPublisherProcessor: Unpublished cert 0x" + cert.getSerialNumber().toString(16));
 
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             throw e;
 
         } finally {
@@ -867,8 +863,8 @@ public class CAPublisherProcessor extends PublisherProcessor {
         if (!mInited) return false;
 
         try {
-            if (!mConfig.getBoolean(PROP_ENABLE, false)) return false;
-            return mConfig.getBoolean(PROP_CERT_ENABLE, true);
+            if (!mConfig.isEnabled()) return false;
+            return mConfig.isCertEnabled();
 
         } catch (EBaseException e) {
             // this should never happen
@@ -886,8 +882,8 @@ public class CAPublisherProcessor extends PublisherProcessor {
         if (!mInited) return false;
 
         try {
-            if (!mConfig.getBoolean(PROP_ENABLE, false)) return false;
-            return mConfig.getBoolean(PROP_CRL_ENABLE, true);
+            if (!mConfig.isEnabled()) return false;
+            return mConfig.isCRLEnabled();
 
         } catch (EBaseException e) {
             // this should never happen

@@ -21,22 +21,21 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.Socket;
 import java.net.UnknownHostException;
+import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Vector;
-import java.util.logging.Level;
-import java.util.logging.Logger;
 
-import org.dogtagpki.server.PKIClientSocketListener;
+import org.mozilla.jss.ssl.SSLCertificateApprovalCallback;
 import org.mozilla.jss.ssl.SSLClientCertificateSelectionCallback;
 import org.mozilla.jss.ssl.SSLHandshakeCompletedEvent;
 import org.mozilla.jss.ssl.SSLHandshakeCompletedListener;
 import org.mozilla.jss.ssl.SSLSocket;
+import org.mozilla.jss.ssl.SSLSocketListener;
 
 import com.netscape.certsrv.logging.SignedAuditEvent;
 import com.netscape.certsrv.logging.event.ClientAccessSessionEstablishEvent;
-import com.netscape.cms.logging.SignedAuditLogger;
-import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.apps.CMSEngine;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmsutil.crypto.CryptoUtil;
 
 import netscape.ldap.LDAPException;
@@ -49,15 +48,16 @@ import netscape.ldap.LDAPSSLSocketFactoryExt;
  */
 public class PKISocketFactory implements LDAPSSLSocketFactoryExt {
 
-    public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(PKISocketFactory.class);
+    public static final org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(PKISocketFactory.class);
 
-    private static SignedAuditLogger signedAuditLogger = SignedAuditLogger.getLogger();
+    private Auditor auditor;
     private boolean secure;
-    private String mClientAuthCertNickname;
-    private boolean mClientAuth;
-    private boolean keepAlive;
-    PKIClientSocketListener sockListener = null;
+    private String clientCertNickname;
+    private boolean mClientAuth = false;
+    private boolean keepAlive = true;
     private String mClientCiphers = null;
+    private SSLCertificateApprovalCallback approvalCallback;
+    protected List<SSLSocketListener> socketListeners = new ArrayList<>();
 
     /*
      * Per Bugzilla 1585722, the parameter "external" was introduced
@@ -75,84 +75,116 @@ public class PKISocketFactory implements LDAPSSLSocketFactoryExt {
         this.secure = secure;
     }
 
-    public PKISocketFactory(String certNickname) {
+    public PKISocketFactory(String clientCertNickname) {
         this.secure = true;
-        mClientAuthCertNickname = certNickname;
+        this.clientCertNickname = clientCertNickname;
     }
 
-    public PKISocketFactory(String certNickname, boolean external) {
+    public PKISocketFactory(String clientCertNickname, boolean external) {
         this.secure = true;
+        this.clientCertNickname = clientCertNickname;
         PKISocketFactory.external = external;
-        mClientAuthCertNickname = certNickname;
         init();
     }
 
-    public void init() {
-        init (null);
+    public Auditor getAuditor() {
+        return auditor;
     }
-    public void init(PKISocketConfig config) {
-        String method = "ldapconn/PKISocketFactory.init: ";
-        try {
-            if (!external) {
-                if (config == null) {
-                    CMSEngine engine = CMS.getCMSEngine();
-                    config = engine.getConfig().getSocketConfig();
-                }
-                keepAlive = config.isKeepAlive();
 
-                /*
-                 * about ciphers
-                 * # for RSA, in CS.cfg
-                 * tcp.clientCiphers=TLS_DHE_RSA_WITH_AES_128_CBC_SHA256,TLS_DHE_RSA_WITH_AES_256_CBC_SHA256,TLS_DHE_RSA_WITH_AES_128_GCM_SHA256,TLS_DHE_RSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256,TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384,TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
-                 *
-                 * # for ECC, in CS.cfg
-                 * tcp.clientCiphers=TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256,TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384
-                 *
-                 * Note: this setting will affect ALL TLS socket creations after
-                 *   unless overwritten by further settings such as either:
-                 *   CA->KRA: ca.connector.KRA.clientCiphers
-                 *   TPS->KRA/CA/TKS: tps.connector.<ca|kra|tks id>.clientCiphers
-                 */
-                try {
-                    mClientCiphers = config.getClientCiphers();
-                    if (mClientCiphers != null) {
-                        mClientCiphers = mClientCiphers.trim();
-                        if (!mClientCiphers.isEmpty()) {
-                            CryptoUtil.setClientCiphers(mClientCiphers);
-                            log(method +"config tcp.clientCiphers: " + mClientCiphers);
-                        } else
-                            log(method +"config tcp.clientCiphers: not found");
-                     }
-                } catch (Exception econf) {
-                    // handled as default below
-                    log(method +"config tcp.clientCiphers: Exception treated as ciphers not set: " + econf.toString());
+    public void setAuditor(Auditor engine) {
+        this.auditor = engine;
+    }
+
+    public boolean getSecure() {
+        return secure;
+    }
+
+    public void setSecure(boolean secure) {
+        this.secure = secure;
+    }
+
+    public String getClientCertNickname() {
+        return clientCertNickname;
+    }
+
+    public void setClientCertNickname(String clientCertNickname) {
+        this.clientCertNickname = clientCertNickname;
+    }
+
+    public void addSocketListener(SSLSocketListener socketListener) {
+        socketListeners.add(socketListener);
+    }
+
+    public void removeSocketListener(SSLSocketListener socketListener) {
+        socketListeners.remove(socketListener);
+    }
+
+    public SSLCertificateApprovalCallback getApprovalCallback() {
+        return approvalCallback;
+    }
+
+    public void setApprovalCallback(SSLCertificateApprovalCallback approvalCallback) {
+        this.approvalCallback = approvalCallback;
+    }
+
+    public void init() {
+        init(null);
+    }
+
+    public void init(PKISocketConfig config) {
+
+        logger.debug("PKISocketFactory: Initializing PKISocketFactory");
+
+        if (config == null) {
+            // use defaults
+            return;
+        }
+
+        try {
+            keepAlive = config.isKeepAlive();
+            logger.debug("PKISocketFactory: - keep alive: " + keepAlive);
+
+            /*
+             * about ciphers
+             * # for RSA, in CS.cfg
+             * tcp.clientCiphers=TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256,TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384,TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+             *
+             * # for ECC, in CS.cfg
+             * tcp.clientCiphers=TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256,TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384
+             *
+             * Note: this setting will affect ALL TLS socket creations after
+             *   unless overwritten by further settings such as either:
+             *   CA->KRA: ca.connector.KRA.clientCiphers
+             *   TPS->KRA/CA/TKS: tps.connector.<ca|kra|tks id>.clientCiphers
+             */
+            mClientCiphers = config.getClientCiphers();
+            logger.debug("PKISocketFactory: - client ciphers: " + mClientCiphers);
+
+            if (mClientCiphers != null) {
+                mClientCiphers = mClientCiphers.trim();
+
+                if (!mClientCiphers.isEmpty()) {
+                    CryptoUtil.setClientCiphers(mClientCiphers);
                 }
-            } else {
-                keepAlive = true;
             }
-            log("TCP Keep-Alive: " + keepAlive);
-            sockListener = new PKIClientSocketListener();
 
         } catch (Exception e) {
-            String message = "Unable to read TCP configuration: " + e;
-            log(message, e);
+            String message = "Unable to initialize socket factory: " + e.getMessage();
+            logger.error("PKISocketFactory: " + message, e);
             throw new RuntimeException(message, e);
         }
     }
 
     public SSLSocket makeSSLSocket(String host, int port) throws UnknownHostException, IOException {
-        String method = "ldapconn/PKISocketFactory.makeSSLSocket: ";
-        log(method + "begins");
 
-        /*
-         * let inherit TLS range and cipher settings
-         */
+        logger.debug("PKISocketFactory: Creating SSL socket for " + host + ":" + port);
+
+        // let it inherit TLS range and cipher settings
 
         SSLSocket s;
 
-        if (mClientAuthCertNickname == null) {
-            s = new SSLSocket(host, port);
-
+        if (clientCertNickname == null) {
+            s = new SSLSocket(host, port, null, 0, approvalCallback, null);
         } else {
             // Let's create a selection callback in the case the client auth
             // No longer manually set the cert name.
@@ -161,14 +193,17 @@ public class PKISocketFactory implements LDAPSSLSocketFactoryExt {
 
             Socket js = new Socket(InetAddress.getByName(host), port);
             s = new SSLSocket(js, host,
-                    null,
-                    new SSLClientCertificateSelectionCB(mClientAuthCertNickname));
+                    approvalCallback,
+                    new SSLClientCertificateSelectionCB(clientCertNickname));
         }
 
         s.setUseClientMode(true);
         s.enableV2CompatibleHello(false);
 
-        s.addSocketListener(sockListener);
+        for (SSLSocketListener socketListener : socketListeners) {
+            logger.debug("PKISocketFactory: add socket listener");
+            s.addSocketListener(socketListener);
+        }
 
        /** opt for general setting in constructor init() above rather than
         *   socket-specific setting
@@ -195,10 +230,9 @@ public class PKISocketFactory implements LDAPSSLSocketFactoryExt {
         listener = new ClientHandshakeCB(this);
         s.addHandshakeCompletedListener(listener);
 
-        if (mClientAuthCertNickname != null) {
+        if (clientCertNickname != null) {
+            logger.debug("PKISocketFactory: - client cert: " + clientCertNickname);
             mClientAuth = true;
-            log(method +"LdapJssSSLSocket: set client auth cert nickname " +
-                    mClientAuthCertNickname);
 
             //We have already established the manual cert selection callback
             //Doing it this way will provide some debugging info on the candidate certs
@@ -210,10 +244,12 @@ public class PKISocketFactory implements LDAPSSLSocketFactoryExt {
 
     @Override
     public Socket makeSocket(String host, int port) throws LDAPException {
+
         Socket s = null;
 
         try {
             if (!secure) {
+                logger.debug("PKISocketFactory: Creating socket for " + host + ":" + port);
                 s = new Socket(host, port);
 
             } else {
@@ -223,7 +259,7 @@ public class PKISocketFactory implements LDAPSSLSocketFactoryExt {
             s.setKeepAlive(keepAlive);
 
         } catch (Exception e) {
-            if (!external) {
+            if (auditor != null) {
                 // for auditing
                 String localIP = "localhost";
                 try {
@@ -231,26 +267,28 @@ public class PKISocketFactory implements LDAPSSLSocketFactoryExt {
                 } catch (UnknownHostException e2) {
                     // default to "localhost";
                 }
-                SignedAuditEvent auditEvent;
-                auditEvent = ClientAccessSessionEstablishEvent.createFailureEvent(
+
+                SignedAuditEvent auditEvent = ClientAccessSessionEstablishEvent.createFailureEvent(
                         localIP,
                         host,
                         Integer.toString(port),
                         "SYSTEM",
                         "connect:" +e.toString());
-                signedAuditLogger.log(auditEvent);
+                auditor.log(auditEvent);
             }
 
-            String message = "Unable to create socket: " + e;
-            log(message, e);
+            String message = "Unable to create socket: " + e.getMessage();
+            logger.error("PKISocketFactory: " + message, e);
+
             if (s != null) {
                 try {
                     s.close();
                 } catch (IOException e1) {
-                    log("Unable to close socket: " + e1.getMessage(), e1);
+                    logger.error("PKISocketFactory: Unable to close socket: " + e1.getMessage(), e1);
                 }
             }
-            throw new LDAPException(message);
+
+            throw new LDAPException(message, LDAPException.UNAVAILABLE);
         }
 
         return s;
@@ -266,27 +304,6 @@ public class PKISocketFactory implements LDAPSSLSocketFactoryExt {
         return null;
     }
 
-    public void log(int level, String msg) {
-    }
-
-    private static void log(String msg) {
-        log(msg, null);
-    }
-
-    private static void log(String msg, Exception e) {
-        if(!external && e != null){
-            logger.error(msg, e);
-        } else if (!external) {
-            logger.debug(msg);
-        } else {
-            if(e != null){
-                Logger.getLogger("PKISocketFactory").log(Level.SEVERE, e.getMessage());
-            } else {
-                Logger.getLogger("PKISocketFactory").log(Level.INFO, msg);
-            }
-        }
-    }
-
     static class ClientHandshakeCB implements SSLHandshakeCompletedListener {
         Object sc;
 
@@ -296,7 +313,7 @@ public class PKISocketFactory implements LDAPSSLSocketFactoryExt {
 
         @Override
         public void handshakeCompleted(SSLHandshakeCompletedEvent event) {
-            log("SSL handshake happened");
+            logger.debug("ClientHandshakeCB: SSL handshake happened");
         }
     }
 
@@ -304,14 +321,14 @@ public class PKISocketFactory implements LDAPSSLSocketFactoryExt {
         String desiredCertName = null;
 
         public SSLClientCertificateSelectionCB(String clientAuthCertNickname) {
-            log("SSLClientCertificateSelectionCB: Setting desired cert nickname to: " + clientAuthCertNickname);
+            logger.debug("SSLClientCertificateSelectionCB: Setting desired cert nickname to: " + clientAuthCertNickname);
             desiredCertName = clientAuthCertNickname;
         }
 
         @Override
         public String select(Vector<String> certs) {
 
-            log("SSLClientCertificatSelectionCB: Entering!");
+            logger.debug("SSLClientCertificatSelectionCB: Entering!");
 
             if(desiredCertName == null) {
                 return null;
@@ -322,19 +339,16 @@ public class PKISocketFactory implements LDAPSSLSocketFactoryExt {
 
             while(itr.hasNext()){
                 String candidate = itr.next();
-                log("Candidate cert: " + candidate);
+                logger.debug("SSLClientCertificatSelectionCB: Candidate cert: " + candidate);
                 if(desiredCertName.equalsIgnoreCase(candidate)) {
                     selection = candidate;
-                    log("SSLClientCertificateSelectionCB: desired cert found in list: " + desiredCertName);
+                    logger.debug("SSLClientCertificateSelectionCB: desired cert found in list: " + desiredCertName);
                     break;
                 }
             }
 
-            log("SSLClientCertificateSelectionCB: returning: " + selection);
+            logger.debug("SSLClientCertificateSelectionCB: returning: " + selection);
             return selection;
-
         }
-
     }
-
 }

@@ -1,18 +1,22 @@
 package com.netscape.certsrv.system;
 
-import static org.junit.Assert.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.netscape.certsrv.util.JSONSerializer;
 
 public class SecurityDomainHostTest {
 
+    public static Logger logger = LoggerFactory.getLogger(SecurityDomainHostTest.class);
+
     private static SecurityDomainHost before = new SecurityDomainHost();
 
-    @Before
-    public void setUpBefore() {
+    @BeforeAll
+    public static void setUpBefore() {
         before.setId("CA localhost 8443");
         before.setHostname("localhost");
         before.setPort("8080");
@@ -23,10 +27,10 @@ public class SecurityDomainHostTest {
     public void testJSON() throws Exception {
         // Act
         String json = before.toJSON();
-        System.out.println("JSON (before): " + json);
+        logger.debug("JSON (before): " + json);
 
         SecurityDomainHost afterJSON = JSONSerializer.fromJSON(json, SecurityDomainHost.class);
-        System.out.println("JSON (after): " + afterJSON.toJSON());
+        logger.debug("JSON (after): " + afterJSON.toJSON());
 
         // Assert
         assertEquals(before, afterJSON);

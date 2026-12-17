@@ -1,0 +1,20 @@
+# rpminspect profile for PKI
+
+---
+inspections:
+    # Don't run metadata check as we can't know the build host subdomain
+    # of CI runners in advance to add to an allow list
+    metadata: off
+
+annocheck:
+    # LTO tests fail for the Tools RPM, requires inspection when there is time
+    jobs:
+        - hardened: --skip-lto --skip-cf-protection
+
+# use javabytecode configuration from rpminspect-data-fedora
+# https://github.com/rpminspect/rpminspect-data-fedora/blob/main/fedora.yaml#L572-L596
+
+runpath:
+   # The TPS needs access to this path
+   allowed_paths:
+        - /usr/lib64/tps

@@ -6,12 +6,13 @@ set(TPS_PUBLIC_INCLUDE_DIRS
   ${CMAKE_CURRENT_BINARY_DIR}
   ${CMAKE_CURRENT_SOURCE_DIR}
   ${TPS_INCLUDE_DIR}
-  CACHE INTERNAL "tps public include directories"
+  CACHE INTERNAL "TPS public include directories"
 )
 
 set(TPS_PRIVATE_INCLUDE_DIRS
   ${TPS_PUBLIC_INCLUDE_DIRS}
   ${CMAKE_BINARY_DIR}
+  ${JNI_INCLUDE_DIRS}
   ${NSS_INCLUDE_DIRS}
   ${NSPR_INCLUDE_DIRS}
   ${APR_INCLUDE_DIRS}
@@ -20,18 +21,7 @@ set(TPS_PRIVATE_INCLUDE_DIRS
 
 set(TPS_SHARED_LIBRARY
   tps_library
-  CACHE INTERNAL "tps shared library"
-)
-
-find_library(ZLIB_LIBRARY
-  NAMES
-    z
-  PATHS
-    /usr/lib
-    /usr/lib64
-    /usr/local/lib
-    /opt/local/lib
-    /sw/lib
+  CACHE INTERNAL "TPS shared library"
 )
 
 set(TPS_LINK_LIBRARIES
@@ -39,17 +29,19 @@ set(TPS_LINK_LIBRARIES
   ${NSS_LIBRARIES}
   ${APR_LIBRARIES}
   ${LDAP_LIBRARIES}
-  ${TOKENDB_SHARED_LIBRARY}
-  ${ZLIB_LIBRARY}
 )
 
 set(tps_library_SRCS
     main/Buffer.cpp
     main/NameValueSet.cpp
     main/Util.cpp
+    main/RA_Client.cpp
+    main/RA_Conn.cpp
     main/RA_Msg.cpp
+    main/RA_Token.cpp
     main/Memory.cpp
     main/AuthParams.cpp
+    main/TPSClientCLI.cpp
     apdu/APDU.cpp
     apdu/Unblock_Pin_APDU.cpp
     apdu/Create_Object_APDU.cpp
@@ -108,12 +100,12 @@ set_target_properties(
     ${TPS_SHARED_LIBRARY}
     PROPERTIES
         OUTPUT_NAME
-            tps
+            pki-tps
 )
 
 install(
     TARGETS
         ${TPS_SHARED_LIBRARY}
-    LIBRARY DESTINATION ${LIB_INSTALL_DIR}/tps
+    LIBRARY DESTINATION ${LIB_INSTALL_DIR}
 )
 

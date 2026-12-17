@@ -17,14 +17,34 @@
 // --- END COPYRIGHT BLOCK ---
 package com.netscape.certsrv.authority;
 
-import com.netscape.certsrv.base.ISubsystem;
+import com.netscape.cmscore.base.ConfigStore;
 
 /**
  * Authority interface.
  *
  * @version $Revision$ $Date$
  */
-public interface IAuthority extends ISubsystem {
+public interface IAuthority {
+
+    /**
+     * Retrieves the name of this authority.
+     *
+     * @return authority identifier
+     */
+    public String getId();
+
+    /**
+     * Stops this authority. The owner may call shutdown
+     * anytime after initialization.
+     */
+    public void shutdown();
+
+    /**
+     * Returns the configuration storage of this authority.
+     *
+     * @return configuration store of this authority
+     */
+    public ConfigStore getConfigStore();
 
     /**
      * nickname of signing (id) cert

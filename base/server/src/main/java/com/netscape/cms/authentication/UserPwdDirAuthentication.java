@@ -25,8 +25,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Vector;
 
+import org.dogtagpki.server.authentication.AuthManager;
 import org.dogtagpki.server.authentication.AuthManagerConfig;
 import org.dogtagpki.server.authentication.AuthToken;
+import org.dogtagpki.server.authentication.AuthenticationConfig;
 
 import com.netscape.certsrv.authentication.AuthCredentials;
 import com.netscape.certsrv.authentication.EInvalidCredentials;
@@ -34,15 +36,13 @@ import com.netscape.certsrv.authentication.EMissingCredential;
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.EPropertyNotFound;
 import com.netscape.certsrv.base.IExtendedPluginInfo;
-import com.netscape.certsrv.ldap.ELdapException;
+import com.netscape.certsrv.dbs.DBException;
 import com.netscape.certsrv.profile.EProfileException;
 import com.netscape.certsrv.property.Descriptor;
 import com.netscape.certsrv.property.IDescriptor;
-import com.netscape.cms.profile.ProfileAuthenticator;
 // cert server x509 imports
 // java sdk imports.
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.apps.CMSEngine;
 // cert server imports.
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.request.Request;
@@ -61,15 +61,11 @@ import netscape.ldap.LDAPSearchResults;
  *
  * @version $Revision$, $Date$
  */
-public class UserPwdDirAuthentication extends DirBasedAuthentication
-        implements ProfileAuthenticator {
+public class UserPwdDirAuthentication extends DirBasedAuthentication {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(UserPwdDirAuthentication.class);
     /* required credentials to authenticate. uid and pwd are strings. */
-    public static final String CRED_UID = "uid";
-    public static final String CRED_PWD = "pwd";
     public String mAttr = CRED_UID;
-
     protected String[] mRequiredCreds = { mAttr, CRED_PWD };
 
     protected String mAttrName = null;
@@ -136,12 +132,13 @@ public class UserPwdDirAuthentication extends DirBasedAuthentication
      * @exception EBaseException If an error occurs during initialization.
      */
     @Override
-    public void init(String name, String implName, AuthManagerConfig config)
+    public void init(
+            AuthenticationConfig authenticationConfig,
+            String name, String implName, AuthManagerConfig config)
             throws EBaseException {
-        super.init(name, implName, config);
+        super.init(authenticationConfig, name, implName, config);
 
         logger.debug("UserPwdDirAuthentication init");
-        CMSEngine engine = CMS.getCMSEngine();
         mAttrName = mLdapConfig.getString("attrName", null);
         if (mAttrName == null || mAttrName.trim().length() == 0) {
             throw new EPropertyNotFound(CMS.getUserMessage("CMS_BASE_GET_PROPERTY_FAILED", "attrName"));
@@ -357,12 +354,12 @@ public class UserPwdDirAuthentication extends DirBasedAuthentication
 
             case LDAPException.SERVER_DOWN:
                 logger.error("UserPwdDirAuthentication: " + CMS.getLogMessage("LDAP_SERVER_DOWN"));
-                throw new ELdapException(
+                throw new DBException(
                         CMS.getUserMessage("CMS_LDAP_SERVER_UNAVAILABLE", conn.getHost(), "" + conn.getPort()));
 
             default:
                 logger.error("UserPwdDirAuthentication: " + CMS.getLogMessage("OPERATION_ERROR", e.getMessage()));
-                throw new ELdapException(
+                throw new DBException(
                         CMS.getUserMessage("CMS_LDAP_OTHER_LDAP_EXCEPTION",
                                 e.errorCodeToString()));
             }
@@ -457,7 +454,7 @@ public class UserPwdDirAuthentication extends DirBasedAuthentication
     @Override
     public void populate(AuthToken token, Request request)
             throws EProfileException {
-        request.setExtData(ProfileAuthenticator.AUTHENTICATED_NAME,
+        request.setExtData(AuthManager.AUTHENTICATED_NAME,
                 token.getInString(USER_DN));
     }
 

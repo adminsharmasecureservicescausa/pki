@@ -9,6 +9,7 @@ import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
 import org.dogtagpki.cli.CommandCLI;
 
+import com.netscape.certsrv.client.PKIClient;
 import com.netscape.certsrv.system.SecurityDomainClient;
 import com.netscape.certsrv.system.SecurityDomainHost;
 import com.netscape.cmstools.cli.MainCLI;
@@ -32,7 +33,10 @@ public class SecurityDomainHostAddCLI extends CommandCLI {
 
     @Override
     public void createOptions() {
-        Option option = new Option(null, "port", true, "Port (default: 8080)");
+
+        super.createOptions();
+
+        Option option = new Option(null, "port", true, "Port");
         option.setArgName("port");
         options.addOption(option);
 
@@ -63,7 +67,7 @@ public class SecurityDomainHostAddCLI extends CommandCLI {
         SecurityDomainHost host = new SecurityDomainHost();
         host.setId(hostID);
 
-        String port = cmd.getOptionValue("port", "8080");
+        String port = cmd.getOptionValue("port");
         host.setPort(port);
 
         String securePort = cmd.getOptionValue("securePort", "8443");
@@ -80,7 +84,8 @@ public class SecurityDomainHostAddCLI extends CommandCLI {
         MainCLI mainCLI = (MainCLI) getRoot();
         mainCLI.init();
 
-        SecurityDomainClient securityDomainClient = securityDomainHostCLI.getSecurityDomainClient();
+        PKIClient client = mainCLI.getPKIClient();
+        SecurityDomainClient securityDomainClient = securityDomainHostCLI.getSecurityDomainClient(client);
         securityDomainClient.addHost(host);
     }
 }

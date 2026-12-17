@@ -17,21 +17,21 @@
 // --- END COPYRIGHT BLOCK ---
 package com.netscape.cms.authorization;
 
+import java.util.Collection;
 import java.util.Enumeration;
+import java.util.Set;
 
 import org.dogtagpki.server.authorization.AuthzManagerConfig;
 
+import com.netscape.certsrv.acls.ACLEntry;
 import com.netscape.certsrv.acls.EACLsException;
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.IExtendedPluginInfo;
-import com.netscape.certsrv.ldap.ELdapException;
+import com.netscape.certsrv.dbs.DBException;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.apps.CMSEngine;
-import com.netscape.cmscore.apps.EngineConfig;
 import com.netscape.cmscore.ldapconn.LDAPConfig;
 import com.netscape.cmscore.ldapconn.LDAPConnectionConfig;
 import com.netscape.cmscore.ldapconn.LdapBoundConnFactory;
-import com.netscape.cmscore.ldapconn.PKISocketConfig;
 
 import netscape.ldap.LDAPAttribute;
 import netscape.ldap.LDAPConnection;
@@ -45,8 +45,6 @@ import netscape.ldap.LDAPv3;
 /**
  * A class for ldap acls based authorization manager
  * The ldap server used for acls is the cms internal ldap db.
- *
- * @version $Revision$, $Date$
  */
 public class DirAclAuthz extends AAclAuthz
         implements IExtendedPluginInfo {
@@ -57,6 +55,7 @@ public class DirAclAuthz extends AAclAuthz
 
     private LdapBoundConnFactory mLdapConnFactory;
     private String mBaseDN = null;
+    private boolean loaded;
     private static boolean needsFlush = false;
 
     /**
@@ -76,9 +75,7 @@ public class DirAclAuthz extends AAclAuthz
                 "Use SSL to connect to directory?");
         mExtendedPluginInfo.add("ldap.ldapconn.version;choice(3,2);" +
                 "LDAP protocol version");
-        mExtendedPluginInfo.add("ldap.basedn;string,required;Base DN to start sarching " +
-                "under. If the ACL's DN is 'cn=resourceACL, o=NetscapeCertificateServer' you " +
-                "might want to use 'o=NetscapeCertificateServer' here");
+        mExtendedPluginInfo.add("ldap.basedn;string,required;Base DN to start sarching under.");
         mExtendedPluginInfo.add("ldap.minConns;number;number of connections " +
                 "to keep open to directory server. Default 5.");
         mExtendedPluginInfo.add("ldap.maxConns;number;when needed, connection "
@@ -113,9 +110,6 @@ public class DirAclAuthz extends AAclAuthz
 
         super.init(name, implName, config);
 
-        CMSEngine engine = CMS.getCMSEngine();
-        EngineConfig cs = engine.getConfig();
-
         searchBase = config.getString(PROP_SEARCHBASE, null);
 
         LDAPConfig ldapConfig = config.getLDAPConfig();
@@ -139,56 +133,130 @@ public class DirAclAuthz extends AAclAuthz
             }
         }
 
-        PKISocketConfig socketConfig = cs.getSocketConfig();
+        mLdapConnFactory = engine.createLdapBoundConnFactory("DirAclAuthz", ldapConfig);
 
-        mLdapConnFactory = new LdapBoundConnFactory("DirAclAuthz");
-        mLdapConnFactory.init(socketConfig, ldapConfig, engine.getPasswordStore());
+        logger.info("DirAclAuthz: initialization done");
+    }
 
-        // retrieve aclResources from the LDAP server and load
-        // into memory
-        LDAPConnection conn = null;
+    /**
+     * Load ACLs from LDAP.
+     *
+     * The method is synchronized to prevent race conditions.
+     *
+     * @throws EACLsException
+     */
+    public synchronized void loadACLs() throws EACLsException {
 
-        String basedn = mBaseDN;
+        if (loaded) return;
+
+        logger.info("DirAclAuthz: Loading ACL resources");
+
+        String baseDN = mBaseDN;
         String filter = "cn=aclResources";
+
         if (searchBase != null) {
-            basedn = String.join(",", searchBase, basedn);
+            baseDN = String.join(",", searchBase, baseDN);
             filter = "objectclass=CertACLs";
         }
 
-        logger.debug("DirAclAuthz: searching for " + basedn + " (" + filter + ")");
+        logger.debug("DirAclAuthz: Searching " + baseDN + " for " + filter);
+
+        LDAPConnection conn = null;
 
         try {
             conn = getConn();
-            LDAPSearchResults res = conn.search(basedn, LDAPv3.SCOPE_SUB, filter, null, false);
-            returnConn(conn);
+            LDAPSearchResults res = conn.search(baseDN, LDAPv3.SCOPE_SUB, filter, null, false);
 
-            if (res.hasMoreElements()) {
-
-                LDAPEntry entry = (LDAPEntry) res.nextElement();
-                logger.info("DirAclAuthz: found " + entry.getDN());
-
-                LDAPAttribute aclRes = entry.getAttribute("resourceACLS");
-
-                Enumeration<String> en = aclRes.getStringValues();
-
-                while (en != null && en.hasMoreElements()) {
-                    addACLs(en.nextElement());
-                }
-
-            } else {
-                logger.info("DirAclAuthz: no results");
+            if (!res.hasMoreElements()) {
+                logger.info("DirAclAuthz: ACL resources not found");
+                return;
             }
 
-            logger.info("DirAclAuthz: initialization done");
+            LDAPEntry entry = res.next();
+            logger.info("DirAclAuthz: ACL resources found: " + entry.getDN());
+
+            LDAPAttribute aclRes = entry.getAttribute("resourceACLS");
+            Enumeration<String> en = aclRes.getStringValues();
+
+            while (en.hasMoreElements()) {
+                String resACLs = en.nextElement();
+
+                ACL acl = ACL.parseACL(resACLs);
+                logger.info("DirAclAuthz: - " + acl.getName());
+
+                // call super.addACLs() directly to avoid re-entering loadACLs()
+                super.addACLs(acl);
+            }
 
         } catch (LDAPException e) {
-            if (engine.isPreOpMode() && e.getLDAPResultCode() == LDAPException.NO_SUCH_OBJECT) {
-                logger.warn("DirAclAuthz: Unable to find base DN: " + basedn);
-                logger.warn("DirAclAuthz: Ignore missing base DN in pre-op mode");
-            } else {
-                throw new EACLsException(CMS.getUserMessage("CMS_ACL_CONNECT_LDAP_FAIL", e.getMessage()), e);
-            }
+            throw new EACLsException(CMS.getUserMessage("CMS_ACL_CONNECT_LDAP_FAIL", e.getMessage()), e);
+
+        } catch (DBException e) {
+            throw new EACLsException(CMS.getUserMessage("CMS_ACL_CONNECT_LDAP_FAIL", e.getMessage()), e);
+
+        } finally {
+            returnConn(conn);
         }
+
+        loaded = true;
+    }
+
+    @Override
+    public void addACLs(String resACLs) throws EACLsException {
+        if (!loaded) loadACLs();
+        super.addACLs(resACLs);
+    }
+
+    @Override
+    public void addACLs(ACL acl) throws EACLsException {
+        if (!loaded) loadACLs();
+        super.addACLs(acl);
+    }
+
+    @Override
+    public void accessInit(String accessInfo) throws EBaseException {
+        if (!loaded) loadACLs();
+        super.accessInit(accessInfo);
+    }
+
+    @Override
+    public ACL getACL(String target) throws EACLsException {
+        if (!loaded) loadACLs();
+        return super.getACL(target);
+    }
+
+    @Override
+    protected Set<String> getTargetNames() throws EACLsException {
+        if (!loaded) loadACLs();
+        return super.getTargetNames();
+    }
+
+    @Override
+    public Collection<ACL> getACLs() throws EACLsException {
+        if (!loaded) loadACLs();
+        return super.getACLs();
+    }
+
+    @Override
+    protected boolean checkACLs(String name, String perm) throws EACLsException {
+        if (!loaded) loadACLs();
+        return super.checkACLs(name, perm);
+    }
+
+    @Override
+    protected Iterable<ACLEntry> getEntries(
+            ACLEntry.Type entryType,
+            Iterable<String> nodes,
+            String operation
+    ) throws EACLsException {
+        if (!loaded) loadACLs();
+        return super.getEntries(entryType, nodes, operation);
+    }
+
+    @Override
+    public boolean isTypeUnique(String type) throws EACLsException {
+        if (!loaded) loadACLs();
+        return super.isTypeUnique(type);
     }
 
     /**
@@ -207,6 +275,7 @@ public class DirAclAuthz extends AAclAuthz
     @Override
     public void updateACLs(String id, String rights, String strACLs,
             String desc) throws EACLsException {
+        if (!loaded) loadACLs();
         try {
             super.updateACLs(id, rights, strACLs, desc);
             flushResourceACLs();
@@ -232,11 +301,10 @@ public class DirAclAuthz extends AAclAuthz
             LDAPAttribute attrs = new LDAPAttribute("resourceACLS");
             LDAPModificationSet mod = new LDAPModificationSet();
 
-            Enumeration<ACL> en = aclResElements();
+            Collection<ACL> acls = getACLs();
 
-            if (en.hasMoreElements() == true) {
-                while (en.hasMoreElements()) {
-                    ACL a = en.nextElement();
+            if (!acls.isEmpty()) {
+                for (ACL a : acls) {
                     for (String s : a.getResourceACLs()) {
                         attrs.addValue(s);
                     }
@@ -254,19 +322,15 @@ public class DirAclAuthz extends AAclAuthz
             System.out.println(ex.toString());
             throw new EACLsException(CMS.getUserMessage("CMS_ACL_UPDATE_FAIL"));
         } finally {
-            try {
-                returnConn(conn);
-            } catch (ELdapException e) {
-                logger.warn("DirAclAuthz: couldn't return connection: " + e.getMessage(), e);
-            }
+            returnConn(conn);
         }
     }
 
-    protected LDAPConnection getConn() throws ELdapException {
+    protected LDAPConnection getConn() throws DBException {
         return mLdapConnFactory.getConn();
     }
 
-    protected void returnConn(LDAPConnection conn) throws ELdapException {
+    protected void returnConn(LDAPConnection conn) {
         mLdapConnFactory.returnConn(conn);
     }
 
@@ -287,7 +351,7 @@ public class DirAclAuthz extends AAclAuthz
 
         try {
             if (mLdapConnFactory != null) mLdapConnFactory.reset();
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             logger.warn("DirAclAuthz: " + CMS.getLogMessage("AUTHZ_EVALUATOR_LDAP_ERROR", e.toString()), e);
         }
     }

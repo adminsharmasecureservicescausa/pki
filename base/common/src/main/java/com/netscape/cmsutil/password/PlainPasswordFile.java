@@ -28,10 +28,9 @@ import java.util.Enumeration;
 import java.util.Properties;
 import java.util.Vector;
 
-public class PlainPasswordFile implements IPasswordStore {
+public class PlainPasswordFile extends PasswordStore {
     private String mPwdPath = "";
     private Properties mPwdStore;
-    private String id;
 
     private static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(PlainPasswordFile.class);
 
@@ -154,15 +153,6 @@ public class PlainPasswordFile implements IPasswordStore {
             }
         }
 
-    }
-
-    public String getId() {
-        return id;
-    }
-
-    @Override
-    public void setId(String id) {
-        this.id = id;
     }
 
     public int getSize() {

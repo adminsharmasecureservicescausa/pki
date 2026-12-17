@@ -19,8 +19,8 @@ package com.netscape.ca;
 
 import java.math.BigInteger;
 import java.util.Date;
-import java.util.Hashtable;
-import java.util.Vector;
+import java.util.List;
+import java.util.Map;
 
 import org.mozilla.jss.netscape.security.util.BitArray;
 import org.mozilla.jss.netscape.security.x509.CRLExtensions;
@@ -32,18 +32,16 @@ import org.mozilla.jss.netscape.security.x509.RevocationReason;
 import org.mozilla.jss.netscape.security.x509.RevokedCertImpl;
 import org.mozilla.jss.netscape.security.x509.RevokedCertificate;
 
-import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.ca.ECAException;
-import com.netscape.cmscore.apps.CMS;
+import com.netscape.certsrv.dbs.certdb.CertId;
 import com.netscape.cmscore.dbs.CertRecord;
 import com.netscape.cmscore.dbs.ElementProcessor;
 import com.netscape.cmscore.dbs.RevocationInfo;
 
-public class CertRecordProcessor extends ElementProcessor {
+public class CertRecordProcessor extends ElementProcessor<CertRecord> {
 
-    public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CertRecordProcessor.class);
+    public static final org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CertRecordProcessor.class);
 
-    private Hashtable<BigInteger, RevokedCertificate> crlCerts;
+    private Map<BigInteger, RevokedCertificate> crlCerts;
     private boolean allowExtensions;
     private CRLIssuingPoint issuingPoint;
 
@@ -52,7 +50,7 @@ public class CertRecordProcessor extends ElementProcessor {
     private BitArray onlySomeReasons;
 
     public CertRecordProcessor(
-            Hashtable<BigInteger, RevokedCertificate> crlCerts,
+            Map<BigInteger, RevokedCertificate> crlCerts,
             CRLIssuingPoint ip,
             boolean allowExtensions) {
 
@@ -66,16 +64,12 @@ public class CertRecordProcessor extends ElementProcessor {
         boolean result = false;
         CMSCRLExtensions exts = null;
 
-        if (issuingDistPointAttempted == true) {
-            if ((issuingDistPointEnabled == true) && (onlySomeReasons != null)) {
-                return true;
-            } else {
-                return false;
-            }
+        if (issuingDistPointAttempted ) {
+            return issuingDistPointEnabled && onlySomeReasons != null;
         }
 
         issuingDistPointAttempted = true;
-        exts = (CMSCRLExtensions) issuingPoint.getCRLExtensions();
+        exts = issuingPoint.getCRLExtensions();
 
         if (exts == null) {
             return result;
@@ -84,7 +78,7 @@ public class CertRecordProcessor extends ElementProcessor {
         boolean isIssuingDistPointExtEnabled = false;
         isIssuingDistPointExtEnabled = exts.isCRLExtensionEnabled(IssuingDistributionPointExtension.NAME);
 
-        if (isIssuingDistPointExtEnabled == false) {
+        if (!isIssuingDistPointExtEnabled) {
             issuingDistPointEnabled = false;
             return false;
         }
@@ -93,10 +87,9 @@ public class CertRecordProcessor extends ElementProcessor {
 
         // Get info out of the IssuingDistPointExtension
         CRLExtensions ext = new CRLExtensions();
-        Vector<String> extNames = exts.getCRLExtensionNames();
+        List<String> extNames = exts.getCRLExtensionNames();
 
-        for (int i = 0; i < extNames.size(); i++) {
-            String extName = extNames.elementAt(i);
+        for (String extName : extNames) {
             if (extName.equals(IssuingDistributionPointExtension.NAME)) {
                 exts.addToCRLExtensions(ext, extName, null);
             }
@@ -107,6 +100,7 @@ public class CertRecordProcessor extends ElementProcessor {
         try {
             issuingDistExt = ext.get(IssuingDistributionPointExtension.NAME);
         } catch (Exception e) {
+            // Swallowing exception?
         }
 
         IssuingDistributionPointExtension iExt = null;
@@ -121,19 +115,19 @@ public class CertRecordProcessor extends ElementProcessor {
             issuingDistributionPoint = iExt.getIssuingDistributionPoint();
         }
 
-        BitArray onlySomeReasons = null;
+        BitArray osr = null;
 
         if (issuingDistributionPoint != null) {
-            onlySomeReasons = issuingDistributionPoint.getOnlySomeReasons();
+            osr = issuingDistributionPoint.getOnlySomeReasons();
         }
 
         boolean applyReasonMatch = false;
 
-        if (onlySomeReasons != null) {
-            applyReasonMatch = !onlySomeReasons.toString().equals("0000000");
-            logger.debug("applyReasonMatch " + applyReasonMatch);
-            if (applyReasonMatch == true) {
-                this.onlySomeReasons = onlySomeReasons;
+        if (osr != null) {
+            applyReasonMatch = !osr.toString().equals("0000000");
+            logger.debug("applyReasonMatch {}", applyReasonMatch);
+            if (applyReasonMatch) {
+                this.onlySomeReasons = osr;
                 result = true;
             }
         }
@@ -167,7 +161,7 @@ public class CertRecordProcessor extends ElementProcessor {
                 CRLReasonExtension theReason = (CRLReasonExtension) crlReasonExt;
                 reason = (RevocationReason) theReason.get("value");
                 reasonIndex = reason.getCode();
-                logger.debug("revoked reason " + reason);
+                logger.debug("revoked reason {}", reason);
             } catch (Exception e) {
                 return includeCert;
             }
@@ -178,10 +172,10 @@ public class CertRecordProcessor extends ElementProcessor {
         boolean reasonMatch = false;
         if (onlySomeReasons != null) {
             reasonMatch = onlySomeReasons.get(reasonIndex);
-            if (reasonMatch != true) {
-                includeCert = false;
+            if (reasonMatch) {
+                logger.debug("onlySomeReasons match! reason: {}", reason);
             } else {
-                logger.debug("onlySomeReasons match! reason: " + reason);
+                includeCert = false;
             }
         }
 
@@ -193,7 +187,7 @@ public class CertRecordProcessor extends ElementProcessor {
         // For now just check the onlySomeReason CRL IssuingDistributionPoint extension
         boolean includeCert = true;
 
-        if ((crlExtensions == null) || (allowExtensions == false)) {
+        if ((crlExtensions == null) || (!allowExtensions)) {
             return includeCert;
         }
 
@@ -201,7 +195,7 @@ public class CertRecordProcessor extends ElementProcessor {
 
         // If the CRLIssuingDistPointExtension is not available or
         // if onlySomeReasons does not apply, bail.
-        if (inited == false) {
+        if (!inited) {
             return includeCert;
         }
 
@@ -212,34 +206,28 @@ public class CertRecordProcessor extends ElementProcessor {
     }
 
     @Override
-    public void process(Object o) throws EBaseException {
-        try {
-            CertRecord certRecord = (CertRecord) o;
+    public void process(CertRecord certRecord) {
+        BigInteger serialNumber = certRecord.getSerialNumber();
+        CertId certID = new CertId(serialNumber);
 
-            BigInteger serialNumber = certRecord.getSerialNumber();
-            Date revocationDate = certRecord.getRevocationDate();
-            RevocationInfo revInfo = certRecord.getRevocationInfo();
+        Date revocationDate = certRecord.getRevocationDate();
+        RevocationInfo revInfo = certRecord.getRevocationInfo();
 
-            CRLExtensions entryExt = null;
-            CRLExtensions crlExts = null;
+        CRLExtensions entryExt = null;
+        CRLExtensions crlExts = null;
 
-            if (revInfo != null) {
-                crlExts = revInfo.getCRLEntryExtensions();
-                entryExt = issuingPoint.getRequiredEntryExtensions(crlExts);
-            }
+        if (revInfo != null) {
+            crlExts = revInfo.getCRLEntryExtensions();
+            entryExt = issuingPoint.getRequiredEntryExtensions(crlExts);
+        }
 
-            RevokedCertificate newRevokedCert = new RevokedCertImpl(serialNumber, revocationDate, entryExt);
+        RevokedCertificate newRevokedCert = new RevokedCertImpl(serialNumber, revocationDate, entryExt);
 
-            boolean includeCert = checkRevokedCertExtensions(crlExts);
+        boolean includeCert = checkRevokedCertExtensions(crlExts);
 
-            if (includeCert == true) {
-                crlCerts.put(serialNumber, newRevokedCert);
-                logger.debug("Putting certificate serial: 0x" + serialNumber.toString(16) + " into CRL hashtable");
-            }
-
-        } catch (EBaseException e) {
-            logger.error("CA failed constructing CRL entry: " + (crlCerts.size() + 1) + " " + e, e);
-            throw new ECAException(CMS.getUserMessage("CMS_CA_FAILED_CONSTRUCTING_CRL", e.toString()));
+        if (includeCert) {
+            logger.info("CertRecordProcessor: Adding cert {} into CRL", certID.toHexString()); //NOSONAR
+            crlCerts.put(serialNumber, newRevokedCert);
         }
     }
 }

@@ -34,8 +34,8 @@ import org.dogtagpki.server.tks.TPSConnectorConfig;
 import org.mozilla.jss.symkey.SessionKey;
 
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.ISubsystem;
-import com.netscape.certsrv.logging.ILogEventListener;
+import com.netscape.certsrv.base.Subsystem;
+import com.netscape.certsrv.logging.LogEventListener;
 import com.netscape.certsrv.selftests.EDuplicateSelfTestException;
 import com.netscape.certsrv.selftests.EInvalidSelfTestException;
 import com.netscape.certsrv.selftests.EMissingSelfTestException;
@@ -153,7 +153,7 @@ public class TKSKnownSessionKey
         }
 
         String defKeySetMacKey = null;
-        ISubsystem tks = engine.getSubsystem(mTksSubId);
+        Subsystem tks = engine.getSubsystem(mTksSubId);
         if (tks != null) {
             ConfigStore tksConfig = tks.getConfigStore();
             if (tksConfig != null) {
@@ -336,7 +336,7 @@ public class TKSKnownSessionKey
      * @exception Exception self test exception
      */
     @Override
-    public void runSelfTest(ILogEventListener listener) throws Exception {
+    public void runSelfTest(LogEventListener listener) throws Exception {
 
         TKSEngine engine = TKSEngine.getInstance();
         TKSEngineConfig cs = engine.getConfig();

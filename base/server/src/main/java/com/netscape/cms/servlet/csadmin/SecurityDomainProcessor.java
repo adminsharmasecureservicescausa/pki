@@ -38,9 +38,8 @@ import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
 
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.EPropertyNotFound;
-import com.netscape.certsrv.base.ISecurityDomainSessionTable;
 import com.netscape.certsrv.base.PKIException;
+import com.netscape.certsrv.base.SecurityDomainSessionTable;
 import com.netscape.certsrv.base.SessionContext;
 import com.netscape.certsrv.base.UnauthorizedException;
 import com.netscape.certsrv.logging.AuditEvent;
@@ -53,11 +52,10 @@ import com.netscape.certsrv.system.SecurityDomainHost;
 import com.netscape.certsrv.system.SecurityDomainSubsystem;
 import com.netscape.cms.servlet.processors.Processor;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.apps.EngineConfig;
 import com.netscape.cmscore.ldapconn.LDAPConfig;
 import com.netscape.cmscore.ldapconn.LdapBoundConnFactory;
-import com.netscape.cmscore.ldapconn.PKISocketConfig;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.security.JssSubsystem;
 import com.netscape.cmscore.usrgrp.UGSubsystem;
 import com.netscape.cmsutil.xml.XMLObject;
@@ -82,13 +80,8 @@ public class SecurityDomainProcessor extends Processor {
     public final static String SUCCESS = "0";
     public final static String FAILED = "1";
 
-    SecureRandom random;
-
-    public SecurityDomainProcessor(Locale locale) throws EPropertyNotFound, EBaseException {
+    public SecurityDomainProcessor(Locale locale) {
         super("securitydomain", locale);
-        CMSEngine engine = CMS.getCMSEngine();
-        JssSubsystem jssSubsystem = engine.getJSSSubsystem();
-        random = jssSubsystem.getRandomNumberGenerator();
     }
 
     public static String getEnterpriseGroupName(String subsystemname) {
@@ -101,22 +94,22 @@ public class SecurityDomainProcessor extends Processor {
             String subsystem) throws Exception {
 
         subsystem = subsystem.toUpperCase();
-        CMSEngine engine = CMS.getCMSEngine();
         UGSubsystem ugSubsystem = engine.getUGSubsystem();
 
+        Auditor auditor = engine.getAuditor();
         String group = getEnterpriseGroupName(subsystem);
         logger.debug("SecurityDomainProcessor: group: " + group);
 
         if (!ugSubsystem.isMemberOf(user, group)) {
 
-            signedAuditLogger.log(RoleAssumeEvent.createFailureEvent(
+            auditor.log(RoleAssumeEvent.createFailureEvent(
                     user,
                     group));
 
             throw new UnauthorizedException("User " + user + " is not a member of " + group + " group.");
         }
 
-        signedAuditLogger.log(RoleAssumeEvent.createSuccessEvent(
+        auditor.log(RoleAssumeEvent.createSuccessEvent(
                 user,
                 group));
 
@@ -129,33 +122,34 @@ public class SecurityDomainProcessor extends Processor {
 
         // generate random session ID
         // use positive number to avoid CLI issues
+        JssSubsystem jssSubsystem = engine.getJSSSubsystem();
+        SecureRandom random = jssSubsystem.getRandomNumberGenerator();
         Long num = Math.abs(random.nextLong());
         String sessionID = num.toString();
 
         String auditParams = "operation;;issue_token+token;;" + sessionID + "+ip;;" + ip +
                       "+uid;;" + user + "+groupname;;" + group;
 
-        ISecurityDomainSessionTable ctable = engine.getSecurityDomainSessionTable();
-        int status = ctable.addEntry(sessionID, ip, user, group);
-        String message;
+        SecurityDomainSessionTable ctable = engine.getSecurityDomainSessionTable();
+        try {
+            ctable.addEntry(sessionID, ip, user, group);
 
-        if (status == ISecurityDomainSessionTable.SUCCESS) {
-            message = CMS.getLogMessage(
-                               AuditEvent.SECURITY_DOMAIN_UPDATE,
-                               user,
-                               ILogger.SUCCESS,
-                               auditParams);
-            signedAuditLogger.log(message);
+            String message = CMS.getLogMessage(
+                    AuditEvent.SECURITY_DOMAIN_UPDATE,
+                    user,
+                    ILogger.SUCCESS,
+                    auditParams);
+            auditor.log(message);
 
-        } else {
-            message = CMS.getLogMessage(
-                               AuditEvent.SECURITY_DOMAIN_UPDATE,
-                               user,
-                               ILogger.FAILURE,
-                               auditParams);
-            signedAuditLogger.log(message);
+        } catch (Exception e) {
+            String message = CMS.getLogMessage(
+                    AuditEvent.SECURITY_DOMAIN_UPDATE,
+                    user,
+                    ILogger.FAILURE,
+                    auditParams);
+            auditor.log(message);
 
-            throw new PKIException("Failed to create session.");
+            throw new PKIException("Unable to create session: " + e.getMessage(), e);
         }
 
 
@@ -164,10 +158,8 @@ public class SecurityDomainProcessor extends Processor {
 
     public DomainInfo getDomainInfo() throws EBaseException {
 
-        CMSEngine engine = CMS.getCMSEngine();
+        logger.info("SecurityDomainProcessor: Getting domain info");
         EngineConfig cs = engine.getConfig();
-
-        PKISocketConfig socketConfig = cs.getSocketConfig();
 
         LdapBoundConnFactory connFactory = null;
         LDAPConnection conn = null;
@@ -177,39 +169,43 @@ public class SecurityDomainProcessor extends Processor {
             String[] attrs = null;
 
             LDAPConfig ldapConfig = cs.getInternalDBConfig();
-            String basedn = ldapConfig.getBaseDN();
-            String dn = "ou=Security Domain," + basedn;
-            String filter = "objectclass=pkiSecurityGroup";
-
-            connFactory = new LdapBoundConnFactory("SecurityDomainProcessor");
-            connFactory.init(socketConfig, ldapConfig, engine.getPasswordStore());
+            connFactory = engine.createLdapBoundConnFactory("SecurityDomainProcessor", ldapConfig);
 
             conn = connFactory.getConn();
 
-            // get the security domain name
+            String dn = "ou=Security Domain," + ldapConfig.getBaseDN();
             String name = conn.read(dn).getAttribute("name").getStringValues().nextElement();
-            logger.debug("SecurityDomainProcessor: name: " + name);
+            logger.info("SecurityDomainProcessor: - name: " + name);
 
             DomainInfo domain = new DomainInfo();
             domain.setName(name);
 
             // this should return CAList, KRAList etc.
-            LDAPSearchResults res = conn.search(dn, LDAPConnection.SCOPE_ONE, filter,
-                    attrs, true, cons);
+            LDAPSearchResults res = conn.search(
+                    dn,
+                    LDAPConnection.SCOPE_ONE,
+                    "objectclass=pkiSecurityGroup",
+                    attrs,
+                    true,
+                    cons);
 
             while (res.hasMoreElements()) {
                 dn = res.next().getDN();
                 String listName = dn.substring(3, dn.indexOf(","));
                 String subType = listName.substring(0, listName.indexOf("List"));
-                logger.debug("SecurityDomainProcessor: subtype: " + subType);
+                logger.info("SecurityDomainProcessor: - " + subType + " subsystems:");
 
-                filter = "objectclass=pkiSubsystem";
-                LDAPSearchResults res2 = conn.search(dn, LDAPConnection.SCOPE_ONE, filter,
-                        attrs, false, cons);
+                LDAPSearchResults res2 = conn.search(
+                        dn,
+                        LDAPConnection.SCOPE_ONE,
+                        "objectclass=pkiSubsystem",
+                        attrs,
+                        false,
+                        cons);
 
                 while (res2.hasMoreElements()) {
                     LDAPEntry entry = res2.next();
-                    logger.debug("SecurityDomainProcessor:  - " + entry.getDN());
+                    logger.info("SecurityDomainProcessor:   - " + entry.getDN());
 
                     SecurityDomainHost host = new SecurityDomainHost();
 
@@ -220,7 +216,7 @@ public class SecurityDomainProcessor extends Processor {
                         LDAPAttribute nextAttr = attrsInSet.nextElement();
                         String attrName = nextAttr.getName();
                         String attrValue = nextAttr.getStringValues().nextElement();
-                        logger.debug("SecurityDomainProcessor:    - " + attrName+": " + attrValue);
+                        logger.info("SecurityDomainProcessor:     - " + attrName + ": " + attrValue);
 
                         if ("Host".equalsIgnoreCase(attrName)) {
                             host.setHostname(attrValue);
@@ -253,7 +249,7 @@ public class SecurityDomainProcessor extends Processor {
 
                     String port = host.getSecurePort();
                     if (port == null) port = host.getSecureEEClientAuthPort();
-                    host.setId(subType+" "+host.getHostname()+" "+port);
+                    host.setId(subType + " " + host.getHostname() + " " + port);
 
                     domain.addHost(subType, host);
                 }
@@ -262,12 +258,11 @@ public class SecurityDomainProcessor extends Processor {
             return domain;
 
         } catch (Exception e) {
-            logger.error("SecurityDomainProcessor: Failed to read domain info from ldap " + e.getMessage(), e);
+            logger.error("SecurityDomainProcessor: Unable to get domain info: " + e.getMessage(), e);
             throw new EBaseException(e.getMessage(), e);
 
         } finally {
             if (conn != null && connFactory != null) {
-                logger.debug("Releasing ldap connection");
                 connFactory.returnConn(conn);
             }
         }
@@ -394,7 +389,6 @@ public class SecurityDomainProcessor extends Processor {
             String securePort)
             throws EBaseException {
 
-        CMSEngine engine = CMS.getCMSEngine();
         EngineConfig cs = engine.getConfig();
 
         LDAPConfig ldapConfig = cs.getInternalDBConfig();
@@ -406,6 +400,7 @@ public class SecurityDomainProcessor extends Processor {
         String hostDN = "cn=" + cn + ",cn=" + listName + ",ou=Security Domain," + baseDN;
         logger.info("SecurityDomainProcessor: Removing host " + hostDN);
 
+        Auditor auditor = engine.getAuditor();
         String auditSubjectID = auditSubjectID();
         String domainAuditParams = "host;;" + hostname + "+name;;" + name + "+sport;;" + securePort +
                 "+type;;" + type + "+operation;;remove";
@@ -414,7 +409,7 @@ public class SecurityDomainProcessor extends Processor {
 
         if (!status.equals(SUCCESS)) {
 
-            signedAuditLogger.log(CMS.getLogMessage(
+            auditor.log(CMS.getLogMessage(
                     AuditEvent.SECURITY_DOMAIN_UPDATE,
                     auditSubjectID,
                     ILogger.FAILURE,
@@ -433,12 +428,12 @@ public class SecurityDomainProcessor extends Processor {
 
         if (!status.equals(SUCCESS)) {
 
-            signedAuditLogger.log(new ConfigRoleEvent(
+            auditor.log(new ConfigRoleEvent(
                     auditSubjectID,
                     ILogger.FAILURE,
                     usersAuditParams));
 
-            signedAuditLogger.log(CMS.getLogMessage(
+            auditor.log(CMS.getLogMessage(
                     AuditEvent.SECURITY_DOMAIN_UPDATE,
                     auditSubjectID,
                     ILogger.FAILURE,
@@ -447,7 +442,7 @@ public class SecurityDomainProcessor extends Processor {
             return status;
         }
 
-        signedAuditLogger.log(new ConfigRoleEvent(
+        auditor.log(new ConfigRoleEvent(
                                auditSubjectID,
                                ILogger.SUCCESS,
                                usersAuditParams));
@@ -466,12 +461,12 @@ public class SecurityDomainProcessor extends Processor {
         status = modifyEntry(groupDN, mod);
 
         if (!status.equals(SUCCESS)) {
-            signedAuditLogger.log(new ConfigRoleEvent(
+            auditor.log(new ConfigRoleEvent(
                                    auditSubjectID,
                                    ILogger.FAILURE,
                                    groupsAuditParams));
 
-            signedAuditLogger.log(CMS.getLogMessage(
+            auditor.log(CMS.getLogMessage(
                     AuditEvent.SECURITY_DOMAIN_UPDATE,
                     auditSubjectID,
                     ILogger.FAILURE,
@@ -480,12 +475,12 @@ public class SecurityDomainProcessor extends Processor {
             return status;
         }
 
-        signedAuditLogger.log(new ConfigRoleEvent(
+        auditor.log(new ConfigRoleEvent(
                 auditSubjectID,
                 ILogger.SUCCESS,
                 groupsAuditParams));
 
-        signedAuditLogger.log(CMS.getLogMessage(
+        auditor.log(CMS.getLogMessage(
                 AuditEvent.SECURITY_DOMAIN_UPDATE,
                 auditSubjectID,
                 ILogger.SUCCESS,
@@ -506,10 +501,7 @@ public class SecurityDomainProcessor extends Processor {
             String domainManager,
             String clone) throws EBaseException {
 
-        CMSEngine engine = CMS.getCMSEngine();
         EngineConfig cs = engine.getConfig();
-
-        PKISocketConfig socketConfig = cs.getSocketConfig();
 
         LDAPConfig ldapConfig = cs.getInternalDBConfig();
         String baseDN = ldapConfig.getBaseDN();
@@ -523,35 +515,52 @@ public class SecurityDomainProcessor extends Processor {
         LDAPAttributeSet attrs = new LDAPAttributeSet();
         attrs.add(new LDAPAttribute("objectclass", "top"));
         attrs.add(new LDAPAttribute("objectclass", "pkiSubsystem"));
+
+        logger.info("SecurityDomainProcessor: - cn: " + hostID);
         attrs.add(new LDAPAttribute("cn", hostID));
+
+        logger.info("SecurityDomainProcessor: - Host: " + hostname);
         attrs.add(new LDAPAttribute("Host", hostname));
+
+        logger.info("SecurityDomainProcessor: - SecurePort: " + securePort);
         attrs.add(new LDAPAttribute("SecurePort", securePort));
 
         if (StringUtils.isNotEmpty(agentSecurePort)) {
+            logger.info("SecurityDomainProcessor: - SecureAgentPort: " + agentSecurePort);
             attrs.add(new LDAPAttribute("SecureAgentPort", agentSecurePort));
         }
 
         if (StringUtils.isNotEmpty(adminSecurePort)) {
+            logger.info("SecurityDomainProcessor: - SecureAdminPort: " + adminSecurePort);
             attrs.add(new LDAPAttribute("SecureAdminPort", adminSecurePort));
         }
 
         if (StringUtils.isNotEmpty(unsecurePort)) {
+            logger.info("SecurityDomainProcessor: - UnSecurePort: " + unsecurePort);
             attrs.add(new LDAPAttribute("UnSecurePort", unsecurePort));
         }
 
         if (StringUtils.isNotEmpty(eeCAPort)) {
+            logger.info("SecurityDomainProcessor: - SecureEEClientAuthPort: " + eeCAPort);
             attrs.add(new LDAPAttribute("SecureEEClientAuthPort", eeCAPort));
         }
 
         if (StringUtils.isNotEmpty(domainManager)) {
-            attrs.add(new LDAPAttribute("DomainManager", domainManager.toUpperCase()));
+            domainManager = domainManager.toUpperCase();
+            logger.info("SecurityDomainProcessor: - DomainManager: " + domainManager);
+            attrs.add(new LDAPAttribute("DomainManager", domainManager));
         }
 
-        attrs.add(new LDAPAttribute("clone", clone.toUpperCase()));
+        clone = clone.toUpperCase();
+        logger.info("SecurityDomainProcessor: - clone: " + clone);
+        attrs.add(new LDAPAttribute("clone", clone));
+
+        logger.info("SecurityDomainProcessor: - SubsystemName: " + name);
         attrs.add(new LDAPAttribute("SubsystemName", name));
 
         LDAPEntry entry = new LDAPEntry(dn, attrs);
 
+        Auditor auditor = engine.getAuditor();
         String auditSubjectID = auditSubjectID();
         String auditParams = "host;;" + hostname + "+name;;" + name + "+sport;;" + securePort +
                 "+clone;;" + clone + "+type;;" + type + "+operation;;add";
@@ -560,13 +569,12 @@ public class SecurityDomainProcessor extends Processor {
         LDAPConnection conn = null;
 
         try {
-            connFactory = new LdapBoundConnFactory("UpdateDomainXML");
-            connFactory.init(socketConfig, ldapConfig, engine.getPasswordStore());
+            connFactory = engine.createLdapBoundConnFactory("UpdateDomainXML", ldapConfig);
 
             conn = connFactory.getConn();
             conn.add(entry);
 
-            signedAuditLogger.log(CMS.getLogMessage(
+            auditor.log(CMS.getLogMessage(
                     AuditEvent.SECURITY_DOMAIN_UPDATE,
                     auditSubjectID,
                     ILogger.SUCCESS,
@@ -585,7 +593,7 @@ public class SecurityDomainProcessor extends Processor {
                 conn.delete(entry.getDN());
                 conn.add(entry);
 
-                signedAuditLogger.log(CMS.getLogMessage(
+                auditor.log(CMS.getLogMessage(
                         AuditEvent.SECURITY_DOMAIN_UPDATE,
                         auditSubjectID,
                         ILogger.SUCCESS,
@@ -601,7 +609,7 @@ public class SecurityDomainProcessor extends Processor {
         } catch (Exception e) {
             logger.warn("SecurityDomainProcessor: Unable to add entry: " + e.getMessage(), e);
 
-            signedAuditLogger.log(CMS.getLogMessage(
+            auditor.log(CMS.getLogMessage(
                     AuditEvent.SECURITY_DOMAIN_UPDATE,
                     auditSubjectID,
                     ILogger.SUCCESS,
@@ -630,15 +638,11 @@ public class SecurityDomainProcessor extends Processor {
         LdapBoundConnFactory connFactory = null;
         LDAPConnection conn = null;
 
-        CMSEngine engine = CMS.getCMSEngine();
         EngineConfig cs = engine.getConfig();
-
-        PKISocketConfig socketConfig = cs.getSocketConfig();
 
         try {
             LDAPConfig ldapConfig = cs.getInternalDBConfig();
-            connFactory = new LdapBoundConnFactory("UpdateDomainXML");
-            connFactory.init(socketConfig, ldapConfig, engine.getPasswordStore());
+            connFactory = engine.createLdapBoundConnFactory("UpdateDomainXML", ldapConfig);
 
             conn = connFactory.getConn();
             conn.modify(dn, mod);
@@ -676,15 +680,11 @@ public class SecurityDomainProcessor extends Processor {
         LdapBoundConnFactory connFactory = null;
         LDAPConnection conn = null;
 
-        CMSEngine engine = CMS.getCMSEngine();
         EngineConfig cs = engine.getConfig();
-
-        PKISocketConfig socketConfig = cs.getSocketConfig();
 
         try {
             LDAPConfig ldapConfig = cs.getInternalDBConfig();
-            connFactory = new LdapBoundConnFactory("UpdateDomainXML");
-            connFactory.init(socketConfig, ldapConfig, engine.getPasswordStore());
+            connFactory = engine.createLdapBoundConnFactory("UpdateDomainXML", ldapConfig);
 
             conn = connFactory.getConn();
             conn.delete(dn);

@@ -24,6 +24,8 @@ import java.util.Locale;
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
 import javax.servlet.ServletOutputStream;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
@@ -35,7 +37,6 @@ import org.dogtagpki.server.kra.KRAEngineConfig;
 import com.netscape.certsrv.authorization.EAuthzAccessDenied;
 import com.netscape.certsrv.authorization.EAuthzException;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
 import com.netscape.cms.servlet.base.CMSServlet;
 import com.netscape.cms.servlet.common.CMSRequest;
 import com.netscape.cms.servlet.common.CMSTemplate;
@@ -50,14 +51,22 @@ import com.netscape.kra.KeyRecoveryAuthority;
 /**
  * Display a Specific Key Archival Request, and initiate
  * key recovery process
- *
- * @version $Revision$, $Date$
  */
+@WebServlet(
+        name = "kraKRADisplayBySerialForRecovery",
+        urlPatterns = "/agent/kra/displayBySerialForRecovery",
+        initParams = {
+                @WebInitParam(name="GetClientCert", value="true"),
+                @WebInitParam(name="AuthzMgr",      value="BasicAclAuthz"),
+                @WebInitParam(name="authority",     value="kra"),
+                @WebInitParam(name="templatePath",  value="/agent/kra/displayBySerialForRecovery.template"),
+                @WebInitParam(name="ID",            value="kraKRADisplayBySerialForRecovery"),
+                @WebInitParam(name="AuthMgr",       value="certUserDBAuthMgr"),
+                @WebInitParam(name="resourceID",    value="certServer.kra.key")
+        }
+)
 public class DisplayBySerialForRecovery extends CMSServlet {
 
-    /**
-     *
-     */
     private static final long serialVersionUID = 6876016034084761827L;
     private final static String INFO = "displayBySerial";
     private final static String TPL_FILE = "displayBySerialForRecovery.template";
@@ -87,9 +96,11 @@ public class DisplayBySerialForRecovery extends CMSServlet {
     @Override
     public void init(ServletConfig sc) throws ServletException {
         super.init(sc);
-        mFormPath = "/agent/" + mAuthority.getId() + "/" + TPL_FILE;
-        mKeyDB = ((KeyRecoveryAuthority) mAuthority).getKeyRepository();
-        mService = (KeyRecoveryAuthority) mAuthority;
+        mFormPath = "/agent/kra/" + TPL_FILE;
+        KRAEngine engine = KRAEngine.getInstance();
+        KeyRecoveryAuthority kra = engine.getKRA();
+        mKeyDB = engine.getKeyRepository();
+        mService = kra;
 
         mTemplates.remove(CMSRequest.SUCCESS);
     }
@@ -192,7 +203,7 @@ public class DisplayBySerialForRecovery extends CMSServlet {
      * Display information about a particular key.
      * @throws EAuthzException
      */
-    private synchronized void process(IArgBlock header, String publicKeyData,
+    private synchronized void process(ArgBlock header, String publicKeyData,
             BigInteger seq, HttpServletRequest req,
             Locale locale, AuthToken authToken) throws EAuthzException {
 

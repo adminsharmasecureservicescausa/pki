@@ -26,21 +26,25 @@ import java.security.Security;
 import java.security.SignatureException;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
+import java.util.StringTokenizer;
 import java.util.Timer;
+import java.util.logging.Logger;
 
 import javax.servlet.http.HttpServlet;
 
 import org.apache.commons.lang3.StringUtils;
-import org.apache.tomcat.util.net.jss.TomcatJSS;
+import org.dogtagpki.jss.tomcat.TomcatJSS;
+import org.dogtagpki.server.PKIClientSocketListener;
 import org.dogtagpki.server.PKIServerSocketListener;
 import org.dogtagpki.server.authentication.AuthenticationConfig;
+import org.dogtagpki.util.cert.CertUtil;
 import org.mozilla.jss.CryptoManager;
 import org.mozilla.jss.crypto.CryptoToken;
 import org.mozilla.jss.crypto.PrivateKey;
@@ -48,16 +52,19 @@ import org.mozilla.jss.crypto.Signature;
 import org.mozilla.jss.crypto.SignatureAlgorithm;
 import org.mozilla.jss.netscape.security.util.Cert;
 import org.mozilla.jss.netscape.security.x509.X509CertImpl;
+import org.mozilla.jss.ssl.SSLCertificateApprovalCallback;
 
-import com.netscape.certsrv.authentication.ISharedToken;
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.EPropertyNotFound;
-import com.netscape.certsrv.base.ISecurityDomainSessionTable;
-import com.netscape.certsrv.base.ISubsystem;
-import com.netscape.certsrv.notification.IMailNotification;
-import com.netscape.certsrv.password.IPasswordCheck;
-import com.netscape.certsrv.request.IRequestListener;
+import com.netscape.certsrv.base.SecurityDomainSessionTable;
+import com.netscape.certsrv.base.Subsystem;
+import com.netscape.certsrv.logging.AuditEvent;
+import com.netscape.certsrv.logging.ILogger;
+import com.netscape.certsrv.request.RequestListener;
 import com.netscape.certsrv.request.RequestStatus;
+import com.netscape.cms.notification.MailNotification;
+import com.netscape.cms.password.PasswordChecker;
+import com.netscape.cms.servlet.common.CMSGateway;
 import com.netscape.cms.servlet.common.CMSRequest;
 import com.netscape.cmscore.authentication.AuthSubsystem;
 import com.netscape.cmscore.authentication.VerifiedCert;
@@ -70,14 +77,23 @@ import com.netscape.cmscore.cert.OidLoaderSubsystem;
 import com.netscape.cmscore.cert.X500NameSubsystem;
 import com.netscape.cmscore.dbs.DBSubsystem;
 import com.netscape.cmscore.jobs.JobsScheduler;
+import com.netscape.cmscore.jobs.JobsSchedulerConfig;
 import com.netscape.cmscore.ldapconn.LDAPAuthenticationConfig;
 import com.netscape.cmscore.ldapconn.LDAPConfig;
 import com.netscape.cmscore.ldapconn.LDAPConnectionConfig;
+import com.netscape.cmscore.ldapconn.LdapAnonConnFactory;
+import com.netscape.cmscore.ldapconn.LdapAuthInfo;
+import com.netscape.cmscore.ldapconn.LdapBoundConnFactory;
 import com.netscape.cmscore.ldapconn.LdapConnInfo;
 import com.netscape.cmscore.ldapconn.PKISocketConfig;
 import com.netscape.cmscore.ldapconn.PKISocketFactory;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.logging.LogSubsystem;
+import com.netscape.cmscore.logging.LoggerConfig;
+import com.netscape.cmscore.logging.LoggersConfig;
+import com.netscape.cmscore.logging.LoggingConfig;
 import com.netscape.cmscore.registry.PluginRegistry;
+import com.netscape.cmscore.request.RecoverThread;
 import com.netscape.cmscore.request.Request;
 import com.netscape.cmscore.request.RequestNotifier;
 import com.netscape.cmscore.request.RequestQueue;
@@ -88,13 +104,14 @@ import com.netscape.cmscore.security.JssSubsystemConfig;
 import com.netscape.cmscore.security.PWsdrCache;
 import com.netscape.cmscore.selftests.SelfTestSubsystem;
 import com.netscape.cmscore.session.LDAPSecurityDomainSessionTable;
-import com.netscape.cmscore.session.SecurityDomainSessionTable;
+import com.netscape.cmscore.session.MemorySecurityDomainSessionTable;
 import com.netscape.cmscore.session.SessionTimer;
+import com.netscape.cmscore.usrgrp.Group;
 import com.netscape.cmscore.usrgrp.UGSubsystem;
 import com.netscape.cmscore.usrgrp.UGSubsystemConfig;
 import com.netscape.cmscore.util.Debug;
 import com.netscape.cmsutil.crypto.CryptoUtil;
-import com.netscape.cmsutil.password.IPasswordStore;
+import com.netscape.cmsutil.password.PasswordStore;
 import com.netscape.cmsutil.password.PasswordStoreConfig;
 import com.netscape.cmsutil.util.NuxwdogUtil;
 
@@ -107,12 +124,8 @@ public class CMSEngine {
 
     private static final String SERVER_XML = "server.xml";
 
-    // used for testing HSM issues
-    public static final String PROP_SIGNED_AUDIT_CERT_NICKNAME =
-                              "log.instance.SignedAudit.signedAuditCertNickname";
-
-    public String id;
-    public String name;
+    public String id;   // subsystem ID (e.g. ca, kra)
+    public String name; // subsystem name (e.g. CA, KRA)
 
     public String instanceDir; /* path to instance <server-root>/cert-<instance-name> */
     private String instanceId;
@@ -120,9 +133,8 @@ public class CMSEngine {
 
     protected EngineConfig config;
     protected EngineConfig mConfig;
-    protected ServerXml serverXml;
+    protected ServerConfig serverConfig;
 
-    private boolean mExcludedLdapAttrsEnabled = false;
     // AutoSD : AutoShutdown
     private String mAutoSD_CrumbFile = null;
     private boolean mAutoSD_Restart = false;
@@ -132,33 +144,38 @@ public class CMSEngine {
     private byte[] mSigningData = null;
     private long mStartupTime = 0;
     private boolean isStarted = false;
-    private IPasswordStore mPasswordStore = null;
-    private ISecurityDomainSessionTable mSecurityDomainSessionTable = null;
+    private PasswordStore mPasswordStore = null;
+    private SecurityDomainSessionTable mSecurityDomainSessionTable = null;
     private Timer mSDTimer = null;
     private String mServerCertNickname = null;
     private boolean ready;
 
     private Debug debug = new Debug();
-    private PluginRegistry pluginRegistry = new PluginRegistry();
-    private PKIServerSocketListener serverSocketListener = null;
-    protected LogSubsystem logSubsystem = LogSubsystem.getInstance();
-    protected JssSubsystem jssSubsystem = JssSubsystem.getInstance();
-    protected DBSubsystem dbSubsystem = new DBSubsystem();
 
+    private PluginRegistry pluginRegistry = new PluginRegistry();
+    protected Auditor auditor;
+    protected LogSubsystem logSubsystem;
+
+    protected PKIClientSocketListener clientSocketListener;
+    protected PKIServerSocketListener serverSocketListener;
+
+    protected JssSubsystem jssSubsystem;
+    protected DBSubsystem dbSubsystem;
 
     protected RequestRepository requestRepository;
     protected RequestQueue requestQueue;
 
-    protected UGSubsystem ugSubsystem = new UGSubsystem();
-    protected OidLoaderSubsystem oidLoaderSubsystem = OidLoaderSubsystem.getInstance();
-    protected X500NameSubsystem x500NameSubsystem = X500NameSubsystem.getInstance();
+    protected UGSubsystem ugSubsystem;
+    protected OidLoaderSubsystem oidLoaderSubsystem;
+    protected X500NameSubsystem x500NameSubsystem;
     protected RequestSubsystem requestSubsystem = new RequestSubsystem();
     protected AuthSubsystem authSubsystem;
-    protected AuthzSubsystem authzSubsystem = AuthzSubsystem.getInstance();
-    protected JobsScheduler jobsScheduler = JobsScheduler.getInstance();
+    protected AuthzSubsystem authzSubsystem;
+    protected CMSGateway gateway;
+    protected JobsScheduler jobsScheduler;
 
-    public final Map<String, SubsystemInfo> subsystemInfos = new LinkedHashMap<>();
-    public final Map<String, ISubsystem> subsystems = new LinkedHashMap<>();
+    public final Map<String, SubsystemInfoConfig> subsystemInfos = new LinkedHashMap<>();
+    public final Map<String, Subsystem> subsystems = new LinkedHashMap<>();
 
     public String unsecurePort;
     public String securePort;
@@ -174,13 +191,21 @@ public class CMSEngine {
     private static final int PW_CANNOT_CONNECT = 3;
     private static final int PW_MAX_ATTEMPTS = 3;
 
+    protected SSLCertificateApprovalCallback approvalCallback;
+
     public CMSEngine(String name) {
         this.id = name.toLowerCase();
         this.name = name;
 
         logger.info("Creating " + name + " engine");
+    }
 
-        CMS.setCMSEngine(this);
+    public SSLCertificateApprovalCallback getApprovalCallback() {
+        return approvalCallback;
+    }
+
+    public void setApprovalCallback(SSLCertificateApprovalCallback approvalCallback) {
+        this.approvalCallback = approvalCallback;
     }
 
     public String getID() {
@@ -205,6 +230,18 @@ public class CMSEngine {
 
     public LogSubsystem getLogSubsystem() {
         return logSubsystem;
+    }
+
+    public Auditor getAuditor() {
+        return auditor;
+    }
+
+    public PKIClientSocketListener getClientSocketListener() {
+        return clientSocketListener;
+    }
+
+    public PKIServerSocketListener getServerSocketListener() {
+        return serverSocketListener;
     }
 
     public JssSubsystem getJSSSubsystem() {
@@ -255,6 +292,10 @@ public class CMSEngine {
         return authzSubsystem;
     }
 
+    public CMSGateway getCMSGateway() {
+        return gateway;
+    }
+
     public JobsScheduler getJobsScheduler() {
         return jobsScheduler;
     }
@@ -285,14 +326,14 @@ public class CMSEngine {
      * @param name request listener name
      * @return the request listener
      */
-    public IRequestListener getRequestListener(String name) {
+    public RequestListener getRequestListener(String name) {
         return requestNotifier.getListener(name);
     }
 
     /**
      * Registers a request listener.
      */
-    public void registerRequestListener(IRequestListener listener) {
+    public void registerRequestListener(RequestListener listener) {
         requestNotifier.registerListener(listener);
     }
 
@@ -302,7 +343,7 @@ public class CMSEngine {
      * @param name under request listener is going to be registered
      * @param listener request listener to be registered
      */
-    public void registerRequestListener(String name, IRequestListener listener) {
+    public void registerRequestListener(String name, RequestListener listener) {
         requestNotifier.registerListener(name, listener);
     }
 
@@ -311,7 +352,7 @@ public class CMSEngine {
      *
      * @param listener request listener to be removed
      */
-    public void removeRequestListener(IRequestListener listener) {
+    public void removeRequestListener(RequestListener listener) {
         requestNotifier.removeListener(listener);
     }
 
@@ -333,21 +374,21 @@ public class CMSEngine {
     /**
      * get listener from listener list
      */
-    public IRequestListener getPendingListener(String name) {
+    public RequestListener getPendingListener(String name) {
         return pendingNotifier.getListener(name);
     }
 
     /**
      * register listener for pending requests
      */
-    public void registerPendingListener(IRequestListener listener) {
+    public void registerPendingListener(RequestListener listener) {
         pendingNotifier.registerListener(listener);
     }
 
     /**
      * register listener for pending requests with a name.
      */
-    public void registerPendingListener(String name, IRequestListener listener) {
+    public void registerPendingListener(String name, RequestListener listener) {
         pendingNotifier.registerListener(name, listener);
     }
 
@@ -356,8 +397,7 @@ public class CMSEngine {
         config = createConfig(storage);
         config.load();
 
-        instanceDir = config.getInstanceDir();
-        instanceId = config.getInstanceID();
+        instanceId = CMS.getInstanceID();
 
         mConfig = config;
     }
@@ -366,18 +406,11 @@ public class CMSEngine {
         return new EngineConfig(storage);
     }
 
-    /**
-     * Retrieves the instance root path of this server.
-     */
-    public String getInstanceDir() {
-        return instanceDir;
-    }
-
-    public synchronized IPasswordStore getPasswordStore() throws EBaseException {
+    public synchronized PasswordStore getPasswordStore() throws EBaseException {
         if (mPasswordStore == null) {
             try {
                 PasswordStoreConfig psc = mConfig.getPasswordStoreConfig();
-                mPasswordStore = IPasswordStore.create(psc);
+                mPasswordStore = CMS.createPasswordStore(psc);
             } catch (Exception e) {
                 throw new EBaseException(
                     "Failed to initialise password store: " + e.getMessage(), e);
@@ -387,8 +420,31 @@ public class CMSEngine {
     }
 
     public void initDebug() throws Exception {
+
         ConfigStore debugConfig = config.getSubStore(Debug.ID, ConfigStore.class);
         debug.init(debugConfig);
+
+        String subsystemConfDir = CMS.getInstanceDir() + File.separator + "conf" + File.separator + id;
+        String loggingProperties = subsystemConfDir + File.separator + "logging.properties";
+
+        File file = new File(loggingProperties);
+        if (!file.exists()) return;
+
+        logger.info("CMSEngine: Loading " + loggingProperties);
+        Properties properties = new Properties();
+        properties.load(new FileReader(file));
+
+        for (String key : properties.stringPropertyNames()) {
+            String value = properties.getProperty(key);
+
+            logger.info("CMSEngine: - " + key + ": " + value);
+            if (!key.endsWith(".level")) continue;
+
+            String loggerName = key.substring(0, key.length() - 6);
+            java.util.logging.Level level = java.util.logging.Level.parse(value);
+
+            Logger.getLogger(loggerName).setLevel(level);
+        }
     }
 
     public void initSubsystemListeners() throws Exception {
@@ -401,8 +457,7 @@ public class CMSEngine {
             listenersConfig = config.getSubStore("startupNotifiers", ConfigStore.class);
 
             if (listenersConfig.size() > 0) {
-                String subsystem = config.getType().toLowerCase();
-                String configPath = instanceDir + "/conf/" + subsystem + "/CS.cfg";
+                String configPath = instanceDir + "/conf/" + id + "/CS.cfg";
                 logger.warn("The 'startupNotifiers' property in " + configPath + " has been deprecated. Use 'listeners' instead.");
             }
         }
@@ -439,67 +494,81 @@ public class CMSEngine {
 
         // create and initialize mPasswordStore
         getPasswordStore();
+    }
+
+    public void testLDAPConnections() throws Exception {
+
+        int state = config.getState();
+        if (state == 0) {
+            return;
+        }
+
+        boolean skipLdapConnectionTest = config.getBoolean("cms.password.skipLdapConnTest", true);
+        logger.debug("CMSEngine: skip LDAP connection test: " + skipLdapConnectionTest);
+
+        if (skipLdapConnectionTest) {
+            logger.debug("CMSEngine: Skipping LDAP connection test");
+            return;
+        }
+
+        logger.info("CMSEngine: Checking LDAP connections");
 
         boolean skipPublishingCheck = config.getBoolean("cms.password.ignore.publishing.failure", true);
         String pwList = config.getString("cms.passwordlist", "internaldb,replicationdb");
-        boolean skipLdapConnTest = config.getBoolean("cms.password.skipLdapConnTest",false);
         String tags[] = StringUtils.split(pwList, ",");
         LDAPConfig ldapConfig = config.getInternalDBConfig();
-        LDAPConnectionConfig connConfig = ldapConfig.getConnectionConfig();
         LDAPAuthenticationConfig authConfig = ldapConfig.getAuthenticationConfig();
 
         for (String tag : tags) {
 
-            logger.info("CMSEngine: initializing password store for " + tag);
+            logger.info("CMSEngine: Checking LDAP connections for " + tag);
 
             String binddn;
             String authType;
-            LdapConnInfo connInfo = null;
+            LDAPConnectionConfig connConfig;
 
             if (tag.equals("internaldb")) {
 
-                authType = authConfig.getString("authtype", "BasicAuth");
-                if (!authType.equals("BasicAuth"))
+                authType = authConfig.getAuthType();
+                logger.debug("CMSEngine: auth type: " + authType);
+
+                if (!authType.equals(LdapAuthInfo.LDAP_BASICAUTH_STR)) {
                     continue;
+                }
 
-                connInfo = new LdapConnInfo(
-                        connConfig.getString("host"),
-                        connConfig.getInteger("port"),
-                        connConfig.getBoolean("secureConn"));
+                connConfig = ldapConfig.getConnectionConfig();
 
-                binddn = authConfig.getString("bindDN");
+                binddn = authConfig.getBindDN();
 
             } else if (tag.equals("replicationdb")) {
 
-                authType = authConfig.getString("authtype", "BasicAuth");
-                if (!authType.equals("BasicAuth"))
-                    continue;
+                authType = authConfig.getAuthType();
+                logger.debug("CMSEngine: auth type: " + authType);
 
-                connInfo = new LdapConnInfo(
-                        connConfig.getString("host"),
-                        connConfig.getInteger("port"),
-                        connConfig.getBoolean("secureConn"));
+                if (!authType.equals(LdapAuthInfo.LDAP_BASICAUTH_STR)) {
+                    continue;
+                }
+
+                connConfig = ldapConfig.getConnectionConfig();
 
                 binddn = "cn=Replication Manager masterAgreement1-" + config.getHostname() + "-" +
-                        config.getInstanceID() + ",cn=config";
+                        CMS.getInstanceID() + ",cn=config";
 
             } else if (tags.equals("CA LDAP Publishing")) {
 
                 LDAPConfig publishConfig = config.getSubStore("ca.publish.ldappublish.ldap", LDAPConfig.class);
                 LDAPAuthenticationConfig publishAuthConfig = publishConfig.getAuthenticationConfig();
 
-                authType = publishAuthConfig.getString("authtype", "BasicAuth");
-                if (!authType.equals("BasicAuth"))
+                authType = publishAuthConfig.getAuthType();
+                logger.debug("CMSEngine: auth type: " + authType);
+
+                if (!authType.equals(LdapAuthInfo.LDAP_BASICAUTH_STR)) {
                     continue;
+                }
 
-                LDAPConnectionConfig publishConnConfig = publishConfig.getConnectionConfig();
+                connConfig = publishConfig.getConnectionConfig();
 
-                connInfo = new LdapConnInfo(
-                        publishConnConfig.getString("host"),
-                        publishConnConfig.getInteger("port"),
-                        publishConnConfig.getBoolean("secureConn"));
-
-                binddn = publishAuthConfig.getString("bindDN");
+                binddn = publishAuthConfig.getBindDN();
 
             } else {
                 /*
@@ -519,51 +588,45 @@ public class CMSEngine {
                  *   auths.instance.UserDirEnrollment.ldap.ldapconn.secureConn=false
                  */
                 String authPrefix = config.getString(tag + ".authPrefix", null);
-                if (authPrefix ==  null) {
-                    logger.debug("CMSEngine.initializePasswordStore(): authPrefix not found...skipping");
+                logger.debug("CMSEngine: auth prefix: " + authPrefix);
+
+                if (authPrefix == null) {
                     continue;
                 }
-                logger.debug("CMSEngine.initializePasswordStore(): authPrefix=" + authPrefix);
 
                 LDAPConfig prefixConfig = config.getSubStore(authPrefix + ".ldap", LDAPConfig.class);
                 LDAPAuthenticationConfig prefixAuthConfig = prefixConfig.getAuthenticationConfig();
 
-                authType = prefixAuthConfig.getString("authtype", "BasicAuth");
-                logger.debug("CMSEngine.initializePasswordStore(): authType " + authType);
-                if (!authType.equals("BasicAuth"))
+                authType = prefixAuthConfig.getAuthType();
+                logger.debug("CMSEngine: auth type: " + authType);
+
+                if (!authType.equals(LdapAuthInfo.LDAP_BASICAUTH_STR)) {
                     continue;
+                }
 
-                LDAPConnectionConfig prefixConnConfig = prefixConfig.getConnectionConfig();
+                connConfig = prefixConfig.getConnectionConfig();
 
-                connInfo = new LdapConnInfo(
-                        prefixConnConfig.getString("host"),
-                        prefixConnConfig.getInteger("port"),
-                        prefixConnConfig.getBoolean("secureConn"));
-
-                binddn = prefixAuthConfig.getString("bindDN", null);
-                if (binddn == null) {
+                try {
+                    binddn = prefixAuthConfig.getBindDN();
+                } catch (EPropertyNotFound e) {
                     logger.debug("CMSEngine.initializePasswordStore(): binddn not found...skipping");
                     continue;
                 }
             }
 
-            if(skipLdapConnTest == true) {
-                logger.debug("CMSEngine.initializePasswordStore(): skipping ldap conn test per configuration.");
-                return;
-            }
             int iteration = 0;
             int result = PW_INVALID_CREDENTIALS;
 
             do {
                 String passwd = mPasswordStore.getPassword(tag, iteration);
-                result = testLDAPConnection(tag, connInfo, binddn, passwd);
+                result = testLDAPConnection(tag, connConfig, binddn, passwd);
                 iteration++;
             } while ((result == PW_INVALID_CREDENTIALS) && (iteration < PW_MAX_ATTEMPTS));
 
             if (result != PW_OK) {
                 if ((result == PW_INVALID_CREDENTIALS) && (tag.equals("replicationdb"))) {
                     logger.warn(
-                        "CMSEngine: password test execution failed for replicationdb " +
+                        "CMSEngine: LDAP connection test failed for replicationdb " +
                         "with NO_SUCH_USER. This may not be a latest instance. Ignoring ..");
 
                 } else if (skipPublishingCheck && (result == PW_CANNOT_CONNECT) && (tag.equals("CA LDAP Publishing"))) {
@@ -572,14 +635,14 @@ public class CMSEngine {
                         "but continuing to start up. Please check if publishing is operational.");
                 } else {
                     // password test failed
-                    logger.error("CMSEngine: password test execution failed: " + result);
-                    throw new EBaseException("Password test execution failed. Is the database up?");
+                    logger.error("CMSEngine: LDAP connection test failed: " + result);
+                    throw new EBaseException("LDAP connection test failed. Is the database up?");
                 }
             }
         }
     }
 
-    public int testLDAPConnection(String name, LdapConnInfo info, String binddn, String pwd) {
+    public int testLDAPConnection(String name, LDAPConnectionConfig connConfig, String binddn, String pwd) throws EBaseException {
 
         int ret = PW_OK;
 
@@ -587,12 +650,15 @@ public class CMSEngine {
             return PW_INVALID_CREDENTIALS;
         }
 
-        String host = info.getHost();
-        int port = info.getPort();
+        String host = connConfig.getHostname();
+        int port = connConfig.getPort();
 
         PKISocketConfig socketConfig = mConfig.getSocketConfig();
 
-        PKISocketFactory socketFactory = new PKISocketFactory(info.getSecure());
+        PKISocketFactory socketFactory = new PKISocketFactory();
+        socketFactory.setAuditor(auditor);
+        socketFactory.addSocketListener(clientSocketListener);
+        socketFactory.setSecure(connConfig.isSecure());
         socketFactory.init(socketConfig);
 
         LDAPConnection conn = new LDAPConnection(socketFactory);
@@ -628,13 +694,11 @@ public class CMSEngine {
 
     public void initSecurityProvider() {
 
-        logger.info("CMSEngine: Java version: " + System.getProperty("java.version"));
-
         Security.addProvider(new org.mozilla.jss.netscape.security.provider.CMS());
 
         logger.info("CMSEngine: security providers:");
         for (Provider provider : Security.getProviders()) {
-            logger.debug("CMSEngine: - " + provider);
+            logger.info("CMSEngine: - " + provider);
         }
     }
 
@@ -643,20 +707,38 @@ public class CMSEngine {
 
     public void initPluginRegistry() throws Exception {
         ConfigStore pluginRegistryConfig = config.getSubStore(PluginRegistry.ID, ConfigStore.class);
-        String subsystem = config.getType().toLowerCase();
-        String defaultRegistryFile = instanceDir + "/conf/" + subsystem + "/registry.cfg";
+        String defaultRegistryFile = instanceDir + "/conf/" + id + "/registry.cfg";
         pluginRegistry.init(pluginRegistryConfig, defaultRegistryFile);
         pluginRegistry.startup();
     }
 
+    public void initAuditor() throws Exception {
+        auditor = new Auditor();
+        auditor.init();
+    }
+
     public void initLogSubsystem() throws Exception {
-        ConfigStore logConfig = config.getSubStore(LogSubsystem.ID, ConfigStore.class);
+        LoggingConfig logConfig = config.getLoggingConfig();
+        logSubsystem = new LogSubsystem();
+        logSubsystem.setCMSEngine(this);
         logSubsystem.init(logConfig);
         logSubsystem.startup();
     }
 
+    public void initClientSocketListener() {
+        clientSocketListener = new PKIClientSocketListener();
+        clientSocketListener.setCMSEngine(this);
+    }
+
+    public void initServerSocketListener() {
+        serverSocketListener = new PKIServerSocketListener();
+        serverSocketListener.setCMSEngine(this);
+    }
+
     public void initJssSubsystem() throws Exception {
         JssSubsystemConfig jssConfig = config.getJssSubsystemConfig();
+        jssSubsystem = new JssSubsystem();
+        jssSubsystem.setCMSEngine(this);
         jssSubsystem.init(jssConfig);
         jssSubsystem.startup();
     }
@@ -666,29 +748,54 @@ public class CMSEngine {
         DatabaseConfig dbConfig = config.getDatabaseConfig();
         LDAPConfig ldapConfig = dbConfig.getLDAPConfig();
         PKISocketConfig socketConfig = config.getSocketConfig();
-        IPasswordStore passwordStore = getPasswordStore();
+        PasswordStore passwordStore = getPasswordStore();
 
-        dbSubsystem.init(dbConfig, ldapConfig, socketConfig, passwordStore);
+        LDAPConnectionConfig connConfig = ldapConfig.getConnectionConfig();
+        LDAPAuthenticationConfig authConfig = ldapConfig.getAuthenticationConfig();
+
+        PKISocketFactory socketFactory = new PKISocketFactory();
+        socketFactory.setAuditor(auditor);
+        socketFactory.addSocketListener(clientSocketListener);
+        socketFactory.setApprovalCallback(approvalCallback);
+
+        socketFactory.setSecure(connConfig.isSecure());
+        if (LdapAuthInfo.LDAP_SSLCLIENTAUTH_STR.equals(authConfig.getAuthType())) {
+            socketFactory.setClientCertNickname(authConfig.getClientCertNickname());
+        }
+
+        socketFactory.init(socketConfig);
+
+        dbSubsystem = new DBSubsystem();
+        dbSubsystem.setEngineConfig(config);
+        dbSubsystem.setSocketFactory(socketFactory);
+        dbSubsystem.init(dbConfig, ldapConfig, passwordStore);
     }
 
     public void initUGSubsystem() throws Exception {
 
+        ugSubsystem = new UGSubsystem();
+        ugSubsystem.setCMSEngine(this);
+
         UGSubsystemConfig ugConfig = config.getUGSubsystemConfig();
         LDAPConfig ldapConfig = ugConfig.getLDAPConfig();
         PKISocketConfig socketConfig = config.getSocketConfig();
-        IPasswordStore passwordStore = getPasswordStore();
+        PasswordStore passwordStore = getPasswordStore();
 
         ugSubsystem.init(ldapConfig, socketConfig, passwordStore);
     }
 
     public void initOIDLoaderSubsystem() throws Exception {
         ConfigStore oidLoaderConfig = config.getSubStore(OidLoaderSubsystem.ID, ConfigStore.class);
+        oidLoaderSubsystem = new OidLoaderSubsystem();
+        oidLoaderSubsystem.setCMSEngine(this);
         oidLoaderSubsystem.init(oidLoaderConfig);
         oidLoaderSubsystem.startup();
     }
 
     public void initX500NameSubsystem() throws Exception {
         ConfigStore x500NameConfig = config.getSubStore(X500NameSubsystem.ID, ConfigStore.class);
+        x500NameSubsystem = new X500NameSubsystem();
+        x500NameSubsystem.setCMSEngine(this);
         x500NameSubsystem.init(x500NameConfig);
         x500NameSubsystem.startup();
     }
@@ -702,30 +809,40 @@ public class CMSEngine {
     public void initAuthSubsystem() throws Exception {
         AuthenticationConfig authConfig = config.getAuthenticationConfig();
         authSubsystem = new AuthSubsystem();
+        authSubsystem.setCMSEngine(this);
         authSubsystem.init(authConfig);
         authSubsystem.startup();
     }
 
     public void initAuthzSubsystem() throws Exception {
         ConfigStore authzConfig = config.getSubStore(AuthzSubsystem.ID, ConfigStore.class);
+        authzSubsystem = new AuthzSubsystem();
+        authzSubsystem.setCMSEngine(this);
         authzSubsystem.init(authzConfig);
         authzSubsystem.startup();
     }
 
+    public void initCMSGateway() throws Exception {
+        gateway = new CMSGateway();
+        gateway.setCMSEngine(this);
+        gateway.init();
+    }
+
     public void initJobsScheduler() throws Exception {
-        ConfigStore jobsSchedulerConfig = config.getSubStore(JobsScheduler.ID, ConfigStore.class);
+        JobsSchedulerConfig jobsSchedulerConfig = config.getJobsSchedulerConfig();
+        jobsScheduler = new JobsScheduler();
+        jobsScheduler.setCMSEngine(this);
         jobsScheduler.init(jobsSchedulerConfig);
         jobsScheduler.startup();
     }
 
     public void configurePorts() throws Exception {
 
-        String instanceRoot = config.getInstanceDir();
-        String path = instanceRoot + File.separator + "conf" + File.separator + SERVER_XML;
+        String path = instanceDir + File.separator + "conf" + File.separator + SERVER_XML;
 
-        serverXml = ServerXml.load(path);
-        unsecurePort = serverXml.getUnsecurePort();
-        securePort = serverXml.getSecurePort();
+        serverConfig = ServerConfig.load(path);
+        unsecurePort = serverConfig.getUnsecurePort();
+        securePort = serverConfig.getSecurePort();
 
         String port = config.getString("proxy.securePort", "");
         if (!port.equals("")) {
@@ -746,7 +863,7 @@ public class CMSEngine {
         }
 
         String sd = config.getString("securitydomain.select", "");
-        if (sd.equals("existing")) {
+        if (!sd.equals("new")) {
             return;
         }
 
@@ -758,12 +875,17 @@ public class CMSEngine {
         String checkInterval = config.getString("securitydomain.checkinterval", "5000");
 
         if (source.equals("ldap")) {
-            mSecurityDomainSessionTable = new LDAPSecurityDomainSessionTable(Long.parseLong(flushInterval));
+            LDAPSecurityDomainSessionTable sessionTable = new LDAPSecurityDomainSessionTable(Long.parseLong(flushInterval));
+            sessionTable.setCMSEngine(this);
+            sessionTable.init();
+            mSecurityDomainSessionTable = sessionTable;
+
         } else {
-            mSecurityDomainSessionTable = new SecurityDomainSessionTable(Long.parseLong(flushInterval));
+            mSecurityDomainSessionTable = new MemorySecurityDomainSessionTable(Long.parseLong(flushInterval));
         }
 
         SessionTimer task = new SessionTimer(mSecurityDomainSessionTable);
+        task.setCMSEngine(this);
 
         mSDTimer = new Timer();
         mSDTimer.schedule(task, 5, Long.parseLong(checkInterval));
@@ -778,7 +900,6 @@ public class CMSEngine {
     public void init() throws Exception {
 
         logger.info("Initializing " + name + " subsystem");
-
         loadSubsystems();
         initSubsystems();
 
@@ -830,7 +951,7 @@ public class CMSEngine {
         return mode;
     }
 
-    public ISecurityDomainSessionTable getSecurityDomainSessionTable() {
+    public SecurityDomainSessionTable getSecurityDomainSessionTable() {
         return mSecurityDomainSessionTable;
     }
 
@@ -854,17 +975,12 @@ public class CMSEngine {
         return securePort;
     }
 
-    public Collection<ISubsystem> getSubsystems() {
+    public Collection<Subsystem> getSubsystems() {
         return subsystems.values();
     }
 
-    public ISubsystem getSubsystem(String name) {
+    public Subsystem getSubsystem(String name) {
         return subsystems.get(name);
-    }
-
-    public void setSubsystemEnabled(String id, boolean enabled) {
-        SubsystemInfo si = subsystemInfos.get(id);
-        si.enabled = enabled;
     }
 
     /**
@@ -878,28 +994,33 @@ public class CMSEngine {
         SubsystemsConfig subsystemsConfig = mConfig.getSubsystemsConfig();
 
         for (String subsystemNumber : subsystemsConfig.getSubsystemNames()) {
-            SubsystemConfig subsystemConfig = subsystemsConfig.getSubsystemConfig(subsystemNumber);
-            String id = subsystemConfig.getID();
-            logger.info("CMSEngine: Loading " + id + " subsystem");
+            SubsystemInfoConfig subsystemInfoConfig = subsystemsConfig.getSubsystemInfoConfig(subsystemNumber);
 
-            String className = subsystemConfig.getClassName();
-            boolean enabled = subsystemConfig.isEnabled();
+            String subsystemID = subsystemInfoConfig.getID();
+            logger.info("CMSEngine: Loading " + subsystemID + " subsystem");
 
-            ISubsystem subsystem = (ISubsystem) Class.forName(className).getDeclaredConstructor().newInstance();
+            subsystemInfos.put(subsystemID, subsystemInfoConfig);
 
-            SubsystemInfo subsystemInfo = new SubsystemInfo(id);
-            subsystemInfo.setEnabled(enabled);
-            subsystemInfo.setUpdateIdOnInit(true);
+            Subsystem subsystem = createSubsystem(subsystemInfoConfig);
+            if (subsystem == null) continue;
 
-            subsystems.put(id, subsystem);
-            subsystemInfos.put(id, subsystemInfo);
+            subsystems.put(subsystemID, subsystem);
         }
     }
 
-    public void initSubsystem(ISubsystem subsystem, ConfigStore subsystemConfig) throws Exception {
+    public Subsystem createSubsystem(SubsystemInfoConfig subsystemInfoConfig) throws Exception {
+
+        String className = subsystemInfoConfig.getClassName();
+        Subsystem subsystem = (Subsystem) Class.forName(className).getDeclaredConstructor().newInstance();
+        subsystem.setCMSEngine(this);
+
+        return subsystem;
+    }
+
+    public void initSubsystem(Subsystem subsystem, ConfigStore subsystemConfig) throws Exception {
 
         if (subsystem instanceof SelfTestSubsystem) {
-            // skip initialization during installation
+            // skip SelfTestSubsystem during installation
             if (isPreOpMode()) return;
         }
 
@@ -911,14 +1032,12 @@ public class CMSEngine {
         for (String id : subsystems.keySet()) {
             logger.info("CMSEngine: Initializing " + id + " subsystem");
 
-            ISubsystem subsystem = subsystems.get(id);
-            SubsystemInfo subsystemInfo = subsystemInfos.get(id);
+            Subsystem subsystem = subsystems.get(id);
+            SubsystemInfoConfig subsystemInfo = subsystemInfos.get(id);
 
-            if (subsystemInfo.updateIdOnInit) {
-                subsystem.setId(id);
-            }
+            subsystem.setId(id);
 
-            if (!subsystemInfo.enabled) {
+            if (!subsystemInfo.isEnabled()) {
                 logger.info("CMSEngine: " + id + " subsystem is disabled");
                 continue;
             }
@@ -938,7 +1057,7 @@ public class CMSEngine {
 
         /*
          * autoShutdown.allowed=false
-         * autoShutdown.crumbFile=[PKI_INSTANCE_PATH]/logs/autoShutdown.crumb
+         * autoShutdown.crumbFile=[pki_instance_path]/logs/autoShutdown.crumb
          * autoShutdown.restart.enable=false
          * autoShutdown.restart.max=3
          * autoShutdown.restart.count=0
@@ -971,7 +1090,15 @@ public class CMSEngine {
          * establish signing key reference using audit signing cert
          * for HSM failover detection
          */
-        String mSAuditCertNickName = config.getString(PROP_SIGNED_AUDIT_CERT_NICKNAME);
+        LoggersConfig loggersConfig = config.getLoggingConfig().getLoggersConfig();
+        LoggerConfig loggerConfig = loggersConfig.getLoggerConfig("SignedAudit");
+
+        if (!loggerConfig.getLogSigning()) {
+            // skip log signing setup
+            return;
+        }
+
+        String mSAuditCertNickName = loggerConfig.getString("signedAuditCertNickname");
         logger.debug("CMSEngine: audit signing cert: " + mSAuditCertNickName);
 
         CryptoManager mManager = CryptoManager.getInstance();
@@ -982,8 +1109,6 @@ public class CMSEngine {
     }
 
     public void configureServerCertNickname() throws EBaseException {
-
-        String id = mConfig.getType().toLowerCase();
 
         if (id.equals("ca") || id.equals("ocsp") ||
                 id.equals("kra") || id.equals("tks")) {
@@ -1010,68 +1135,6 @@ public class CMSEngine {
             }
         }
     }
-
-    public void configureExcludedLdapAttrs() throws EBaseException {
-
-        String id = mConfig.getType().toLowerCase();
-
-        if (id.equals("ca") || id.equals("kra")) {
-
-            logger.info("CMSEngine: Configuring excluded LDAP attributes");
-            /*
-              figure out if any ldap attributes need exclusion in enrollment records
-              Default config:
-                excludedLdapAttrs.enabled=false;
-                (excludedLdapAttrs.attrs unspecified to take default)
-             */
-            mExcludedLdapAttrsEnabled = mConfig.getBoolean("excludedLdapAttrs.enabled", false);
-            logger.debug("CMSEngine: excludedLdapAttrs.enabled: " + mExcludedLdapAttrsEnabled);
-
-            if (mExcludedLdapAttrsEnabled) {
-
-                excludedLdapAttrsList = Arrays.asList(excludedLdapAttrs);
-                String unparsedExcludedLdapAttrs = "";
-
-                try {
-                    unparsedExcludedLdapAttrs = mConfig.getString("excludedLdapAttrs.attrs");
-                    logger.debug("CMSEngine: excludedLdapAttrs.attrs: " + unparsedExcludedLdapAttrs);
-                } catch (EPropertyNotFound e) {
-                    logger.debug("CMSEngine: excludedLdapAttrs.attrs unspecified, using the default: " + unparsedExcludedLdapAttrs);
-                }
-
-                if (!unparsedExcludedLdapAttrs.equals("")) {
-                    excludedLdapAttrsList = Arrays.asList(unparsedExcludedLdapAttrs.split(","));
-                    // overwrites the default
-                    //excludedLdapAttrSet = new HashSet(excludedLdapAttrsList);
-                }
-            }
-        }
-    }
-
-    public boolean isExcludedLdapAttrsEnabled() {
-        return mExcludedLdapAttrsEnabled;
-    }
-
-    public boolean isExcludedLdapAttr(String key) {
-        if (isExcludedLdapAttrsEnabled()) {
-            return excludedLdapAttrsList.contains(key);
-        } else {
-            return false;
-        }
-    }
-
-    // default for excludedLdapAttrs.enabled == false
-    // can be overwritten with excludedLdapAttrs.attrs
-    public List<String> excludedLdapAttrsList = new ArrayList<>();
-
-    public static String excludedLdapAttrs[] = {
-            "req_x509info",
-            "publickey",
-            "req_extensions",
-            "cert_request",
-            "req_archive_options",
-            "req_key"
-    };
 
     /**
      * sign some known data to determine if signing key is botched;
@@ -1113,9 +1176,28 @@ public class CMSEngine {
         logger.debug(method + "passed; continue");
     }
 
+    /**
+     * Resends requests
+     *
+     * New non-blocking recover method.
+     */
+    public void recoverRequestQueue() {
+
+        if (!isRunningMode()) return;
+
+        RecoverThread t = new RecoverThread(requestQueue);
+        t.start();
+    }
+
     protected void startupSubsystems() throws Exception {
 
-        for (ISubsystem subsystem : subsystems.values()) {
+        for (Subsystem subsystem : subsystems.values()) {
+
+            if (subsystem instanceof SelfTestSubsystem) {
+                // skip SelfTestSubsystem during installation
+                if (isPreOpMode()) return;
+            }
+
             logger.info("CMSEngine: Starting " + subsystem.getId() + " subsystem");
             subsystem.startup();
         }
@@ -1141,42 +1223,14 @@ public class CMSEngine {
 
         ready = false;
 
-        String catalinaBase = System.getProperty("catalina.base");
-        String serverConfDir = catalinaBase + File.separator + "conf";
+        instanceDir = CMS.getInstanceDir();
+        String serverConfDir = instanceDir + File.separator + "conf";
         String subsystemConfDir = serverConfDir + File.separator + id;
 
         String path = subsystemConfDir + File.separator + "CS.cfg";
         loadConfig(path);
 
-        initDebug();
-        initPasswordStore();
-        initSubsystemListeners();
-        initSecurityProvider();
-        initPluginRegistry();
-        initLogSubsystem();
-        initDatabase();
-        initJssSubsystem();
-        initDBSubsystem();
-        initUGSubsystem();
-        initOIDLoaderSubsystem();
-        initX500NameSubsystem();
-        // skip TP subsystem;
-        // problem in needing dbsubsystem in constructor. and it's not used.
-        initRequestSubsystem();
-
-        init();
-
-        startupSubsystems();
-
-        initAuthSubsystem();
-        initAuthzSubsystem();
-        initJobsScheduler();
-
-        configureAutoShutdown();
-        configureServerCertNickname();
-        configureExcludedLdapAttrs();
-
-        initSecurityDomain();
+        initSequence();
 
         ready = true;
         isStarted = true;
@@ -1192,6 +1246,51 @@ public class CMSEngine {
         tomcatJss.addSocketListener(serverSocketListener);
 
         notifySubsystemStarted();
+
+        Collection<Thread> threads = Thread.getAllStackTraces().keySet();
+        logger.info("CMSEngine: Threads:");
+        for (Thread thread : threads) {
+            logger.info("CMSEngine: - " + thread.getName());
+        }
+    }
+
+    protected void initSequence() throws Exception {
+        initDebug();
+        initPasswordStore();
+        initSubsystemListeners();
+        initSecurityProvider();
+        initPluginRegistry();
+        initAuditor();
+        initLogSubsystem();
+
+        initClientSocketListener();
+        initServerSocketListener();
+
+        testLDAPConnections();
+        initDatabase();
+
+        initJssSubsystem();
+        initDBSubsystem();
+        initUGSubsystem();
+        initOIDLoaderSubsystem();
+        initX500NameSubsystem();
+        // skip TP subsystem;
+        // problem in needing dbsubsystem in constructor. and it's not used.
+        initRequestSubsystem();
+
+        init();
+
+        startupSubsystems();
+
+        initAuthSubsystem();
+        initAuthzSubsystem();
+        initCMSGateway();
+        initJobsScheduler();
+
+        configureAutoShutdown();
+        configureServerCertNickname();
+
+        initSecurityDomain();
     }
 
     public boolean isInRunningState() {
@@ -1209,10 +1308,10 @@ public class CMSEngine {
         if (CryptoUtil.isInternalToken(tokenName))
             newName = nickName;
         else {
-            if (tokenName.equals("") && nickName.equals(""))
+            if (tokenName.equals("") && nickName.equals("")) {
                 return; // not sure the logic
-            else
-                newName = tokenName + ":" + nickName;
+            }
+            newName = tokenName + ":" + nickName;
         }
         setServerCertNickname(newName);
     }
@@ -1221,54 +1320,151 @@ public class CMSEngine {
         mServerCertNickname = newName;
     }
 
-    public IMailNotification getMailNotification() {
+    public LdapAnonConnFactory createLdapAnonConnFactory(
+            String id,
+            LDAPConfig ldapConfig
+            ) throws EBaseException {
+
+        LDAPConnectionConfig ldapConnConfig = ldapConfig.getConnectionConfig();
+        PKISocketConfig socketConfig = mConfig.getSocketConfig();
+
+        PKISocketFactory socketFactory = new PKISocketFactory();
+        socketFactory.setAuditor(auditor);
+        socketFactory.addSocketListener(clientSocketListener);
+        socketFactory.setSecure(ldapConnConfig.isSecure());
+        socketFactory.init(socketConfig);
+
+        LdapAnonConnFactory connFactory = new LdapAnonConnFactory(id);
+        connFactory.setSocketFactory(socketFactory);
+        connFactory.init(ldapConfig);
+
+        return connFactory;
+    }
+
+    public LdapAnonConnFactory createLdapAnonConnFactory(
+            String id,
+            int minConns,
+            int maxConns,
+            LdapConnInfo connInfo
+            ) throws EBaseException {
+
+        PKISocketConfig socketConfig = mConfig.getSocketConfig();
+
+        PKISocketFactory socketFactory = new PKISocketFactory();
+        socketFactory.setAuditor(auditor);
+        socketFactory.addSocketListener(clientSocketListener);
+        socketFactory.setSecure(connInfo.getSecure());
+        socketFactory.init(socketConfig);
+
+        LdapAnonConnFactory connFactory = new LdapAnonConnFactory(
+                id,
+                minConns,
+                maxConns,
+                connInfo);
+        connFactory.setSocketFactory(socketFactory);
+        connFactory.init();
+
+        return connFactory;
+    }
+
+    public LdapBoundConnFactory createLdapBoundConnFactory(
+            String id,
+            LDAPConfig ldapConfig
+            ) throws EBaseException {
+
+        PKISocketConfig socketConfig = mConfig.getSocketConfig();
+
+        LDAPConnectionConfig connConfig = ldapConfig.getConnectionConfig();
+        LDAPAuthenticationConfig authConfig = ldapConfig.getAuthenticationConfig();
+
+        PKISocketFactory socketFactory = new PKISocketFactory();
+        socketFactory.setAuditor(auditor);
+        socketFactory.addSocketListener(clientSocketListener);
+        socketFactory.setApprovalCallback(approvalCallback);
+        socketFactory.setSecure(connConfig.isSecure());
+        if (LdapAuthInfo.LDAP_SSLCLIENTAUTH_STR.equals(authConfig.getAuthType())) {
+            socketFactory.setClientCertNickname(authConfig.getClientCertNickname());
+        }
+        socketFactory.init(socketConfig);
+
+        LdapBoundConnFactory connFactory = new LdapBoundConnFactory(id);
+        connFactory.setSocketFactory(socketFactory);
+        connFactory.setPasswordStore(getPasswordStore());
+        connFactory.init(ldapConfig);
+
+        return connFactory;
+    }
+
+    public LdapBoundConnFactory createLdapBoundConnFactory(
+            String id,
+            int minConns,
+            int maxConns,
+            LdapConnInfo connInfo,
+            LdapAuthInfo authInfo
+            ) throws EBaseException {
+
+        PKISocketConfig socketConfig = mConfig.getSocketConfig();
+
+        PKISocketFactory socketFactory = new PKISocketFactory();
+        socketFactory.setAuditor(auditor);
+        socketFactory.addSocketListener(clientSocketListener);
+        socketFactory.setApprovalCallback(approvalCallback);
+        socketFactory.setSecure(connInfo.getSecure());
+        if (authInfo.getAuthType() == LdapAuthInfo.LDAP_AUTHTYPE_SSLCLIENTAUTH) {
+            socketFactory.setClientCertNickname(authInfo.getClientCertNickname());
+        }
+        socketFactory.init(socketConfig);
+
+        LdapBoundConnFactory connFactory = new LdapBoundConnFactory(
+                id,
+                minConns,
+                maxConns,
+                connInfo,
+                authInfo);
+        connFactory.setSocketFactory(socketFactory);
+        connFactory.setPasswordStore(getPasswordStore());
+        connFactory.init();
+
+        return connFactory;
+    }
+
+    public MailNotification getMailNotification() {
         try {
-            String className = mConfig.getString("notificationClassName",
-                    "com.netscape.cms.notification.MailNotification");
-            IMailNotification notification = (IMailNotification) Class.forName(className).getDeclaredConstructor().newInstance();
+            String className = mConfig.getString("notificationClassName", MailNotification.class.getName());
+            MailNotification notification = (MailNotification) Class.forName(className).getDeclaredConstructor().newInstance();
+
+            ConfigStore cs = config.getSubStore(MailNotification.PROP_SMTP_SUBSTORE, ConfigStore.class);
+            String host = cs.getString(MailNotification.PROP_HOST);
+            logger.debug("CMSEngine: SMTP host: " + host);
+
+            notification.setHost(host);
 
             return notification;
+
         } catch (Exception e) {
+            logger.warn("CMSEngine: Unable to create mail notification: " + e.getMessage(), e);
             return null;
         }
     }
 
-    public IPasswordCheck getPasswordChecker() {
+    public PasswordChecker getPasswordChecker() {
         try {
             String className = mConfig.getString("passwordCheckerClass",
                     "com.netscape.cms.password.PasswordChecker");
-            IPasswordCheck check = (IPasswordCheck) Class.forName(className).getDeclaredConstructor().newInstance();
+            PasswordChecker check = (PasswordChecker) Class.forName(className).getDeclaredConstructor().newInstance();
+            check.setMinSize(mConfig.getInteger("passwordChecker.minSize", 8));
+            check.setMinUpperLetter(mConfig.getInteger("passwordChecker.minUpperLetter", 0));
+            check.setMinLowerLetter(mConfig.getInteger("passwordChecker.minLowerLetter", 0));
+            check.setMinNumber(mConfig.getInteger("passwordChecker.minNumber", 0));
+            check.setMinSpecialChar(mConfig.getInteger("passwordChecker.minSpecialChar", 0));
+            check.setSeqLength(mConfig.getInteger("passwordChecker.seqLength", 0));
+            check.setMaxRepeatedChar(mConfig.getInteger("passwordChecker.maxRepeatedChar", 0));
+            check.setCracklibCheck(mConfig.getBoolean("passwordChecker.cracklibCheck", false));
 
             return check;
         } catch (Exception e) {
             return null;
         }
-    }
-
-    public ISharedToken getSharedTokenClass(String configName) {
-        String method = "CMSEngine: getSharedTokenClass: ";
-        ISharedToken tokenClass = null;
-
-        String name = null;
-        try {
-            logger.debug(method + "getting :" + configName);
-            name = mConfig.getString(configName);
-            logger.debug(method + "Shared Secret plugin class name retrieved:" +
-                    name);
-        } catch (Exception e) {
-            logger.warn(method + " Failed to retrieve shared secret plugin class name");
-            return null;
-        }
-
-        try {
-            tokenClass = (ISharedToken) Class.forName(name).getDeclaredConstructor().newInstance();
-            logger.debug(method + "Shared Secret plugin class retrieved");
-        } catch (Exception e) {
-            logger.warn("CMSEngine: " + e.getMessage(), e);
-            return null;
-        }
-
-        return tokenClass;
     }
 
     public void disableRequests() {
@@ -1328,44 +1524,52 @@ public class CMSEngine {
     } // end shutdownHttpServer
 
     public void shutdownJobsScheduler() {
+        if (jobsScheduler == null) return;
         jobsScheduler.shutdown();
     }
 
     public void shutdownAuthzSubsystem() {
+        if (authzSubsystem == null) return;
         authzSubsystem.shutdown();
     }
 
     public void shutdownAuthSubsystem() {
-        if (authSubsystem != null) {
-            authSubsystem.shutdown();
-        }
+        if (authSubsystem == null) return;
+        authSubsystem.shutdown();
     }
 
     public void shutdownRequestSubsystem() {
+        if (requestSubsystem == null) return;
         requestSubsystem.shutdown();
     }
 
     public void shutdownX500NameSubsystem() {
+        if (x500NameSubsystem == null) return;
         x500NameSubsystem.shutdown();
     }
 
     public void shutdownOIDLoaderSubsystem() {
+        if (oidLoaderSubsystem == null) return;
         oidLoaderSubsystem.shutdown();
     }
 
     public void shutdownUGSubsystem() {
+        if (ugSubsystem == null) return;
         ugSubsystem.shutdown();
     }
 
     public void shutdownDBSubsystem() {
+        if (dbSubsystem == null) return;
         dbSubsystem.shutdown();
     }
 
     public void shutdownJSSSubsystem() {
+        if (jssSubsystem == null) return;
         jssSubsystem.shutdown();
     }
 
     public void shutdownLogSubsystem() {
+        if (logSubsystem == null) return;
         logSubsystem.shutdown();
     }
 
@@ -1373,6 +1577,7 @@ public class CMSEngine {
     }
 
     public void shutdownPluginRegistry() {
+        if (pluginRegistry == null) return;
         pluginRegistry.shutdown();
     }
 
@@ -1383,7 +1588,7 @@ public class CMSEngine {
     public void shutdown() {
 
         isStarted = false;
-        if(serverSocketListener != null) {
+        if (serverSocketListener != null) {
             // De-Register TomcatJSS socket listener
             TomcatJSS tomcatJss = TomcatJSS.getInstance();
             tomcatJss.removeSocketListener(serverSocketListener);
@@ -1436,6 +1641,12 @@ public class CMSEngine {
         shutdownLogSubsystem();
         shutdownDatabase();
         shutdownPluginRegistry();
+
+        Collection<Thread> threads = Thread.getAllStackTraces().keySet();
+        logger.info("CMSEngine: Threads:");
+        for (Thread thread : threads) {
+            logger.info("CMSEngine: - " + thread.getName());
+        }
     }
 
     /**
@@ -1542,11 +1753,11 @@ public class CMSEngine {
     protected void shutdownSubsystems() {
 
         // reverse list of subsystems
-        List<ISubsystem> list = new ArrayList<>();
+        List<Subsystem> list = new ArrayList<>();
         list.addAll(subsystems.values());
         Collections.reverse(list);
 
-        for (ISubsystem subsystem : list) {
+        for (Subsystem subsystem : list) {
             logger.debug("CMSEngine: Stopping " + subsystem.getId() + " subsystem");
             subsystem.shutdown();
         }
@@ -1563,8 +1774,8 @@ public class CMSEngine {
         return mConfig;
     }
 
-    public ServerXml getServerXml() {
-        return serverXml;
+    public ServerConfig getServerConfig() {
+        return serverConfig;
     }
 
     /**
@@ -1577,6 +1788,7 @@ public class CMSEngine {
     public void putPasswordCache(String tag, String pw) {
         try {
             PWsdrCache pwc = new PWsdrCache();
+            pwc.setEngineConfig(config);
             pwc.addEntry(tag, pw);
         } catch (EBaseException e) {
             // intercept this for now -- don't want to change the callers
@@ -1722,5 +1934,166 @@ public class CMSEngine {
                 logger.warn("debugSleep: sleep out:" + e.toString());
             }
         }
+    }
+
+    /**
+     * Go through all system certs and check to see if they are good and audit the result.
+     * Optionally only check certs validity.
+     *
+     * @throws Exception if something is wrong
+     */
+    public void verifySystemCerts(boolean checkValidityOnly) throws Exception {
+
+        String auditMessage = null;
+
+        try {
+            String certlist = config.getString(id + ".cert.list", "");
+            if (certlist.equals("")) {
+                logger.error("CMSEngine: Missing " + id + ".cert.list in CS.cfg");
+                auditMessage = CMS.getLogMessage(
+                            AuditEvent.CIMC_CERT_VERIFICATION,
+                            ILogger.SYSTEM_UID,
+                            ILogger.FAILURE,
+                            "");
+
+                auditor.log(auditMessage);
+                throw new Exception("Missing " + id + ".cert.list in CS.cfg");
+            }
+
+            LoggerConfig loggerConfig = config.getLoggingConfig().getLoggersConfig().getLoggerConfig("SignedAudit");
+            String auditSigningNickname = loggerConfig.getSignedAuditCertNickname();
+
+            StringTokenizer tokenizer = new StringTokenizer(certlist, ",");
+            while (tokenizer.hasMoreTokens()) {
+                String tag = tokenizer.nextToken();
+                tag = tag.trim();
+                logger.debug("CMSEngine: verifySystemCerts() cert tag=" + tag);
+
+                // if audit signing nickname not configured, skip
+                if ("audit_signing".equals(tag) && StringUtils.isEmpty(auditSigningNickname)) {
+                    continue;
+                }
+
+                if (!checkValidityOnly) {
+                    verifySystemCertByTag(tag);
+                } else {
+                    verifySystemCertByTag(tag, true);
+                }
+            }
+
+        } catch (Exception e) {
+            auditMessage = CMS.getLogMessage(
+                        AuditEvent.CIMC_CERT_VERIFICATION,
+                        ILogger.SYSTEM_UID,
+                        ILogger.FAILURE,
+                        "");
+
+            auditor.log(auditMessage);
+            throw e;
+        }
+    }
+
+    /**
+     * Verify a certificate by its tag name, do a full verification.
+     *
+     * @throws Exception if something is wrong
+     */
+    public void verifySystemCertByTag(String tag) throws Exception {
+        verifySystemCertByTag(tag,false);
+    }
+
+    /**
+     * Verify a certificate by its tag name.
+     * Perform optional validity check only.
+     *
+     * @throws Exception if something is wrong
+     */
+    public void verifySystemCertByTag(String tag, boolean checkValidityOnly) throws Exception {
+
+        logger.debug("CMSEngine: verifySystemCertByTag(" + tag + ")");
+        String auditMessage = null;
+
+        try {
+            String nickname = config.getString(id + ".cert." + tag + ".nickname", "");
+            if (nickname.equals("")) {
+                logger.info("CMSEngine: Skipping " + tag + " cert verification");
+                return;
+            }
+
+            String certusage = config.getString(id + ".cert." + tag + ".certusage", "");
+            if (certusage.equals("")) {
+                logger.warn("CMSEngine: verifySystemCertByTag() certusage for cert tag "
+                        + tag + " undefined in CS.cfg, getting current certificate usage");
+                // throw new Exception("Missing certificate usage for " + tag + " certificate"); ?
+            }
+
+            if (!checkValidityOnly) {
+                CertUtil.verifyCertificateUsage(nickname, certusage);
+            } else {
+                CertUtil.verifyCertValidity(nickname);
+            }
+
+            auditMessage = CMS.getLogMessage(
+                    AuditEvent.CIMC_CERT_VERIFICATION,
+                    ILogger.SYSTEM_UID,
+                    ILogger.SUCCESS,
+                        nickname);
+
+            auditor.log(auditMessage);
+
+        } catch (Exception e) {
+            logger.error("CMSEngine: verifySystemCertsByTag() failed: " + e.getMessage(), e);
+            auditMessage = CMS.getLogMessage(
+                        AuditEvent.CIMC_CERT_VERIFICATION,
+                        ILogger.SYSTEM_UID,
+                        ILogger.FAILURE,
+                        "");
+
+            auditor.log(auditMessage);
+            throw e;
+        }
+    }
+
+    /**
+     * Get signed audit groups
+     *
+     * This method is called to extract all groups associated
+     * with the audit subject ID.
+     *
+     * @param subjectID audit subject ID
+     * @return a comma-delimited string of groups associated
+     *         with the audit subject ID
+     */
+    public String getAuditGroups(String subjectID) {
+
+        if (subjectID == null || subjectID.equals(ILogger.UNIDENTIFIED)) {
+            return null;
+        }
+
+        Enumeration<Group> groups;
+
+        try {
+            groups = ugSubsystem.findGroups("*");
+
+        } catch (Exception e) {
+            return null;
+        }
+
+        StringBuilder sb = new StringBuilder();
+
+        while (groups.hasMoreElements()) {
+            Group group = groups.nextElement();
+
+            if (group.isMember(subjectID) == true) {
+                if (sb.length() != 0) sb.append(", ");
+                sb.append(group.getGroupID());
+            }
+        }
+
+        if (sb.length() == 0) {
+            return null;
+        }
+
+        return sb.toString();
     }
 }

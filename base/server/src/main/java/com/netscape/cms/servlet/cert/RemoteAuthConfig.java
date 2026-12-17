@@ -99,7 +99,7 @@ public class RemoteAuthConfig extends CMSServlet {
     public void init(ServletConfig sc) throws ServletException {
         super.init(sc);
 
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
         EngineConfig cs = engine.getConfig();
 
         mFormPath = "/" + mAuthority.getId() + "/" + TPL_FILE;
@@ -138,7 +138,7 @@ public class RemoteAuthConfig extends CMSServlet {
 
     /**
      * Serves HTTPS request. The format of this request is as follows:
-     * <pre>{@Code
+     * <pre>{@code
      * https://host:ee-port/remoteAuthConfig?
      * op="add"|"delete"&
      * instance=<instanceName>&
@@ -509,7 +509,9 @@ public class RemoteAuthConfig extends CMSServlet {
 
         if (authMgrInst != null) {
             try {
-                authMgrInst.init(instance, plugin, c1);
+                CMSEngine engine = getCMSEngine();
+                authMgrInst.setCMSEngine(engine);
+                authMgrInst.init(mAuthConfig, instance, plugin, c1);
             } catch (EBaseException e) {
                 c0.removeSubStore(instance);
                 mRemotelySetInstances.remove(instance);

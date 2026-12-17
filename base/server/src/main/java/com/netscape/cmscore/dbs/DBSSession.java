@@ -18,9 +18,10 @@
 package com.netscape.cmscore.dbs;
 
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.dbs.EDBException;
+import com.netscape.certsrv.dbs.DBException;
+import com.netscape.certsrv.dbs.DBPagedSearch;
+import com.netscape.certsrv.dbs.DBVirtualList;
 import com.netscape.certsrv.dbs.IDBObj;
-import com.netscape.certsrv.dbs.IDBVirtualList;
 import com.netscape.certsrv.dbs.ModificationSet;
 
 import netscape.ldap.LDAPSearchResults;
@@ -37,10 +38,10 @@ public class DBSSession implements AutoCloseable {
     /**
      * Closes this session.
      *
-     * @exception EDBException failed to close session
+     * @exception DBException failed to close session
      */
     @Override
-    public void close() throws EDBException {
+    public void close() throws DBException {
     }
 
     /**
@@ -52,7 +53,7 @@ public class DBSSession implements AutoCloseable {
      *
      * @param name name of the object
      * @param obj object to be added
-     * @exception EDBException failed to add object
+     * @exception DBException failed to add object
      */
     public void add(String name, IDBObj obj) throws EBaseException {
     }
@@ -212,6 +213,92 @@ public class DBSSession implements AutoCloseable {
     }
 
     /**
+     * Retrieves a list of object that satifies the given
+     * filter.
+     *
+     * @param base starting point of the search
+     * @param filter search filter
+     * @param start index of the first element
+     * @param size max number of element in the page
+     * @return search results
+     * @exception EBaseException failed to search
+     */
+    public DBSearchResults pagedSearch(
+            String base,
+            String filter,
+            int start,
+            int size
+            ) throws EBaseException {
+        return pagedSearch(base, filter, start, size, -1);
+    }
+
+    /**
+     * Retrieves a list of object that satifies the given
+     * filter.
+     *
+     * @param base starting point of the search
+     * @param filter search filter
+     * @param start index of the first element
+     * @param size max number of element in the page
+     * @param timeLimit timeout limit
+     * @return search results
+     * @exception EBaseException failed to search
+     */
+    public DBSearchResults pagedSearch(
+            String base,
+            String filter,
+            int start,
+            int size,
+            int timeLimit
+            ) throws EBaseException {
+        return pagedSearch(base, filter, null, start, size, timeLimit);
+    }
+
+    /**
+     * Retrieves a list of object that satifies the given
+     * filter.
+     *
+     * @param base starting point of the search
+     * @param filter search filter
+     * @param sortKeys keys used to sort the list
+     * @param start index of the first element
+     * @param size max number of element in the page
+     * @param timeLimit timeout limit
+     * @return search results
+     * @exception EBaseException failed to search
+     */
+    public DBSearchResults pagedSearch(
+            String base,
+            String filter,
+            String [] sortKeys,
+            int start,
+            int size,
+            int timeLimit
+            ) throws EBaseException {
+        return null;
+    }
+
+    /**
+     * Retrieves a list of object that satisfies the given
+     * filter.
+     *
+     * @param classResults the class representing the entries in the paged list
+     * @param base starting point of the search
+     * @param filter search filter
+     * @param timeLimit timeout limit
+     * @return the number of certificates
+     * @exception EBaseException failed to search
+     */
+    public <T extends IDBObj> int countEntries(
+            Class<T> classResults,
+            String base,
+            String filter,
+            int timeLimit
+            ) throws EBaseException {
+        return -1;
+    }
+
+    /**
      * Sets persistent search to retrieve modified
      * certificate records.
      *
@@ -237,8 +324,10 @@ public class DBSSession implements AutoCloseable {
      * @param attrs selected attributes
      * @return search results in virtual list
      * @exception EBaseException failed to search
+     * @deprecated As of release 11.6.0, replaced by {@link createPagedSearch}
      */
-    public <T extends IDBObj> IDBVirtualList<T> createVirtualList(
+    @Deprecated(since = "11.6.0", forRemoval = true)
+    public <T extends IDBObj> DBVirtualList<T> createVirtualList(
             String base,
             String filter,
             String[] attrs
@@ -256,8 +345,10 @@ public class DBSSession implements AutoCloseable {
      * @param pageSize page size in the virtual list
      * @return search results in virtual list
      * @exception EBaseException failed to search
+     * @deprecated As of release 11.6.0, replaced by {@link createPagedSearch}
      */
-    public <T extends IDBObj> IDBVirtualList<T> createVirtualList(
+    @Deprecated(since = "11.6.0", forRemoval = true)
+    public <T extends IDBObj> DBVirtualList<T> createVirtualList(
             String base,
             String filter,
             String[] attrs,
@@ -277,8 +368,10 @@ public class DBSSession implements AutoCloseable {
      * @param pageSize page size in the virtual list
      * @return search results in virtual list
      * @exception EBaseException failed to search
+     * @deprecated As of release 11.6.0, replaced by {@link createPagedSearch}
      */
-    public <T extends IDBObj> IDBVirtualList<T> createVirtualList(
+    @Deprecated(since = "11.6.0", forRemoval = true)
+    public <T extends IDBObj> DBVirtualList<T> createVirtualList(
             String base,
             String filter,
             String[] attrs,
@@ -299,8 +392,10 @@ public class DBSSession implements AutoCloseable {
      * @param pageSize page size in the virtual list
      * @return search results in virtual list
      * @exception EBaseException failed to search
+     * @deprecated As of release 11.6.0, replaced by {@link createPagedSearch}
      */
-    public <T extends IDBObj> IDBVirtualList<T> createVirtualList(
+    @Deprecated(since = "11.6.0", forRemoval = true)
+    public <T extends IDBObj> DBVirtualList<T> createVirtualList(
             String base,
             String filter,
             String[] attrs,
@@ -311,6 +406,37 @@ public class DBSSession implements AutoCloseable {
         return null;
     }
 
+    /**
+     * Retrieves a paged search of objects.
+     *
+     * @param classResults the class representing the entries in the paged list
+     * @param base starting point of the search
+     * @param filter search filter
+     * @param attrs selected attributes
+     * @param sortKey key used to sort the list
+     * @return search results in virtual list
+     * @exception EBaseException failed to search
+     */
+    public <T extends IDBObj> DBPagedSearch<T> createPagedSearch(Class<T> classResults, String base, String filter, String[] attrs,
+            String sortKey)  throws EBaseException {
+        return null;
+    }
+
+    /**
+     * Retrieves a paged search of objects.
+     *
+     * @param classResults the class representing the entries in the paged list
+     * @param base starting point of the search
+     * @param filter search filter
+     * @param attrs selected attributes
+     * @param sortKeys keys used to sort the list
+     * @return search results in virtual list
+     * @exception EBaseException failed to search
+     */
+    public <T extends IDBObj> DBPagedSearch<T> createPagedSearch(Class<T> classResults, String base, String filter, String[] attrs,
+            String[] sortKeys)  throws EBaseException {
+        return null;
+    }
     public void abandon(LDAPSearchResults results) throws EBaseException {
     }
 }

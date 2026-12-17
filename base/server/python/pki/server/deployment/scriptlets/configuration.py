@@ -20,7 +20,6 @@
 
 from __future__ import absolute_import
 import logging
-import urllib.parse
 
 # PKI Deployment Imports
 from .. import pkiconfig as config
@@ -38,6 +37,7 @@ class PkiScriptlet(pkiscriptlet.AbstractBasePkiScriptlet):
 
         external = deployer.configuration_file.external
         standalone = deployer.configuration_file.standalone
+        clone = deployer.configuration_file.clone
         step_one = deployer.configuration_file.external_step_one
         skip_configuration = deployer.configuration_file.skip_configuration
 
@@ -50,206 +50,49 @@ class PkiScriptlet(pkiscriptlet.AbstractBasePkiScriptlet):
         instance = self.instance
         instance.load()
 
-        subsystems = instance.get_subsystems()
-        subsystem = instance.get_subsystem(deployer.mdict['pki_subsystem'].lower())
+        subsystem = instance.get_subsystem(deployer.subsystem_type.lower())
+
+        deployer.configure_internal_database(subsystem)
 
         deployer.configure_subsystem(subsystem)
         subsystem.save()
 
-        token = pki.nssdb.normalize_token(deployer.mdict['pki_token_name'])
-        nssdb = instance.open_nssdb(
-            user=deployer.mdict['pki_user'],
-            group=deployer.mdict['pki_group'])
+        deployer.import_system_cert_requests(subsystem)
 
-        existing = deployer.configuration_file.existing
-        step_two = deployer.configuration_file.external_step_two
-        clone = deployer.configuration_file.clone
-        master_url = deployer.mdict['pki_clone_uri']
-
+        nssdb = instance.open_nssdb()
         try:
-            if existing or (external or standalone) and step_two:
-
-                deployer.import_system_cert_requests(subsystem)
-                deployer.import_system_certs(nssdb, subsystem)
-
-                deployer.configure_system_certs(subsystem)
-
-                deployer.update_system_certs(nssdb, subsystem)
-                subsystem.save()
-
-                deployer.validate_system_certs(nssdb, subsystem)
-
-            elif len(subsystems) > 1:
-
-                for s in subsystems:
-
-                    # find a subsystem that is already installed
-                    if s.name == subsystem.name:
-                        continue
-
-                    # import cert/request data from the existing subsystem
-                    # into the new subsystem being installed
-
-                    logger.info('Importing sslserver cert data from %s', s.type)
-                    subsystem.config['%s.sslserver.cert' % subsystem.name] = \
-                        s.config['%s.sslserver.cert' % s.name]
-
-                    logger.info('Importing subsystem cert data from %s', s.type)
-                    subsystem.config['%s.subsystem.cert' % subsystem.name] = \
-                        s.config['%s.subsystem.cert' % s.name]
-
-                    logger.info('Importing sslserver request data from %s', s.type)
-                    subsystem.config['%s.sslserver.certreq' % subsystem.name] = \
-                        s.config['%s.sslserver.certreq' % s.name]
-
-                    logger.info('Importing subsystem request data from %s', s.type)
-                    subsystem.config['%s.subsystem.certreq' % subsystem.name] = \
-                        s.config['%s.subsystem.certreq' % s.name]
-
-                    break
-
-            else:  # self-signed CA
-
-                # To be implemented in ticket #1692.
-
-                # Generate CA cert request.
-                # Self sign CA cert.
-                # Import self-signed CA cert into NSS database.
-
-                pass
+            deployer.import_system_certs(nssdb, subsystem)
 
         finally:
             nssdb.close()
 
-        server_config = instance.get_server_config()
-        unsecurePort = server_config.get_unsecure_port()
-        securePort = server_config.get_secure_port()
+        deployer.update_system_certs(subsystem)
+        subsystem.save()
 
-        proxyUnsecurePort = subsystem.config.get('proxy.unsecurePort')
-        if not proxyUnsecurePort:
-            proxyUnsecurePort = unsecurePort
+        deployer.update_sslserver_cert_nickname(subsystem)
 
-        proxySecurePort = subsystem.config.get('proxy.securePort')
-        if not proxySecurePort:
-            proxySecurePort = securePort
-
-        if deployer.mdict['pki_security_domain_type'] == 'existing':
-
-            logger.info('Joining existing domain')
-
-            deployer.join_security_domain()
-
-            subsystem.configure_security_domain(
-                'existing',
-                deployer.domain_info.id,
-                deployer.sd_host.Hostname,
-                deployer.sd_host.Port,
-                deployer.sd_host.SecurePort)
-
-        elif config.str2bool(deployer.mdict['pki_subordinate']) and \
-                config.str2bool(deployer.mdict['pki_subordinate_create_new_security_domain']):
-
-            logger.info('Creating new subordinate security domain')
-
-            deployer.join_security_domain()
-
-            subsystem.configure_security_domain(
-                'new',
-                deployer.mdict['pki_subordinate_security_domain_name'],
-                deployer.mdict['pki_hostname'],
-                unsecurePort,
-                securePort)
-
-        else:
-
-            logger.info('Creating new security domain')
-
-            subsystem.configure_security_domain(
-                'new',
-                deployer.mdict['pki_security_domain_name'],
-                deployer.mdict['pki_hostname'],
-                unsecurePort,
-                securePort)
-
-        subsystem.config['service.securityDomainPort'] = securePort
-
-        hierarchy = subsystem.config.get('hierarchy.select')
-        issuing_ca = deployer.mdict['pki_issuing_ca']
-
-        if external and subsystem.type == 'CA':
-            # No need to use issuing CA during CA installation
-            # with external certs since the certs will be provided.
-            pass
-
-        elif standalone and subsystem.type in ['KRA', 'OCSP']:
-            # No need to use issuing CA during standalone KRA/OCSP
-            # installation since the certs will be provided.
-            pass
-
-        else:
-            # For other cases, use issuing CA to issue certs during installation.
-            # KRA will also configure a connector in the issuing CA, and OCSP will
-            # configure a publisher in the issuing CA.
-
-            logger.info('Using CA at %s', issuing_ca)
-            url = urllib.parse.urlparse(issuing_ca)
-
-            subsystem.config['preop.ca.url'] = issuing_ca
-            subsystem.config['preop.ca.hostname'] = url.hostname
-            subsystem.config['preop.ca.httpsport'] = str(url.port)
-            subsystem.config['preop.ca.httpsadminport'] = str(url.port)
-
-        system_certs_imported = \
-            deployer.mdict['pki_server_pkcs12_path'] != '' or \
-            deployer.mdict['pki_clone_pkcs12_path'] != ''
-
-        if not (subsystem.type == 'CA' and hierarchy == 'Root'):
-
-            if external and subsystem.type == 'CA' or \
-                    standalone and subsystem.type in ['KRA', 'OCSP']:
-                subsystem.config['preop.ca.pkcs7'] = ''
-
-            elif not clone and not system_certs_imported:
-
-                logger.info('Retrieving CA certificate chain from %s', issuing_ca)
-
-                pem_chain = deployer.get_ca_signing_cert(instance, issuing_ca)
-                base64_chain = pki.nssdb.convert_pkcs7(pem_chain, 'pem', 'base64')
-                subsystem.config['preop.ca.pkcs7'] = base64_chain
-
-                logger.info('Importing CA certificate chain')
-
-                nssdb = instance.open_nssdb()
-                try:
-                    nssdb.import_pkcs7(pkcs7_data=pem_chain, trust_attributes='CT,C,C')
-                finally:
-                    nssdb.close()
-
-        if subsystem.type == 'CA' and clone and not system_certs_imported:
-
-            logger.info('Retrieving CA certificate chain from %s', master_url)
-
-            pem_chain = deployer.get_ca_signing_cert(instance, master_url)
-            base64_chain = pki.nssdb.convert_pkcs7(pem_chain, 'pem', 'base64')
-            subsystem.config['preop.clone.pkcs7'] = base64_chain
-
-            logger.info('Importing CA certificate chain')
-
-            nssdb = instance.open_nssdb()
-            try:
-                nssdb.import_pkcs7(pkcs7_data=pem_chain, trust_attributes='CT,C,C')
-            finally:
-                nssdb.close()
+        if config.str2bool(deployer.mdict['pki_security_domain_setup']):
+            deployer.setup_security_domain(subsystem)
 
         subsystem.save()
 
-        deployer.setup_database(subsystem)
+        if clone:
+            master_config = deployer.import_master_config(subsystem)
+        else:
+            master_config = None
+
+        if config.str2bool(deployer.mdict['pki_ds_setup']):
+
+            if clone:
+                deployer.request_ranges(subsystem)
+
+            deployer.setup_database(subsystem, master_config)
+
+            if not clone and subsystem.type == 'CA':
+                subsystem.import_profiles(
+                    input_folder='/usr/share/pki/ca/profiles/ca')
 
         subsystem.load()
-
-        if not clone and subsystem.type == 'CA':
-            subsystem.import_profiles(
-                input_folder='/usr/share/pki/ca/profiles/ca')
 
         # Check whether the subsystem uses a legacy ID generator.
         using_legacy_id_generator = deployer.is_using_legacy_id_generator(subsystem)
@@ -257,8 +100,7 @@ class PkiScriptlet(pkiscriptlet.AbstractBasePkiScriptlet):
         # Optionally prepare to enable a java debugger
         # (e. g. - 'eclipse'):
         if config.str2bool(deployer.mdict['pki_enable_java_debugger']):
-            config.prepare_for_an_external_java_debugger(
-                deployer.mdict['pki_target_tomcat_conf_instance_id'])
+            config.prepare_for_an_external_java_debugger(instance.service_conf)
 
         # Start/Restart this Tomcat PKI Process
         if len(instance.get_subsystems()) == 1:
@@ -268,7 +110,7 @@ class PkiScriptlet(pkiscriptlet.AbstractBasePkiScriptlet):
 
             if using_legacy_id_generator:
                 logger.info('Creating temporary SSL server cert')
-                deployer.create_temp_sslserver_cert(instance)
+                deployer.create_temp_sslserver_cert()
 
                 logger.info('Starting PKI server')
                 instance.start(
@@ -283,93 +125,79 @@ class PkiScriptlet(pkiscriptlet.AbstractBasePkiScriptlet):
         if config.str2bool(deployer.mdict['pki_enable_java_debugger']):
             config.wait_to_attach_an_external_java_debugger()
 
-        deployer.pki_connect(subsystem)
+        deployer.pki_connect()
 
         # If pki_one_time_pin is not already defined, load from CS.cfg
         if 'pki_one_time_pin' not in deployer.mdict:
             deployer.mdict['pki_one_time_pin'] = subsystem.config['preop.pin']
 
-        nssdb = subsystem.instance.open_nssdb(
-            user=deployer.mdict['pki_user'],
-            group=deployer.mdict['pki_group'])
+        nssdb = subsystem.instance.open_nssdb()
 
         try:
-            system_certs = deployer.setup_system_certs(nssdb, subsystem)
+            deployer.setup_system_certs(nssdb, subsystem)
+            subsystem.save()
+
+            # Set up and rebuild VLV indexes after certificates are created
+            # so that the CA signing certificate DN is available for VLV filter.
+            #
+            # Note: This creates VLV indexes for the main CA signing certificate only.
+            # Lightweight CA (LWCA) support for CRL VLV indexes is not currently
+            # implemented. If needed in the future, a separate method could be created
+            # to add VLV indexes for each LWCA signing certificate DN.
+            #
+            # See DOGTAG-4244.
+            if config.str2bool(deployer.mdict['pki_ds_setup']) and \
+                    config.str2bool(deployer.mdict['pki_ds_setup_vlv']):
+                logger.info('Setting up VLV indexes')
+                subsystem.add_vlv()
+                subsystem.reindex_vlv()
+
+            deployer.validate_system_certs(subsystem)
 
         finally:
             nssdb.close()
 
-        subsystem.save()
-
-        if subsystem.type == 'CA':
+        if config.str2bool(deployer.mdict['pki_security_domain_setup']) and \
+                subsystem.type == 'CA':
             logger.info('Setting up subsystem user')
-            deployer.setup_subsystem_user(instance, subsystem, system_certs['subsystem'])
+            deployer.setup_subsystem_user(subsystem)
 
-        if not clone:
+        if config.str2bool(deployer.mdict['pki_security_domain_setup']):
+            deployer.setup_security_domain_manager(subsystem)
+
+        if config.str2bool(deployer.mdict['pki_admin_setup']) and not clone:
+
             logger.info('Setting up admin cert')
             admin_cert = deployer.setup_admin_cert(subsystem)
 
             logger.info('Setting up admin user')
             deployer.setup_admin_user(subsystem, admin_cert)
 
-        domain_manager = False
+        # For security a subsystem can be configured to use a database user that
+        # only has a limited access to the database (instead of using cn=Directory
+        # Manager that has a full access to the database).
+        #
+        # If the database user DN is specified (pki_share_dbuser_dn), and the
+        # subsystem needs a database setup (pki_ds_setup=True), then the user will
+        # be set up (if needed) and granted access to the database.
 
-        if subsystem.type == 'CA':
-            if clone:
-                sd_hostname = subsystem.config['securitydomain.host']
-                sd_port = subsystem.config['securitydomain.httpsadminport']
+        dbuser_dn = deployer.mdict.get('pki_share_dbuser_dn')
+        if dbuser_dn and config.str2bool(deployer.mdict['pki_ds_setup']):
 
-                sd_subsystem = deployer.domain_info.subsystems['CA']
-                sd_host = sd_subsystem.get_host(sd_hostname, sd_port)
+            # If the subsystem doesn't use a shared database (pki_share_db=False)
+            # and it's not a clone (pki_clone=False), that means it's the first
+            # subsystem to be installed, so it will set up the database user.
 
-                if sd_host.DomainManager and sd_host.DomainManager.lower() == 'true':
-                    domain_manager = True
+            if not config.str2bool(deployer.mdict['pki_share_db']) and not clone:
+                logger.info('Setting up database user: %s', dbuser_dn)
+                deployer.setup_database_user(subsystem, dbuser_dn)
 
-        if deployer.mdict['pki_security_domain_type'] == 'existing':
+            # Database access needs to be granted on each replica.
 
-            sd_url = deployer.mdict['pki_security_domain_uri']
-            logger.info('Joining security domain at %s', sd_url)
-            subsystem.join_security_domain(
-                sd_url,
-                deployer.mdict['pki_subsystem_name'],
-                deployer.mdict['pki_hostname'],
-                unsecure_port=proxyUnsecurePort,
-                secure_port=proxySecurePort,
-                domain_manager=domain_manager,
-                clone=clone,
-                session_id=deployer.install_token.token)
+            logger.info('Granting database access to %s', dbuser_dn)
+            subsystem.grant_database_access(dbuser_dn)
 
-        else:
-            logger.info('Creating security domain')
-            subsystem.create_security_domain()
-
-            logger.info('Adding security domain manager')
-            subsystem.add_security_domain_host(
-                deployer.mdict['pki_subsystem_name'],
-                deployer.mdict['pki_hostname'],
-                unsecure_port=proxyUnsecurePort,
-                secure_port=proxySecurePort,
-                domain_manager=True)
-
-        if not config.str2bool(deployer.mdict['pki_share_db']) and not clone:
-            logger.info('Setting up database user')
-            deployer.setup_database_user(instance, subsystem)
-
-        if subsystem.type == 'CA':
-
-            if clone:
-                if sd_host.DomainManager and sd_host.DomainManager.lower() == 'true':
-
-                    logger.info('Cloning security domain master')
-
-                    subsystem.config['securitydomain.select'] = 'new'
-                    subsystem.config['securitydomain.host'] = deployer.mdict['pki_hostname']
-                    subsystem.config['securitydomain.httpport'] = unsecurePort
-                    subsystem.config['securitydomain.httpsadminport'] = securePort
-                    subsystem.config['securitydomain.httpsagentport'] = securePort
-                    subsystem.config['securitydomain.httpseeport'] = securePort
-
-        deployer.finalize_subsystem(instance, subsystem)
+        deployer.finalize_subsystem(subsystem)
 
         logger.info('%s configuration complete', subsystem.type)
 
@@ -383,28 +211,79 @@ class PkiScriptlet(pkiscriptlet.AbstractBasePkiScriptlet):
                     timeout=deployer.request_timeout)
 
                 # Remove temp SSL server cert.
-                deployer.remove_temp_sslserver_cert(instance, system_certs['sslserver'])
+                deployer.remove_temp_sslserver_cert()
 
             # Store perm SSL server cert nickname and token
-            nickname = system_certs['sslserver']['nickname']
-            token = pki.nssdb.normalize_token(system_certs['sslserver']['token'])
-
-            if not token:
-                token = deployer.mdict.get('pki_sslserver_token')
+            cert_config = subsystem.get_system_cert_config('sslserver')
+            if cert_config:
+                nickname = cert_config['nickname']
+                token = pki.nssdb.normalize_token(cert_config['token'])
                 if not token:
-                    token = deployer.mdict['pki_token_name']
-
-            instance.set_sslserver_cert_nickname(nickname, token)
+                    token = deployer.mdict.get('pki_sslserver_token')
+                instance.set_sslserver_cert_nickname(nickname, token)
 
         else:
-            logger.info('Starting %s subsystem', subsystem.type)
-            subsystem.enable(
-                wait=True,
-                max_wait=deployer.startup_timeout,
-                timeout=deployer.request_timeout)
+            if config.str2bool(deployer.mdict['pki_hsm_enable']):
+                logger.info('Stopping PKI server')
+                instance.stop(
+                    wait=True,
+                    max_wait=deployer.startup_timeout,
+                    timeout=deployer.request_timeout)
+            else:
+                logger.info('Starting %s subsystem', subsystem.type)
+                subsystem.enable(
+                    wait=True,
+                    max_wait=deployer.startup_timeout,
+                    timeout=deployer.request_timeout)
 
-            logger.info('Waiting for %s subsystem', subsystem.type)
-            subsystem.wait_for_startup(deployer.startup_timeout, deployer.request_timeout)
+                logger.info('Waiting for %s subsystem', subsystem.type)
+                subsystem.wait_for_startup(deployer.startup_timeout, deployer.request_timeout)
+
+        if config.str2bool(deployer.mdict['pki_systemd_service_create']):
+
+            if (len(instance.get_subsystems()) == 1 or
+                    config.str2bool(deployer.mdict['pki_hsm_enable'])):
+                logger.info('Starting PKI server')
+                instance.start(
+                    wait=True,
+                    max_wait=deployer.startup_timeout,
+                    timeout=deployer.request_timeout)
+
+                logger.info('Waiting for %s subsystem', subsystem.type)
+                subsystem.wait_for_startup(deployer.startup_timeout, deployer.request_timeout)
 
     def destroy(self, deployer):
-        pass
+
+        instance = self.instance
+
+        subsystem_name = deployer.subsystem_type.lower()
+        subsystem = instance.get_subsystem(subsystem_name)
+
+        if config.str2bool(deployer.mdict['pki_standalone']) \
+                or config.str2bool(deployer.mdict['pki_external']):
+            return
+
+        if subsystem.type == 'KRA':
+            deployer.remove_kra_connectors(subsystem)
+
+        elif subsystem.type == 'TPS':
+            deployer.remove_tps_connector(subsystem)
+
+        try:
+            # deregister instance from Security Domain
+            #
+            # NOTE: Since the security domain of an instance must
+            # be up and running in order to be deregistered, this
+            # step must be done PRIOR to instance shutdown because
+            # this instance's security domain may be a part of a
+            # tightly-coupled shared instance.
+            deployer.leave_security_domain(subsystem)
+
+        except Exception as e:  # pylint: disable=broad-except
+            # the above code is failing in IPA so the exception
+            # needs to be ignored to avoid breaking IPA reinstall
+            # test
+            #
+            # TODO: fix the issue in IPA so that the above code
+            # can run successfully, then drop the try-except clause
+            logger.error(str(e))

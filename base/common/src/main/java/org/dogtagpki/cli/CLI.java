@@ -18,6 +18,7 @@
 
 package org.dogtagpki.cli;
 
+import java.io.BufferedReader;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -25,6 +26,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.CommandLineParser;
 import org.apache.commons.cli.DefaultParser;
 import org.apache.commons.cli.HelpFormatter;
@@ -32,7 +34,6 @@ import org.apache.commons.cli.Options;
 import org.apache.commons.lang3.StringUtils;
 
 import com.netscape.certsrv.client.ClientConfig;
-import com.netscape.certsrv.client.PKIClient;
 
 
 /**
@@ -54,7 +55,7 @@ public class CLI {
     public Options options = new Options();
     public Map<String, CLIModule> modules = new LinkedHashMap<>();
 
-    public PKIClient client;
+    public boolean exitOnError;
 
     public CLI(String name, String description) {
         this(name, description, null);
@@ -75,11 +76,7 @@ public class CLI {
     }
 
     public String getFullName() {
-        if (parent == null) {
-            return name;
-        } else {
-            return parent.getFullName() + "-" + name;
-        }
+        return parent == null ? name : parent.getFullName() + "-" + name;
     }
 
     public String getFullModuleName(String moduleName) {
@@ -203,14 +200,14 @@ public class CLI {
         return null;
     }
 
-    public PKIClient getClient() throws Exception {
-        if (parent != null) return parent.getClient();
-        return null;
+    public void createOptions() throws Exception {
     }
 
-    public Object getClient(String name) throws Exception {
-        if (parent != null) return parent.getClient(name);
-        return null;
+    public CommandLine parseOptions(String[] args) throws Exception {
+        return parser.parse(options, args);
+    }
+
+    public void printVersion() {
     }
 
     public void printHelp() throws Exception {
@@ -261,100 +258,134 @@ public class CLI {
         }
     }
 
-    public void execute(String[] args) throws Exception {
+    /**
+     * Parse a command line into an array of tokens.
+     *
+     * For example:
+     *   nss-cert-request --subject "CN=Certificate Authority"
+     * should be parsed into:
+     *   ["nss-cert-request", "--subject", "CN=Certificate Authority"]
+     */
+    public String[] parseLine(String line) throws Exception {
 
-        if ((args.length == 0) || (args[0].equals("--help"))) {
-            // Print commands associated with this module
-            printHelp();
-            return;
+        List<String> tokens = new ArrayList<>();
+        StringBuilder token = null;
+        boolean quotedString = false;
+
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+
+            if (token == null) { // not parsing token
+
+                if (c == '"') { // found opening quote
+                    // start parsing token
+                    token = new StringBuilder();
+                    quotedString = true;
+
+                } else if (c == ' ') { // found delimiters
+                    // discard delimiters
+
+                } else {
+                    // start parsing token
+                    token = new StringBuilder();
+                    // add char into token
+                    token.append(c);
+                }
+
+            } else { // parsing token
+
+                if (c == '"') { // found closing quote
+                    // store current token
+                    tokens.add(token.toString());
+                    token = null;
+                    quotedString = false;
+
+                } else if (c == ' ') { // found delimiter
+                    if (quotedString) {
+                        // add delimiter into current token
+                        token.append(c);
+                    } else {
+                        // store current token
+                        tokens.add(token.toString());
+                        token = null;
+                    }
+
+                } else {
+                    // add char into current token
+                    token.append(c);
+                }
+            }
         }
 
-        // TODO: Rewrite using findModules().
+        if (token != null) {
+            // store remaining token
+            tokens.add(token.toString());
+        }
 
-        // A command consists of parts joined by dashes: <part 1>-<part 2>-...-<part N>.
-        // For example: cert-request-find
-        String command = args[0];
+        return tokens.toArray(new String[tokens.size()]);
+    }
 
-        // The command will be split into module name and sub command, for example:
-        //  - module name: cert
-        //  - sub command: request-find
-        String moduleName = null;
-        String subCommand = null;
+    public void handleException(Throwable t) {
+    }
 
-        // Search the module by incrementally adding parts into module name.
-        // Repeat until it finds the module or until there is no more parts to add.
-        CLI module = null;
-        int position = 0;
+    public void executeCommand(String[] args) throws Exception {
+        execute(args);
+    }
+
+    public void executeCommands(BufferedReader in, boolean shell) throws Exception {
+
+        if (shell) {
+            printVersion();
+        }
 
         while (true) {
 
-            // Find the next dash.
-            int i = command.indexOf('-', position);
-            if (i >= 0) {
-                // Dash found. Split command into module name and sub command.
-                moduleName = command.substring(0, i);
-                subCommand = command.substring(i+1);
-
-            } else {
-                // Dash not found. Use the whole command.
-                moduleName = command;
-                subCommand = null;
+            if (shell) {
+                System.err.print(name + "> ");
+                System.err.flush();
             }
 
-            // Find module with that name.
-            CLIModule m = getModule(moduleName);
+            String line = in.readLine();
 
-            if (m != null) {
-                CLI c = m.getCLI();
-                // Module found. Check sub command.
-                if (subCommand == null) {
-                    // No sub command. Use this module.
-                    module = c;
-                    break;
-                }
-
-                // There is a sub command. It must be processed by module's children.
-                if (!c.getModules().isEmpty()) {
-                    // Module has children. Use this module.
-                    module = c;
-                    break;
-                }
-
-                // Module doesn't have children. Keep looking.
+            if (line == null) {
+                // exit shell/batch mode
+                break;
             }
 
-            // If there's no more dashes, stop.
-            if (i < 0) break;
+            String[] args = parseLine(line);
 
-            position = i + 1;
+            if (args.length == 0) {
+                // skip blank line
+                continue;
+            }
+
+            String command = args[0];
+
+            if (command.startsWith("#")) {
+                // skip comment
+                continue;
+
+            } else if (command.equalsIgnoreCase("exit")) {
+                // exit shell/batch mode
+                break;
+            }
+
+            try {
+                executeCommand(args);
+            } catch (Exception e) {
+                if (shell) {
+                    handleException(e);
+                }
+
+                if (exitOnError) {
+                    throw e;
+                }
+            }
         }
+    }
 
-        if (module == null) {
-            throw new Exception("Invalid module \"" + getFullModuleName(moduleName) + "\".");
-        }
-
-        logger.info("Module: " + moduleName);
-
-        // Prepare module arguments.
-        String[] moduleArgs;
-        if (subCommand != null) {
-            // If module command exists, include it as arguments: <module command> <args>...
-            moduleArgs = new String[args.length];
-            moduleArgs[0] = subCommand;
-            System.arraycopy(args, 1, moduleArgs, 1, args.length-1);
-
-        } else {
-            // Otherwise, pass the original arguments: <args>...
-            moduleArgs = new String[args.length-1];
-            System.arraycopy(args, 1, moduleArgs, 0, args.length-1);
-        }
-
-        // Add default options to all command modules
-        module.options.addOption("v", "verbose", false, "Run in verbose mode.");
-        module.options.addOption(null, "debug", false, "Run in debug mode.");
-        module.options.addOption(null, "help", false, "Show help message.");
-
-        module.execute(moduleArgs);
+    public void execute(String[] args) throws Exception {
+        printHelp();
     }
 
     public void runExternal(List<String> command) throws CLIException, IOException, InterruptedException {

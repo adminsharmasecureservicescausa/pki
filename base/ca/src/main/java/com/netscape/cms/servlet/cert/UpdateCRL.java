@@ -29,6 +29,8 @@ import java.util.Vector;
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
 import javax.servlet.ServletOutputStream;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
@@ -45,13 +47,11 @@ import com.netscape.ca.CRLIssuingPoint;
 import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.authorization.EAuthzAccessDenied;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
 import com.netscape.certsrv.base.SessionContext;
 import com.netscape.certsrv.ca.EErrorPublishCRL;
-import com.netscape.certsrv.ldap.ELdapException;
+import com.netscape.certsrv.dbs.DBException;
 import com.netscape.certsrv.logging.AuditFormat;
 import com.netscape.certsrv.logging.event.ScheduleCRLGenerationEvent;
-import com.netscape.certsrv.util.IStatsSubsystem;
 import com.netscape.cms.servlet.base.CMSServlet;
 import com.netscape.cms.servlet.common.CMSRequest;
 import com.netscape.cms.servlet.common.CMSTemplate;
@@ -61,12 +61,26 @@ import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ArgBlock;
 import com.netscape.cmscore.ldap.CAPublisherProcessor;
 import com.netscape.cmscore.ldap.LdapRule;
+import com.netscape.cmscore.logging.Auditor;
+import com.netscape.cmscore.util.StatsSubsystem;
 
 /**
  * Force the CRL to be updated now.
- *
- * @version $Revision$, $Date$
  */
+@WebServlet(
+        name = "camasterCAUpdateCRL",
+        urlPatterns = "/agent/ca/updateCRL",
+        initParams = {
+                @WebInitParam(name="GetClientCert", value="true"),
+                @WebInitParam(name="AuthzMgr",      value="BasicAclAuthz"),
+                @WebInitParam(name="authority",     value="ca"),
+                @WebInitParam(name="templatePath",  value="/agent/ca/updateCRL.template"),
+                @WebInitParam(name="interface",     value="agent"),
+                @WebInitParam(name="ID",            value="camasterCAUpdateCRL"),
+                @WebInitParam(name="resourceID",    value="certServer.ca.crl"),
+                @WebInitParam(name="AuthMgr",       value="certUserDBAuthMgr")
+        }
+)
 public class UpdateCRL extends CMSServlet {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(UpdateCRL.class);
@@ -92,7 +106,7 @@ public class UpdateCRL extends CMSServlet {
     @Override
     public void init(ServletConfig sc) throws ServletException {
         super.init(sc);
-        mFormPath = "/" + mAuthority.getId() + "/" + TPL_FILE;
+        mFormPath = "/ca/" + TPL_FILE;
 
         // override success to do output orw own template.
         mTemplates.remove(CMSRequest.SUCCESS);
@@ -113,12 +127,15 @@ public class UpdateCRL extends CMSServlet {
      */
     @Override
     public void process(CMSRequest cmsReq) throws EBaseException {
+
+        logger.info ("UpdateCRL: Updating CRL");
+
         HttpServletRequest req = cmsReq.getHttpReq();
         HttpServletResponse resp = cmsReq.getHttpResp();
 
 	logger.debug("UpdateCRL:process: Incoming Request: " + req.toString());
         CAEngine engine = CAEngine.getInstance();
-        IStatsSubsystem statsSub = (IStatsSubsystem) engine.getSubsystem(IStatsSubsystem.ID);
+        StatsSubsystem statsSub = (StatsSubsystem) engine.getSubsystem(StatsSubsystem.ID);
         if (statsSub != null) {
             statsSub.startTiming("crl", true /* main action */);
         }
@@ -170,6 +187,8 @@ public class UpdateCRL extends CMSServlet {
         } catch (EBaseException e) {
             error = e;
         }
+
+        logger.info ("UpdateCRL: Done updating CRL");
 
         try {
             ServletOutputStream out = resp.getOutputStream();
@@ -283,7 +302,7 @@ public class UpdateCRL extends CMSServlet {
         argSet.addRepeatRecord(rarg);
     }
 
-    private void process(CMSTemplateParams argSet, IArgBlock header,
+    private void process(CMSTemplateParams argSet, ArgBlock header,
             HttpServletRequest req,
             HttpServletResponse resp,
             String signatureAlgorithm,
@@ -291,6 +310,7 @@ public class UpdateCRL extends CMSServlet {
             throws EBaseException {
 
         CAEngine engine = CAEngine.getInstance();
+        Auditor auditor = engine.getAuditor();
 
         long startTime = new Date().getTime();
         String waitForUpdate =
@@ -331,12 +351,14 @@ public class UpdateCRL extends CMSServlet {
             crlIssuingPointId = CertificateAuthority.PROP_MASTER_CRL;
         }
 
+        logger.info ("UpdateCRL: issuing point: " + crlIssuingPointId);
+
         CRLIssuingPoint crlIssuingPoint = engine.getCRLIssuingPoint(crlIssuingPointId);
         header.addStringValue("crlIssuingPoint", crlIssuingPointId);
         CAPublisherProcessor lpm = engine.getPublisherProcessor();
 
         if (crlIssuingPoint == null) {
-            logger.debug("UpdateCRL: no CRL issuing point");
+            logger.warn("Unable to find CRL issuing point " + crlIssuingPointId);
             return;
         }
 
@@ -349,10 +371,6 @@ public class UpdateCRL extends CMSServlet {
                 crlIssuingPoint.setCancelCurFutureThisUpdateValue(true);
             }
         }
-
-
-
-        logger.debug("UpdateCRL: CRL issuing point: " + crlIssuingPoint.getId());
 
         if (clearCache != null && clearCache.equals("true") &&
                 crlIssuingPoint.isCRLGenerationEnabled() &&
@@ -370,33 +388,33 @@ public class UpdateCRL extends CMSServlet {
 
             if (!crlIssuingPoint.isCRLIssuingPointInitialized()) {
 
-                logger.debug("UpdateCRL: CRL issuing point not initialized");
+                logger.info("UpdateCRL: CRL issuing point not initialized");
                 header.addStringValue("crlUpdate", "notInitialized");
 
             } else if (crlIssuingPoint.isCRLUpdateInProgress()
                        != CRLIssuingPoint.CRL_UPDATE_DONE ||
                        crlIssuingPoint.isManualUpdateSet()) {
 
-                logger.debug("UpdateCRL: CRL update in progress");
+                logger.info("UpdateCRL: CRL update in progress");
                 header.addStringValue("crlUpdate", "inProgress");
 
             } else if (!crlIssuingPoint.isCRLGenerationEnabled()) {
 
-                logger.debug("UpdateCRL: CRL update disabled");
+                logger.info("UpdateCRL: CRL update disabled");
                 header.addStringValue("crlUpdate", "Disabled");
 
             } else {
 
                 try {
-                    logger.debug("UpdateCRL: scheduling CRL update");
+                    logger.info("UpdateCRL: Scheduling CRL update");
 
                     crlIssuingPoint.setManualUpdate(signatureAlgorithm);
                     header.addStringValue("crlUpdate", "Scheduled");
 
-                    audit(new ScheduleCRLGenerationEvent(auditSubjectID()));
+                    auditor.log(new ScheduleCRLGenerationEvent(auditSubjectID()));
 
                 } catch (Exception e) {
-                    audit(new ScheduleCRLGenerationEvent(auditSubjectID(), e));
+                    auditor.log(new ScheduleCRLGenerationEvent(auditSubjectID(), e));
                     throw e;
                 }
             }
@@ -503,7 +521,7 @@ public class UpdateCRL extends CMSServlet {
             return;
         }
 
-        logger.debug("UpdateCRL: updating CRL");
+        logger.info("UpdateCRL: Updating CRL for " + crlIssuingPointId);
 
         try {
             EBaseException publishError = null;
@@ -575,14 +593,18 @@ public class UpdateCRL extends CMSServlet {
                 );
             }
 
-        } catch (EBaseException e) {
+        } catch (DBException e) {
             logger.error(CMS.getLogMessage("CMSGW_ERR_UPDATE_CRL", e.toString()), e);
-            if ((lpm != null) && lpm.isCRLPublishingEnabled() && (e instanceof ELdapException)) {
+            if ((lpm != null) && lpm.isCRLPublishingEnabled()) {
                 header.addStringValue("crlPublished", "Failure");
                 header.addStringValue("error", e.toString(locale));
             } else {
                 throw e;
             }
+
+        } catch (EBaseException e) {
+            logger.error(CMS.getLogMessage("CMSGW_ERR_UPDATE_CRL", e.toString()), e);
+            throw e;
         }
     }
 

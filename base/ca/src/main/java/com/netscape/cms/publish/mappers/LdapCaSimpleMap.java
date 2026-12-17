@@ -29,9 +29,9 @@ import org.mozilla.jss.netscape.security.x509.X509CertInfo;
 
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.IExtendedPluginInfo;
-import com.netscape.certsrv.ldap.ELdapException;
+import com.netscape.certsrv.dbs.DBException;
 import com.netscape.certsrv.ldap.ELdapServerDownException;
-import com.netscape.certsrv.publish.ILdapMapper;
+import com.netscape.certsrv.publish.Mapper;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.request.Request;
@@ -52,10 +52,8 @@ import netscape.ldap.util.DN;
  * in the directory to publish the cert or crl.
  * The restriction of this mapper is that the ldap dn components must
  * be part of certificate subject name or request attributes or constant.
- *
- * @version $Revision$, $Date$
  */
-public class LdapCaSimpleMap implements ILdapMapper, IExtendedPluginInfo {
+public class LdapCaSimpleMap extends Mapper implements IExtendedPluginInfo {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(LdapCaSimpleMap.class);
 
@@ -147,7 +145,7 @@ public class LdapCaSimpleMap implements ILdapMapper, IExtendedPluginInfo {
             mDnPattern = DEFAULT_DNPATTERN;
         try {
             mPattern = new MapDNPattern(mDnPattern);
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             logger.error(CMS.getLogMessage("PUBLISH_DN_PATTERN_INIT", dnPattern, e.toString()), e);
             throw new EBaseException("falied to init with pattern " + dnPattern + " " + e, e);
         }
@@ -161,11 +159,11 @@ public class LdapCaSimpleMap implements ILdapMapper, IExtendedPluginInfo {
      *
      * @param conn the LDAP connection.
      * @param obj the object to map.
-     * @exception ELdapException if any LDAP exceptions occured.
+     * @exception DBException if any LDAP exceptions occured.
      */
     @Override
     public String map(LDAPConnection conn, Object obj)
-            throws ELdapException {
+            throws DBException {
         return map(conn, null, obj);
     }
 
@@ -176,10 +174,10 @@ public class LdapCaSimpleMap implements ILdapMapper, IExtendedPluginInfo {
      * @param conn the LDAP connection.
      * @param req the request to map.
      * @param obj the object to map.
-     * @exception ELdapException if any LDAP exceptions occured.
+     * @exception DBException if any LDAP exceptions occured.
      */
     @Override
-    public String map(LDAPConnection conn, Request req, Object obj) throws ELdapException {
+    public String map(LDAPConnection conn, Request req, Object obj) throws DBException {
 
         if (conn == null) {
             return null;
@@ -197,7 +195,7 @@ public class LdapCaSimpleMap implements ILdapMapper, IExtendedPluginInfo {
                     s1 = req.getRequestId().toString();
                 }
 
-                throw new ELdapException(CMS.getUserMessage("CMS_LDAP_NO_DN_MATCH", s1));
+                throw new DBException(CMS.getUserMessage("CMS_LDAP_NO_DN_MATCH", s1));
             }
 
             int scope = LDAPv3.SCOPE_BASE;
@@ -214,15 +212,14 @@ public class LdapCaSimpleMap implements ILdapMapper, IExtendedPluginInfo {
             if (results.hasMoreElements()) {
                 String message = CMS.getLogMessage("PUBLISH_MORE_THAN_ONE_ENTRY", dn, req == null ? "" : req.getRequestId());
                 logger.error(message);
-                throw new ELdapException(CMS.getUserMessage("CMS_LDAP_MORE_THAN_ONE_ENTRY", req == null ? "" : req.getRequestId().toString()));
+                throw new DBException(CMS.getUserMessage("CMS_LDAP_MORE_THAN_ONE_ENTRY", req == null ? "" : req.getRequestId().toString()));
             }
 
-            if (entry != null) {
-                return entry.getDN();
-            } else {
+            if (entry == null) {
                 logger.error(CMS.getLogMessage("PUBLISH_ENTRY_NOT_FOUND", dn, req == null ? "" : req.getRequestId()));
-                throw new ELdapException(CMS.getUserMessage("CMS_LDAP_NO_MATCH_FOUND", "null entry"));
+                throw new DBException(CMS.getUserMessage("CMS_LDAP_NO_MATCH_FOUND", "null entry"));
             }
+            return entry.getDN();
 
         } catch (LDAPException e) {
 
@@ -247,17 +244,17 @@ public class LdapCaSimpleMap implements ILdapMapper, IExtendedPluginInfo {
                     } else {
                         logger.error(CMS.getLogMessage("PUBLISH_CA_ENTRY_NOT_CREATED1"));
                     }
-                    throw new ELdapException(CMS.getUserMessage("CMS_LDAP_CREATE_CA_FAILED", dn), e1);
+                    throw new DBException(CMS.getUserMessage("CMS_LDAP_CREATE_CA_FAILED", dn), e1);
                 }
 
             } else {
                 logger.error(CMS.getLogMessage("PUBLISH_DN_MAP_EXCEPTION", dn, e.toString()));
-                throw new ELdapException(CMS.getUserMessage("CMS_LDAP_NO_MATCH_FOUND", e.toString()));
+                throw new DBException(CMS.getUserMessage("CMS_LDAP_NO_MATCH_FOUND", e.toString()));
             }
 
         } catch (EBaseException e) {
             logger.error(CMS.getLogMessage("PUBLISH_EXCEPTION_CAUGHT", e.toString()), e);
-            throw new ELdapException(CMS.getUserMessage("CMS_LDAP_NO_MATCH_FOUND", e.toString()), e);
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_NO_MATCH_FOUND", e.toString()), e);
         }
     }
 
@@ -329,7 +326,7 @@ public class LdapCaSimpleMap implements ILdapMapper, IExtendedPluginInfo {
 
             return dn;
 
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             String message = CMS.getLogMessage("PUBLISH_CANT_FORM_DN", req == null ? "" : req.getRequestId(), e);
             logger.error(message, e);
             throw new EBaseException(message, e);

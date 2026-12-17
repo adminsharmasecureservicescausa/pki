@@ -20,14 +20,15 @@ package com.netscape.cmstools.kra;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
-import org.dogtagpki.cli.CommandCLI;
 
+import com.netscape.certsrv.client.PKIClient;
 import com.netscape.certsrv.dbs.keydb.KeyId;
 import com.netscape.certsrv.key.KeyClient;
 import com.netscape.certsrv.key.KeyInfo;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
-public class KRAKeyShowCLI extends CommandCLI {
+public class KRAKeyShowCLI extends SubsystemCommandCLI {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(KRAKeyShowCLI.class);
 
@@ -45,6 +46,9 @@ public class KRAKeyShowCLI extends CommandCLI {
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
+
         Option option = new Option(null, "clientKeyID", true, "Unique client key identifier.");
         option.setArgName("Client Key Identifier");
         options.addOption(option);
@@ -59,7 +63,8 @@ public class KRAKeyShowCLI extends CommandCLI {
         MainCLI mainCLI = (MainCLI) getRoot();
         mainCLI.init();
 
-        KeyClient keyClient = keyCLI.getKeyClient();
+        PKIClient client = getPKIClient();
+        KeyClient keyClient = keyCLI.getKeyClient(client);
         KeyInfo keyInfo;
 
         if (cmdArgs.length == 1) {
@@ -73,6 +78,6 @@ public class KRAKeyShowCLI extends CommandCLI {
             throw new Exception("Missing Key ID or Client Key ID.");
         }
 
-        KRAKeyCLI.printKeyInfo(keyInfo);
+        KRAKeyCLI.printKeyInfo(keyInfo, true);
     }
 }

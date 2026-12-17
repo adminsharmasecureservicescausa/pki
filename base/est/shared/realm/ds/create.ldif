@@ -1,0 +1,20 @@
+dn: dc=est,dc=pki,dc=example,dc=com
+objectClass: domain
+dc: est
+
+dn: ou=people,dc=est,dc=pki,dc=example,dc=com
+ou: people
+objectClass: top
+objectClass: organizationalUnit
+
+dn: ou=groups,dc=est,dc=pki,dc=example,dc=com
+ou: groups
+objectClass: top
+objectClass: organizationalUnit
+
+dn: cn=EST Users,ou=groups,dc=est,dc=pki,dc=example,dc=com
+objectClass: top
+objectClass: groupOfUniqueNames
+cn: EST Users
+description: Users enabled to enroll certificate
+

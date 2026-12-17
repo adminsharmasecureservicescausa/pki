@@ -35,8 +35,9 @@ import com.netscape.certsrv.base.EPropertyNotFound;
 import com.netscape.certsrv.ca.CAMissingCertException;
 import com.netscape.certsrv.ca.CAMissingKeyException;
 import com.netscape.certsrv.ca.ECAException;
-import com.netscape.certsrv.security.SigningUnitConfig;
+import com.netscape.certsrv.dbs.certdb.CertId;
 import com.netscape.certsrv.security.SigningUnit;
+import com.netscape.certsrv.security.SigningUnitConfig;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmsutil.crypto.CryptoUtil;
 
@@ -70,26 +71,40 @@ public final class CASigningUnit extends SigningUnit {
             mManager = CryptoManager.getInstance();
 
             if (nickname == null) {
+                // use nickname from config
                 try {
                     mNickname = mConfig.getCertNickname();
                 } catch (EPropertyNotFound e) {
                     mNickname = mConfig.getCACertNickname();
                 }
-            } else {
-                mNickname = nickname;
-            }
 
-            tokenname = config.getTokenName();
-            mToken = CryptoUtil.getKeyStorageToken(tokenname);
-            if (!CryptoUtil.isInternalToken(tokenname)) {
-                mNickname = tokenname + ":" + mNickname;
+                // use token name from config
+                tokenname = config.getTokenName();
+                mToken = CryptoUtil.getKeyStorageToken(tokenname);
+
+                // prepend token name to nickname
+                if (!CryptoUtil.isInternalToken(tokenname)) {
+                    mNickname = tokenname + ":" + mNickname;
+                }
+
+            } else {
+                // use specified nickname (which might contain token name)
+                mNickname = nickname;
+
+                // get token name from nickname
+                int i = mNickname.indexOf(':');
+                if (i >= 0) {
+                    tokenname = mNickname.substring(0, i);
+                }
+
+                mToken = CryptoUtil.getKeyStorageToken(tokenname);
             }
-            setNewNickName(mNickname);
 
             try {
-                logger.debug("SigningUnit: Loading certificate " + mNickname);
+                logger.info("CASigningUnit: Loading cert " + mNickname);
                 mCert = mManager.findCertByNickname(mNickname);
-                logger.debug("SigningUnit: certificate serial number: " + mCert.getSerialNumber());
+                CertId certId = new CertId(mCert.getSerialNumber());
+                logger.debug("CASigningUnit: - Serial number: " + certId.toHexString());
 
             } catch (ObjectNotFoundException e) {
                 throw new CAMissingCertException("Certificate not found: " + mNickname + ": " + e.getMessage(), e);
@@ -99,7 +114,7 @@ public final class CASigningUnit extends SigningUnit {
             mCertImpl = new X509CertImpl(mCert.getEncoded());
 
             try {
-                logger.debug("SigningUnit: Loading private key");
+                logger.info("CASigningUnit: Loading private key for " + mNickname);
                 mPrivk = mManager.findPrivKeyByCert(mCert);
 
             } catch (ObjectNotFoundException e) {
@@ -107,14 +122,14 @@ public final class CASigningUnit extends SigningUnit {
             }
 
             String privateKeyID = "0x" + Utils.HexEncode(mPrivk.getUniqueID());
-            logger.debug("SigningUnit: private key ID: " + privateKeyID);
+            logger.debug("CASigningUnit: - key ID: " + privateKeyID);
 
             mPubk = mCert.getPublicKey();
 
             // get def alg and check if def sign alg is valid for token.
             mDefSigningAlgname = config.getDefaultSigningAlgorithm();
             mDefSigningAlgorithm = checkSigningAlgorithmFromName(mDefSigningAlgname);
-            logger.debug("SigningUnit: signing algorithm: " + mDefSigningAlgorithm);
+            logger.debug("CASigningUnit: signing algorithm: " + mDefSigningAlgorithm);
 
             mInited = true;
 
@@ -129,10 +144,6 @@ public final class CASigningUnit extends SigningUnit {
         } catch (NoSuchTokenException e) {
             logger.error(CMS.getLogMessage("CMSCORE_CA_SIGNING_TOKEN_NOT_FOUND", tokenname, e.toString()), e);
             throw new ECAException(CMS.getUserMessage("CMS_CA_TOKEN_NOT_FOUND", tokenname), e);
-
-        } catch (CAMissingCertException | CAMissingKeyException e) {
-            logger.error(CMS.getLogMessage("CMSCORE_CA_SIGNING_CERT_NOT_FOUND", e.toString()), e);
-            throw e;  // re-throw
 
         } catch (TokenException e) {
             logger.error(CMS.getLogMessage("OPERATION_ERROR", e.toString()), e);
@@ -160,7 +171,7 @@ public final class CASigningUnit extends SigningUnit {
 
         // XXX use a pool of signers based on alg ?
         // XXX Map algor. name to id. hack: use hardcoded define for now.
-        logger.info("CASigningUnit: Getting algorithm context for " + algname + " " + signAlg);
+        logger.debug("CASigningUnit: Getting algorithm context for " + algname + " " + signAlg);
         Signature signer = mToken.getSignatureContext(signAlg);
 
         signer.initSign(mPrivk);
@@ -175,7 +186,7 @@ public final class CASigningUnit extends SigningUnit {
         }
         */
 
-        logger.info("CASigningUnit: Signing Certificate");
+        logger.debug("CASigningUnit: Signing ...");
 
         boolean testSignatureFailure = mConfig.getTestSignatureFailure();
         if (testSignatureFailure) {

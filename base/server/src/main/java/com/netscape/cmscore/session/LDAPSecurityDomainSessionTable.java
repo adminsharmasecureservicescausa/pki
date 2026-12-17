@@ -22,15 +22,14 @@ import java.util.Enumeration;
 import java.util.Vector;
 
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.ISecurityDomainSessionTable;
 import com.netscape.certsrv.base.PKIException;
-import com.netscape.certsrv.ldap.ELdapException;
-import com.netscape.cmscore.apps.CMS;
+import com.netscape.certsrv.base.SecurityDomainSessionTable;
+import com.netscape.certsrv.dbs.DBException;
 import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.apps.EngineConfig;
 import com.netscape.cmscore.ldapconn.LDAPConfig;
 import com.netscape.cmscore.ldapconn.LdapBoundConnFactory;
-import com.netscape.cmscore.ldapconn.PKISocketConfig;
+import com.netscape.cmsutil.ldap.LDAPUtil;
 
 import netscape.ldap.LDAPAttribute;
 import netscape.ldap.LDAPAttributeSet;
@@ -45,36 +44,41 @@ import netscape.ldap.LDAPv3;
  * Entries are stored under ou=Security Domain, ou=sessions, $basedn
  */
 public class LDAPSecurityDomainSessionTable
-        implements ISecurityDomainSessionTable {
+        extends SecurityDomainSessionTable {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(LDAPSecurityDomainSessionTable.class);
 
-    private long m_timeToLive;
+    protected CMSEngine engine;
     private LdapBoundConnFactory mLdapConnFactory;
 
-    public LDAPSecurityDomainSessionTable(long timeToLive) throws ELdapException, EBaseException {
-        m_timeToLive = timeToLive;
+    public LDAPSecurityDomainSessionTable(long timeToLive) {
+        this.timeToLive = timeToLive;
+    }
 
-        CMSEngine engine = CMS.getCMSEngine();
+    public CMSEngine getCMSEngine() {
+        return engine;
+    }
+
+    public void setCMSEngine(CMSEngine engine) {
+        this.engine = engine;
+    }
+
+    public void init() throws EBaseException {
+
         EngineConfig cs = engine.getConfig();
-
-        PKISocketConfig socketConfig = cs.getSocketConfig();
         LDAPConfig internaldb = cs.getInternalDBConfig();
 
-        mLdapConnFactory = new LdapBoundConnFactory("LDAPSecurityDomainSessionTable");
-        mLdapConnFactory.init(socketConfig, internaldb, engine.getPasswordStore());
+        mLdapConnFactory = engine.createLdapBoundConnFactory("LDAPSecurityDomainSessionTable", internaldb);
     }
 
     @Override
-    public int addEntry(String sessionId, String ip,
+    public void addEntry(String sessionId, String ip,
             String uid, String group) throws Exception {
 
-        CMSEngine engine = CMS.getCMSEngine();
         EngineConfig cs = engine.getConfig();
         LDAPConfig ldapConfig = cs.getInternalDBConfig();
 
         LDAPConnection conn = null;
-        int status = FAILURE;
 
         String basedn = ldapConfig.getBaseDN();
         String sessionsdn = "ou=sessions,ou=Security Domain," + basedn;
@@ -98,7 +102,7 @@ public class LDAPSecurityDomainSessionTable
                     // continue
                 } else {
                     logger.error("SecurityDomainSessionTable: Unable to create ou=sessions: " + e.getMessage(), e);
-                    throw new PKIException("Unable to create ou=sessions", e);
+                    throw new PKIException("Unable to create ou=sessions: " + e.getMessage(), e);
                 }
             }
 
@@ -118,7 +122,6 @@ public class LDAPSecurityDomainSessionTable
             conn.add(entry);
 
             logger.info("SecurityDomainSessionTable: added session entry " + sessionId);
-            status = SUCCESS;
 
         } finally {
             try {
@@ -127,32 +130,27 @@ public class LDAPSecurityDomainSessionTable
                 logger.warn("Unable to return LDAP connection: " + e.getMessage(), e);
             }
         }
-
-        return status;
     }
 
     @Override
-    public int removeEntry(String sessionId) throws Exception {
+    public void removeEntry(String sessionId) throws Exception {
 
-        CMSEngine engine = CMS.getCMSEngine();
         EngineConfig cs = engine.getConfig();
         LDAPConfig ldapConfig = cs.getInternalDBConfig();
 
         LDAPConnection conn = null;
-        int status = FAILURE;
         try {
             String basedn = ldapConfig.getBaseDN();
             String dn = "cn=" + sessionId + ",ou=sessions,ou=Security Domain," + basedn;
             conn = mLdapConnFactory.getConn();
             conn.delete(dn);
-            status = SUCCESS;
 
         } catch (LDAPException e) {
             if (e.getLDAPResultCode() == LDAPException.NO_SUCH_OBJECT) {
                 // continue
             } else {
                 logger.error("SecurityDomainSessionTable: unable to delete session " + sessionId + ": " + e.getMessage(), e);
-                throw new PKIException("Unable to delete session " + sessionId, e);
+                throw new PKIException("Unable to delete session: " + sessionId + ": " + e.getMessage(), e);
             }
 
         } finally {
@@ -162,14 +160,11 @@ public class LDAPSecurityDomainSessionTable
                 logger.warn("Unable to return LDAP connection: " + e.getMessage(), e);
             }
         }
-
-        return status;
     }
 
     @Override
     public boolean sessionExists(String sessionId) throws Exception {
 
-        CMSEngine engine = CMS.getCMSEngine();
         EngineConfig cs = engine.getConfig();
         LDAPConfig ldapConfig = cs.getInternalDBConfig();
 
@@ -179,13 +174,23 @@ public class LDAPSecurityDomainSessionTable
         try {
             String basedn = ldapConfig.getBaseDN();
             String sessionsdn = "ou=sessions,ou=Security Domain," + basedn;
-            String filter = "(cn=" + sessionId + ")";
+
+            // CVE-2023-4727
+            // escape session ID in LDAP search filter
+            String filter = "(cn=" + LDAPUtil.escapeFilter(sessionId) + ")";
+
             String[] attrs = { "cn" };
 
             conn = mLdapConnFactory.getConn();
             LDAPSearchResults res = conn.search(sessionsdn, LDAPv3.SCOPE_SUB, filter, attrs, false);
             if (res.getCount() > 0)
                 ret = true;
+
+        } catch (LDAPException e) {
+
+            if (e.getLDAPResultCode() != LDAPException.NO_SUCH_OBJECT) {
+                throw new Exception("Unable to check security domain session: " + e.getMessage(), e);
+            }
 
         } finally {
             try {
@@ -203,7 +208,6 @@ public class LDAPSecurityDomainSessionTable
 
         logger.debug("LDAPSecurityDomainSessionTable: getSessionIds() ");
 
-        CMSEngine engine = CMS.getCMSEngine();
         EngineConfig cs = engine.getConfig();
         LDAPConfig ldapConfig = cs.getInternalDBConfig();
 
@@ -253,7 +257,6 @@ public class LDAPSecurityDomainSessionTable
 
     private String getStringValue(String sessionId, String attr) throws Exception {
 
-        CMSEngine engine = CMS.getCMSEngine();
         EngineConfig cs = engine.getConfig();
         LDAPConfig ldapConfig = cs.getInternalDBConfig();
 
@@ -262,7 +265,11 @@ public class LDAPSecurityDomainSessionTable
         try {
             String basedn = ldapConfig.getBaseDN();
             String sessionsdn = "ou=sessions,ou=Security Domain," + basedn;
-            String filter = "(cn=" + sessionId + ")";
+
+            // CVE-2023-4727
+            // escape session ID in LDAP search filter
+            String filter = "(cn=" + LDAPUtil.escapeFilter(sessionId) + ")";
+
             String[] attrs = { attr };
 
             conn = mLdapConnFactory.getConn();
@@ -312,14 +319,8 @@ public class LDAPSecurityDomainSessionTable
     }
 
     @Override
-    public long getTimeToLive() {
-        return m_timeToLive;
-    }
-
-    @Override
     public int getSize() throws Exception {
 
-        CMSEngine engine = CMS.getCMSEngine();
         EngineConfig cs = engine.getConfig();
         LDAPConfig ldapConfig = cs.getInternalDBConfig();
 
@@ -352,8 +353,8 @@ public class LDAPSecurityDomainSessionTable
     public void shutdown() {
         try {
             mLdapConnFactory.reset();
-        } catch (ELdapException e) {
-            logger.warn("Unable to reset connection factory");
+        } catch (DBException e) {
+            logger.warn("Unable to reset connection factory: " + e.getMessage(), e);
         }
     }
 }

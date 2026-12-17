@@ -24,20 +24,16 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.PrintStream;
-import java.net.InetAddress;
-import java.net.InetSocketAddress;
-import java.net.Socket;
 import java.net.URI;
-import java.net.UnknownHostException;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
-
-import javax.ws.rs.client.WebTarget;
 
 import org.apache.http.Header;
 import org.apache.http.HttpEntity;
 import org.apache.http.HttpEntityEnclosingRequest;
 import org.apache.http.HttpException;
+import org.apache.http.HttpHeaders;
 import org.apache.http.HttpRequest;
 import org.apache.http.HttpRequestInterceptor;
 import org.apache.http.HttpResponse;
@@ -45,46 +41,41 @@ import org.apache.http.HttpResponseInterceptor;
 import org.apache.http.ProtocolException;
 import org.apache.http.auth.AuthScope;
 import org.apache.http.auth.UsernamePasswordCredentials;
-import org.apache.http.auth.params.AuthPNames;
+import org.apache.http.client.CredentialsProvider;
+import org.apache.http.client.config.RequestConfig;
 import org.apache.http.client.methods.HttpUriRequest;
-import org.apache.http.client.params.AuthPolicy;
-import org.apache.http.client.params.HttpClientParams;
-import org.apache.http.conn.scheme.Scheme;
-import org.apache.http.conn.scheme.SchemeLayeredSocketFactory;
+import org.apache.http.client.methods.RequestBuilder;
+import org.apache.http.client.protocol.HttpClientContext;
+import org.apache.http.conn.socket.LayeredConnectionSocketFactory;
 import org.apache.http.entity.BufferedHttpEntity;
-import org.apache.http.impl.client.ClientParamsStack;
-import org.apache.http.impl.client.DefaultHttpClient;
+import org.apache.http.impl.client.BasicCredentialsProvider;
+import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.DefaultHttpRequestRetryHandler;
-import org.apache.http.impl.client.DefaultRedirectStrategy;
-import org.apache.http.impl.client.EntityEnclosingRequestWrapper;
-import org.apache.http.impl.client.RequestWrapper;
-import org.apache.http.message.BasicHttpResponse;
-import org.apache.http.params.HttpParams;
+import org.apache.http.impl.client.HttpClientBuilder;
+import org.apache.http.impl.client.HttpClients;
+import org.apache.http.impl.client.LaxRedirectStrategy;
+import org.apache.http.message.BasicHeader;
 import org.apache.http.protocol.HttpContext;
-import org.jboss.resteasy.client.jaxrs.ResteasyClientBuilder;
-import org.jboss.resteasy.client.jaxrs.engines.ApacheHttpClient4Engine;
-import org.mozilla.jss.CryptoManager;
-import org.mozilla.jss.NotInitializedException;
-import org.mozilla.jss.ssl.SSLAlertDescription;
-import org.mozilla.jss.ssl.SSLAlertEvent;
-import org.mozilla.jss.ssl.SSLAlertLevel;
+import org.dogtagpki.client.JSSSocketFactory;
 import org.mozilla.jss.ssl.SSLCertificateApprovalCallback;
-import org.mozilla.jss.ssl.SSLHandshakeCompletedEvent;
-import org.mozilla.jss.ssl.SSLSocket;
-import org.mozilla.jss.ssl.SSLSocketListener;
 
+import com.netscape.certsrv.base.MimeType;
+import com.netscape.certsrv.base.PKIException;
+
+/**
+ *
+ */
 public class PKIConnection implements AutoCloseable {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(PKIConnection.class);
 
     ClientConfig config;
 
-    DefaultHttpClient httpClient = new DefaultHttpClient();
+    CloseableHttpClient httpClient;
     SSLCertificateApprovalCallback callback;
+    LayeredConnectionSocketFactory socketFactory;
 
-    ApacheHttpClient4Engine engine;
-    javax.ws.rs.client.Client client;
-    WebTarget target;
+    URI target;
 
     int requestCounter;
     int responseCounter;
@@ -95,24 +86,24 @@ public class PKIConnection implements AutoCloseable {
 
         this.config = config;
 
-        // Register https scheme.
-        Scheme scheme = new Scheme("https", 443, new JSSProtocolSocketFactory());
-        httpClient.getConnectionManager().getSchemeRegistry().register(scheme);
+        // create socket factory
+        String className = System.getProperty(
+                "org.dogtagpki.client.socketFactory",
+                JSSSocketFactory.class.getName());
+        logger.debug("PKIConnection: Creating connection with " + className);
+
+        Class<? extends LayeredConnectionSocketFactory> clazz =
+                Class.forName(className).asSubclass(LayeredConnectionSocketFactory.class);
+
+        socketFactory = clazz.getConstructor(PKIConnection.class).newInstance(this);
+
+        HttpClientBuilder httpClientBuilder = HttpClients.custom().setSSLSocketFactory(socketFactory);
 
         // Don't retry operations.
-        httpClient.setHttpRequestRetryHandler(new DefaultHttpRequestRetryHandler(0, false));
+        httpClientBuilder.setRetryHandler(new DefaultHttpRequestRetryHandler(0, false));
 
-        if (config.getUsername() != null && config.getPassword() != null) {
-            List<String> authPref = new ArrayList<>();
-            authPref.add(AuthPolicy.BASIC);
-            httpClient.getParams().setParameter(AuthPNames.PROXY_AUTH_PREF, authPref);
 
-            httpClient.getCredentialsProvider().setCredentials(
-                    AuthScope.ANY,
-                    new UsernamePasswordCredentials(config.getUsername(), config.getPassword()));
-        }
-
-        httpClient.addRequestInterceptor(new HttpRequestInterceptor() {
+        httpClientBuilder.addInterceptorLast(new HttpRequestInterceptor() {
             @Override
             public void process(HttpRequest request, HttpContext context) throws HttpException, IOException {
 
@@ -127,7 +118,7 @@ public class PKIConnection implements AutoCloseable {
                         value = "********";
                     }
 
-                    logger.info("  " + name + ": " + value);
+                    logger.debug("- " + name + ": " + value);
                 }
 
                 if (output != null) {
@@ -145,17 +136,17 @@ public class PKIConnection implements AutoCloseable {
                     logger.debug("Request:\n" + os.toString("UTF-8"));
                 }
 
-                // Set the request parameter to follow redirections.
-                HttpParams params = request.getParams();
-                if (params instanceof ClientParamsStack) {
-                    ClientParamsStack paramsStack = (ClientParamsStack)request.getParams();
-                    params = paramsStack.getRequestParams();
+                if (context instanceof HttpClientContext clientContext) {
+                    RequestConfig reqConfig = RequestConfig.copy(clientContext.getRequestConfig())
+                            .setRedirectsEnabled(true)
+                            .setRelativeRedirectsAllowed(true)
+                            .build();
+                    clientContext.setRequestConfig(reqConfig);
                 }
-                HttpClientParams.setRedirecting(params, true);
             }
         });
 
-        httpClient.addResponseInterceptor(new HttpResponseInterceptor() {
+        httpClientBuilder.addInterceptorLast(new HttpResponseInterceptor() {
             @Override
             public void process(HttpResponse response, HttpContext context) throws HttpException, IOException {
 
@@ -163,7 +154,7 @@ public class PKIConnection implements AutoCloseable {
 
                 logger.info("HTTP response: " + response.getStatusLine());
                 for (Header header : response.getAllHeaders()) {
-                    logger.info("  " + header.getName() + ": " + header.getValue());
+                    logger.debug("- " + header.getName() + ": " + header.getValue());
                 }
 
                 if (output != null) {
@@ -183,62 +174,71 @@ public class PKIConnection implements AutoCloseable {
             }
         });
 
-        httpClient.setRedirectStrategy(new DefaultRedirectStrategy() {
+        // Default redirect strategy will convert POST method to GET if  the status code is 302
+        // making the CLI failings in same cases. Therefore the policy is modified to keep the
+        // same HTTP method used in the original request.
+        // See https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status/302
+        httpClientBuilder.setRedirectStrategy(new LaxRedirectStrategy() {
             @Override
-            public HttpUriRequest getRedirect(HttpRequest request, HttpResponse response, HttpContext context)
-                    throws ProtocolException {
-
-                HttpUriRequest uriRequest = super.getRedirect(request, response, context);
-
-                URI uri = uriRequest.getURI();
-                logger.info("HTTP redirect: "+uri);
-
-                // Redirect the original request to the new URI.
-                RequestWrapper wrapper;
-                if (request instanceof HttpEntityEnclosingRequest) {
-                    wrapper = new EntityEnclosingRequestWrapper((HttpEntityEnclosingRequest)request);
-                } else {
-                    wrapper = new RequestWrapper(request);
-                }
-                wrapper.setURI(uri);
-
-                return wrapper;
-            }
-
-            @Override
-            public boolean isRedirected(HttpRequest request, HttpResponse response, HttpContext context)
-                    throws ProtocolException {
-
-                // The default redirection policy does not redirect POST or PUT.
-                // This overrides the policy to follow redirections for all HTTP methods.
-                return response.getStatusLine().getStatusCode() == 302;
+            public HttpUriRequest getRedirect(
+                    final HttpRequest request,
+                    final HttpResponse response,
+                    final HttpContext context) throws ProtocolException {
+                final URI uri = getLocationURI(request, response, context);
+                return RequestBuilder.copy(request).setUri(uri).build();
             }
         });
 
-        engine = new ApacheHttpClient4Engine(httpClient);
+        if (config.getUsername() != null && config.getPassword() != null) {
+            URL url = config.getServerURL();
+            CredentialsProvider credsProvider = new BasicCredentialsProvider();
+            logger.info("Set cred for: {} on {}", url.getHost(), url.getPort());
+            credsProvider.setCredentials(
+                    new AuthScope(url.getHost(), url.getPort()),
+                    new UsernamePasswordCredentials(config.getUsername(), config.getPassword()));
+            httpClientBuilder.setDefaultCredentialsProvider(credsProvider);
+        }
+        String messageFormat = config.getMessageFormat();
+        if (messageFormat != null) {
+            List<Header> headers = new ArrayList<>();
 
-        client = new ResteasyClientBuilder().httpEngine(engine).build();
-        client.register(PKIRESTProvider.class);
+            if (messageFormat.equals("xml")) {
+                headers.add(new BasicHeader(HttpHeaders.ACCEPT, MimeType.APPLICATION_XML));
+            }
+            if (messageFormat.equals("json")) {
+                headers.add(new BasicHeader(HttpHeaders.ACCEPT, MimeType.APPLICATION_JSON));
+            }
+            httpClientBuilder.setDefaultHeaders(headers);
+        }
+        httpClient = httpClientBuilder.build();
 
-        URI uri = config.getServerURL().toURI();
-        target = client.target(uri);
+        target = config.getServerURL().toURI();
+    }
+
+    public ClientConfig getConfig() {
+        return config;
+    }
+
+    public SSLCertificateApprovalCallback getCallback() {
+        return callback;
     }
 
     public void setCallback(SSLCertificateApprovalCallback callback) {
         this.callback = callback;
     }
 
+    public CloseableHttpClient getHttpClient() {
+        return httpClient;
+    }
+
     public void storeRequest(PrintStream out, HttpRequest request) throws IOException {
-
-        if (request instanceof EntityEnclosingRequestWrapper) {
-            EntityEnclosingRequestWrapper wrapper = (EntityEnclosingRequestWrapper) request;
-
-            HttpEntity entity = wrapper.getEntity();
+        if (request instanceof HttpEntityEnclosingRequest enclose) {
+            HttpEntity entity = enclose.getEntity();
             if (entity == null) return;
 
             if (!entity.isRepeatable()) {
                 BufferedHttpEntity bufferedEntity = new BufferedHttpEntity(entity);
-                wrapper.setEntity(bufferedEntity);
+                enclose.setEntity(bufferedEntity);
                 entity = bufferedEntity;
             }
 
@@ -247,21 +247,15 @@ public class PKIConnection implements AutoCloseable {
     }
 
     public void storeResponse(PrintStream out, HttpResponse response) throws IOException {
+        HttpEntity entity = response.getEntity();
+        if (entity == null) return;
 
-        if (response instanceof BasicHttpResponse) {
-            BasicHttpResponse basicResponse = (BasicHttpResponse) response;
-
-            HttpEntity entity = basicResponse.getEntity();
-            if (entity == null) return;
-
-            if (!entity.isRepeatable()) {
-                BufferedHttpEntity bufferedEntity = new BufferedHttpEntity(entity);
-                basicResponse.setEntity(bufferedEntity);
-                entity = bufferedEntity;
-            }
-
-            storeEntity(out, entity);
+        if (!entity.isRepeatable()) {
+            BufferedHttpEntity bufferedEntity = new BufferedHttpEntity(entity);
+            response.setEntity(bufferedEntity);
+            entity = bufferedEntity;
         }
+        storeEntity(out, entity);
     }
 
     public void storeEntity(OutputStream out, HttpEntity entity) throws IOException {
@@ -276,119 +270,8 @@ public class PKIConnection implements AutoCloseable {
         }
     }
 
-    private class JSSProtocolSocketFactory implements SchemeLayeredSocketFactory {
-
-        @Override
-        public Socket createSocket(HttpParams params) throws IOException {
-            return null;
-        }
-
-        @Override
-        public Socket connectSocket(Socket sock,
-                InetSocketAddress remoteAddress,
-                InetSocketAddress localAddress,
-                HttpParams params)
-                throws IOException,
-                UnknownHostException {
-
-            // Make sure certificate database is already initialized,
-            // otherwise SSLSocket will throw UnsatisfiedLinkError.
-            try {
-                CryptoManager.getInstance();
-
-            } catch (NotInitializedException e) {
-                throw new Error("Certificate database not initialized.", e);
-            }
-
-            String hostName = null;
-            int port = 0;
-            if (remoteAddress != null) {
-                hostName = remoteAddress.getHostName();
-                port = remoteAddress.getPort();
-            }
-
-            int localPort = 0;
-            InetAddress localAddr = null;
-
-            if (localAddress != null) {
-                localPort = localAddress.getPort();
-                localAddr = localAddress.getAddress();
-            }
-
-            SSLSocket socket;
-            if (sock == null) {
-                socket = new SSLSocket(InetAddress.getByName(hostName),
-                        port,
-                        localAddr,
-                        localPort,
-                        callback,
-                        null);
-
-            } else {
-                socket = new SSLSocket(sock, hostName, callback, null);
-            }
-
-            String certNickname = config.getCertNickname();
-            if (certNickname != null) {
-                logger.info("Client certificate: "+certNickname);
-                socket.setClientCertNickname(certNickname);
-            }
-
-            socket.addSocketListener(new SSLSocketListener() {
-
-                @Override
-                public void alertReceived(SSLAlertEvent event) {
-
-                    int intLevel = event.getLevel();
-                    SSLAlertLevel level = SSLAlertLevel.valueOf(intLevel);
-
-                    int intDescription = event.getDescription();
-                    SSLAlertDescription description = SSLAlertDescription.valueOf(intDescription);
-
-                    if (level == SSLAlertLevel.FATAL || logger.isInfoEnabled()) {
-                        logger.error(level + ": SSL alert received: " + description);
-                    }
-                }
-
-                @Override
-                public void alertSent(SSLAlertEvent event) {
-
-                    int intLevel = event.getLevel();
-                    SSLAlertLevel level = SSLAlertLevel.valueOf(intLevel);
-
-                    int intDescription = event.getDescription();
-                    SSLAlertDescription description = SSLAlertDescription.valueOf(intDescription);
-
-                    if (level == SSLAlertLevel.FATAL || logger.isInfoEnabled()) {
-                        logger.error(level + ": SSL alert sent: " + description);
-                    }
-                }
-
-                @Override
-                public void handshakeCompleted(SSLHandshakeCompletedEvent event) {
-                }
-
-            });
-            return socket;
-        }
-
-        @Override
-        public boolean isSecure(Socket sock) {
-            // We only use this factory in the case of SSL Connections.
-            return true;
-        }
-
-        @Override
-        public Socket createLayeredSocket(Socket socket, String target, int port, HttpParams params)
-                throws IOException, UnknownHostException {
-            // This method implementation is required to get SSL working.
-            return null;
-        }
-
-    }
-
-    public WebTarget target(String path) {
-        return target.path(path);
+    public URI getTarget() {
+        return target;
     }
 
     public File getOutput() {
@@ -401,8 +284,11 @@ public class PKIConnection implements AutoCloseable {
 
     @Override
     public void close() {
-        client.close();
-        engine.close();
-        httpClient.close();
+        try {
+            httpClient.close();
+        } catch (IOException e) {
+            logger.error("PKIConnection: cannot close httpClient - {}", e.getMessage());
+            throw new PKIException(e);
+        }
     }
 }

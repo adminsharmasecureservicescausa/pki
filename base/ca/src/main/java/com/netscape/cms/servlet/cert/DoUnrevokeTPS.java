@@ -26,6 +26,8 @@ import java.util.Vector;
 
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
@@ -50,6 +52,7 @@ import com.netscape.cms.servlet.common.ECMSGWException;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.dbs.CertificateRepository;
 import com.netscape.cmscore.ldap.CAPublisherProcessor;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.request.CertRequestRepository;
 import com.netscape.cmscore.request.Request;
 import com.netscape.cmscore.request.RequestQueue;
@@ -57,9 +60,20 @@ import com.netscape.cmscore.request.RequestQueue;
 /**
  * 'Unrevoke' a certificate. (For certificates that are on-hold only,
  * take them off-hold)
- *
- * @version $Revision$, $Date$
  */
+@WebServlet(
+        name = "caDoUnrevoke1",
+        urlPatterns = "/ee/subsystem/ca/doUnrevoke",
+        initParams = {
+                @WebInitParam(name="GetClientCert", value="true"),
+                @WebInitParam(name="AuthzMgr",      value="BasicAclAuthz"),
+                @WebInitParam(name="authority",     value="ca"),
+                @WebInitParam(name="ID",            value="caDoUnrevoke1"),
+                @WebInitParam(name="AuthMgr",       value="certUserDBAuthMgr"),
+                @WebInitParam(name="resourceID",    value="certServer.ca.certificate"),
+                @WebInitParam(name="interface",     value="ee")
+        }
+)
 public class DoUnrevokeTPS extends CMSServlet {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(DoUnrevokeTPS.class);
@@ -91,9 +105,7 @@ public class DoUnrevokeTPS extends CMSServlet {
 
         CAEngine engine = CAEngine.getInstance();
 
-        if (mAuthority instanceof CertificateAuthority) {
-            mCertDB = engine.getCertificateRepository();
-        }
+        mCertDB = engine.getCertificateRepository();
         mPublisherProcessor = engine.getPublisherProcessor();
         mQueue = engine.getRequestQueue();
 
@@ -235,7 +247,9 @@ public class DoUnrevokeTPS extends CMSServlet {
             throws EBaseException {
 
         CAEngine engine = CAEngine.getInstance();
+        CertificateRepository certRepository = engine.getCertificateRepository();
 
+        Auditor auditor = engine.getAuditor();
         String auditSubjectID = auditSubjectID();
         String auditSerialNumber = auditSerialNumber(serialNumbers[0].toString());
         String auditRequestType = OFF_HOLD;
@@ -251,7 +265,7 @@ public class DoUnrevokeTPS extends CMSServlet {
             // certs are for old cloning and they should be removed as soon as possible
             certs = new X509CertImpl[serialNumbers.length];
             for (int i = 0; i < serialNumbers.length; i++) {
-                certs[i] = (X509CertImpl) getX509Certificate(serialNumbers[i]);
+                certs[i] = certRepository.getX509Certificate(serialNumbers[i]);
                 if (snList.length() > 0)
                     snList += ", ";
                 snList += "0x" + serialNumbers[i].toString(16);
@@ -260,7 +274,7 @@ public class DoUnrevokeTPS extends CMSServlet {
             CertRequestRepository requestRepository = engine.getCertRequestRepository();
             unrevReq = requestRepository.createRequest(Request.UNREVOCATION_REQUEST);
 
-            audit(new CertStatusChangeRequestEvent(
+            auditor.log(new CertStatusChangeRequestEvent(
                         auditSubjectID,
                         ILogger.SUCCESS,
                         unrevReq,
@@ -273,7 +287,7 @@ public class DoUnrevokeTPS extends CMSServlet {
 
         } catch (EBaseException e) {
 
-            audit(new CertStatusChangeRequestEvent(
+            auditor.log(new CertStatusChangeRequestEvent(
                         auditSubjectID,
                         ILogger.FAILURE,
                         unrevReq,
@@ -452,7 +466,7 @@ public class DoUnrevokeTPS extends CMSServlet {
                     auditApprovalStatus == RequestStatus.REJECTED ||
                     auditApprovalStatus == RequestStatus.CANCELED) {
 
-                audit(new CertStatusChangeRequestProcessedEvent(
+                auditor.log(new CertStatusChangeRequestProcessedEvent(
                             auditSubjectID,
                             ILogger.SUCCESS,
                             unrevReq,
@@ -472,7 +486,7 @@ public class DoUnrevokeTPS extends CMSServlet {
                     auditApprovalStatus == RequestStatus.REJECTED ||
                     auditApprovalStatus == RequestStatus.CANCELED) {
 
-                audit(new CertStatusChangeRequestProcessedEvent(
+                auditor.log(new CertStatusChangeRequestProcessedEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             unrevReq,

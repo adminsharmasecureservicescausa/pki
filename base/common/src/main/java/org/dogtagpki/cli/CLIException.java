@@ -22,7 +22,7 @@ public class CLIException extends Exception {
 
     private static final long serialVersionUID = 1L;
 
-    int code;
+    int code = -1;
 
     public CLIException() {
     }
@@ -38,6 +38,10 @@ public class CLIException extends Exception {
     public CLIException(String message, int code) {
         super(message);
         this.code = code;
+    }
+
+    public CLIException(String string, Exception e) {
+        super(string, e);
     }
 
     public int getCode() {

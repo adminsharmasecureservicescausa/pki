@@ -24,6 +24,7 @@ import com.netscape.certsrv.tps.TPSClient;
 import com.netscape.cmstools.cli.MainCLI;
 import com.netscape.cmstools.cli.SubsystemCLI;
 import com.netscape.cmstools.group.GroupCLI;
+import com.netscape.cmstools.job.JobCLI;
 import com.netscape.cmstools.logging.ActivityCLI;
 import com.netscape.cmstools.logging.AuditCLI;
 import com.netscape.cmstools.selftests.SelfTestCLI;
@@ -52,28 +53,25 @@ public class TPSCLI extends SubsystemCLI {
         addModule(new TPSConfigCLI(this));
         addModule(new ConnectorCLI(this));
         addModule(new GroupCLI(this));
+        addModule(new JobCLI(this));
         addModule(new ProfileCLI(this));
         addModule(new SelfTestCLI(this));
         addModule(new TokenCLI(this));
         addModule(new UserCLI(this));
+        addModule(new TPSClientCLI(this));
     }
 
     @Override
     public String getFullName() {
-        if (parent instanceof MainCLI) {
-            // do not include MainCLI's name
-            return name;
-        } else {
-            return parent.getFullName() + "-" + name;
-        }
+        // do not include MainCLI's name
+        return parent instanceof MainCLI ? name : parent.getFullName() + "-" + name;
     }
 
     @Override
-    public SubsystemClient getSubsystemClient() throws Exception {
+    public SubsystemClient getSubsystemClient(PKIClient client) throws Exception {
 
         if (tpsClient != null) return tpsClient;
 
-        PKIClient client = getClient();
         tpsClient = new TPSClient(client);
 
         return tpsClient;

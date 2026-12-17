@@ -27,6 +27,7 @@ import java.io.PrintWriter;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.util.Enumeration;
 import java.util.Hashtable;
 import java.util.Map;
@@ -51,7 +52,7 @@ import com.netscape.cmscore.apps.CMS;
  *
  * In the following example:
  *
- * <pre>{@Code
+ * <pre>{@code
  * param1=value1
  * configStore1.param11=value11
  * configStore1.param12=value12
@@ -63,7 +64,7 @@ import com.netscape.cmscore.apps.CMS;
  * The top config store has parameters <i>param1</i> and sub-stores <i>configStore1</i> and <i>configStore2</i>. <br>
  * The following illustrates how a config store is used.
  *
- * <pre>{@Code
+ * <pre>{@code
  * // the top config store is passed to the following method.
  * public void init(ConfigStore config) throws EBaseException {
  *     ConfigStore store = config;
@@ -85,7 +86,7 @@ import com.netscape.cmscore.apps.CMS;
  * mStoreName and the mSource usually points back to another
  * occurance of the same ConfigStore, with longer mStoreName. IE
  *
- * <pre>{@Code
+ * <pre>{@code
  * 	cms.ca0.http.service0 -> mSource=ConfigStore ->
  * 		cms.ca0.http -> mSource=ConfigStore ->
  * 			cms.ca0 -> mSource=ConfigStore ->
@@ -309,7 +310,7 @@ public class ConfigStore implements Cloneable {
      * @param out outputstream where the properties are saved
      */
     public synchronized void store(OutputStream out) throws Exception {
-        try (PrintWriter pw = new PrintWriter(out)) {
+        try (PrintWriter pw = new PrintWriter(out, true, StandardCharsets.UTF_8)) {
             Map<String, String> map = getProperties();
             for (String name : map.keySet()) {
                 String value = map.get(name);
@@ -470,8 +471,7 @@ public class ConfigStore implements Cloneable {
         } else if (value.equalsIgnoreCase("false")) {
             return false;
         } else {
-            throw new EBaseException(CMS.getUserMessage("CMS_BASE_INVALID_PROPERTY_1", getName() + "." + name,
-                    "boolean", "\"true\" or \"false\""));
+            throw new EBaseException("Invalid boolean value in " + getName() + "." + name + ": " + value);
         }
     }
 
@@ -535,8 +535,7 @@ public class ConfigStore implements Cloneable {
             logger.trace("Getting {}={}", getFullName(name), value);
             return Integer.parseInt(value);
         } catch (NumberFormatException e) {
-            throw new EBaseException(CMS.getUserMessage("CMS_BASE_INVALID_PROPERTY_1", getName() + "." + name, "int",
-                    "number"));
+            throw new EBaseException("Invalid integer value in " + getName() + "." + name + ": " + value);
         }
     }
 
@@ -598,8 +597,7 @@ public class ConfigStore implements Cloneable {
             }
             return new BigInteger(value);
         } catch (NumberFormatException e) {
-            throw new EBaseException(CMS.getUserMessage("CMS_BASE_INVALID_PROPERTY_1", getName() + "." + name,
-                    "BigInteger", "number"));
+            throw new EBaseException("Invalid BigInteger value in " + getName() + "." + name + ": " + value);
         }
     }
 
@@ -642,6 +640,12 @@ public class ConfigStore implements Cloneable {
      * @return The sub-store created
      */
     public ConfigStore makeSubStore(String name) {
+        return makeSubStore(name, ConfigStore.class);
+    }
+
+    public <T extends ConfigStore> T makeSubStore(String name, Class<T> clazz) {
+
+        String fullname = getFullName(name);
 
         /*
          String names=(String)mSource.get(getFullName(PROP_SUBSTORES));
@@ -654,7 +658,15 @@ public class ConfigStore implements Cloneable {
          }
          mSource.put(getFullName(PROP_SUBSTORES), name);
          */
-        return new ConfigStore(getFullName(name), mSource);
+
+        try {
+            Constructor<T> constructor = clazz.getDeclaredConstructor(String.class, SimpleProperties.class);
+            return constructor.newInstance(fullname, mSource);
+
+        } catch (NoSuchMethodException | InvocationTargetException
+                | IllegalAccessException | InstantiationException | IllegalArgumentException e) {
+            throw new RuntimeException(e);
+        }
     }
 
     /**
@@ -684,7 +696,7 @@ public class ConfigStore implements Cloneable {
      * Retrieves a sub store. A substore contains a list
      * of properties and substores. For example,
      *
-     * <pre>{@Code
+     * <pre>{@code
      * cms.ldap.host=ds.netscape.com
      * cms.ldap.port=389
      * }</pre>
@@ -693,7 +705,7 @@ public class ConfigStore implements Cloneable {
      * substore property itself is set, this method
      * will treat the value as a reference. For example,
      *
-     * <pre>{@Code
+     * <pre>{@code
      * cms.ldap = kms.ldap
      * }</pre>
      *
@@ -711,14 +723,7 @@ public class ConfigStore implements Cloneable {
 
         try {
             Constructor<T> constructor = clazz.getDeclaredConstructor(String.class, SimpleProperties.class);
-
-            if (reference == null) {
-                return constructor.newInstance(fullname, mSource);
-
-            } else {
-                return constructor.newInstance(reference, mSource);
-            }
-
+            return reference == null ? constructor.newInstance(fullname, mSource) : constructor.newInstance(reference, mSource);
         } catch (NoSuchMethodException | InvocationTargetException
                 | IllegalAccessException | InstantiationException | IllegalArgumentException e) {
             throw new RuntimeException(e);
@@ -751,7 +756,7 @@ public class ConfigStore implements Cloneable {
      *
      * @return list of substore names
      */
-    public Enumeration<String> getSubStoreNames() {
+    public Vector<String> getSubStoreNames() {
         // XXX - this operation is expensive!!!
         Map<String, String> map = getProperties();
 
@@ -766,7 +771,7 @@ public class ConfigStore implements Cloneable {
             v.addElement(name);
         }
 
-        return v.elements();
+        return v;
     }
 
     /**
@@ -805,10 +810,7 @@ public class ConfigStore implements Cloneable {
      * @return fill property name
      */
     protected String getFullName(String name) {
-        if (mStoreName == null)
-            return name;
-        else
-            return mStoreName + "." + name;
+        return mStoreName == null ? name : mStoreName + "." + name;
     }
 
     /**
@@ -823,7 +825,7 @@ public class ConfigStore implements Cloneable {
 
             mStoreName = getName();
             mSource = new SimpleProperties();
-            Enumeration<String> subs = getSubStoreNames();
+            Enumeration<String> subs = getSubStoreNames().elements();
 
             while (subs.hasMoreElements()) {
                 String name = subs.nextElement();

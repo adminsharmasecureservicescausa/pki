@@ -23,6 +23,7 @@ import org.dogtagpki.cli.CLI;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.apps.EngineConfig;
 import com.netscape.cmscore.ldapconn.LDAPConfig;
 import com.netscape.cmscore.ldapconn.LDAPConnectionConfig;
@@ -31,13 +32,13 @@ import com.netscape.cmscore.ldapconn.LdapBoundConnection;
 import com.netscape.cmscore.ldapconn.LdapConnInfo;
 import com.netscape.cmscore.ldapconn.PKISocketConfig;
 import com.netscape.cmscore.ldapconn.PKISocketFactory;
-import com.netscape.cmsutil.password.IPasswordStore;
+import com.netscape.cmsutil.password.PasswordStore;
 import com.netscape.cmsutil.password.PasswordStoreConfig;
 
 /**
  * @author Endi S. Dewata
  */
-public class SubsystemDBUpgradeCLI extends SubsystemCLI {
+public class SubsystemDBUpgradeCLI extends ServerCommandCLI {
 
     public static Logger logger = LoggerFactory.getLogger(SubsystemDBUpgradeCLI.class);
 
@@ -59,7 +60,7 @@ public class SubsystemDBUpgradeCLI extends SubsystemCLI {
         LDAPConfig ldapConfig = cs.getInternalDBConfig();
 
         PasswordStoreConfig psc = cs.getPasswordStoreConfig();
-        IPasswordStore passwordStore = IPasswordStore.create(psc);
+        PasswordStore passwordStore = CMS.createPasswordStore(psc);
 
         LDAPConnectionConfig connConfig = ldapConfig.getConnectionConfig();
 
@@ -68,20 +69,19 @@ public class SubsystemDBUpgradeCLI extends SubsystemCLI {
 
         PKISocketConfig socketConfig = cs.getSocketConfig();
 
-        PKISocketFactory socketFactory;
+        PKISocketFactory socketFactory = new PKISocketFactory();
+        socketFactory.setSecure(connInfo.getSecure());
         if (authInfo.getAuthType() == LdapAuthInfo.LDAP_AUTHTYPE_SSLCLIENTAUTH) {
             String nickname = authInfo.getClientCertNickname();
             logger.info("Authenticating with " + nickname + " certificate");
-            socketFactory = new PKISocketFactory(nickname);
+            socketFactory.setClientCertNickname(nickname);
 
         } else if (authInfo.getAuthType() == LdapAuthInfo.LDAP_AUTHTYPE_BASICAUTH) {
             String bindDN = authInfo.getBindDN();
             logger.info("Authenticating as " + bindDN);
-            socketFactory = new PKISocketFactory(connInfo.getSecure());
 
         } else {
             logger.info("No authentication");
-            socketFactory = new PKISocketFactory(connInfo.getSecure());
         }
 
         socketFactory.init(socketConfig);

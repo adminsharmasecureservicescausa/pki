@@ -1,0 +1,7 @@
+ansible
+ansible-lint
+jsondiff
+passlib
+PyYAML
+# New version have problem with docker API (see. https://github.com/docker/docker-py/issues/3256)
+requests<2.32

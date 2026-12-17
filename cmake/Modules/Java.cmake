@@ -65,14 +65,14 @@ function(javac target)
 
     set(file_list "${CMAKE_CURRENT_BINARY_DIR}/${target}.files")
 
-    add_custom_target(${target} ALL
+    add_custom_target(${target}
         DEPENDS ${depends}
         COMMENT "Compiling Java sources for ${target}")
 
     file(MAKE_DIRECTORY ${output_dir})
 
     add_custom_command(
-        TARGET ${target}
+        TARGET ${target} POST_BUILD
         COMMAND ${CMAKE_COMMAND}
             -Doutput=${file_list}
             -Dinput_dir=${source_dir}
@@ -84,8 +84,6 @@ function(javac target)
             -encoding UTF-8
             -cp ${native_classpath}
             -d ${output_dir}
-            -source 17
-            -target 17
             @${file_list}
         WORKING_DIRECTORY
             ${source_dir}
@@ -150,7 +148,7 @@ function(jar target)
 
     endforeach(arg)
 
-    add_custom_target(${target} ALL
+    add_custom_target(${target}
         DEPENDS ${depends}
         COMMENT "Packaging resources for ${target}")
 
@@ -175,7 +173,7 @@ function(jar target)
         set(file_list_${i} "${CMAKE_CURRENT_BINARY_DIR}/${target}-${i}.files")
 
         add_custom_command(
-            TARGET ${target}
+            TARGET ${target} POST_BUILD
             COMMAND ${CMAKE_COMMAND}
                 -Doutput=${file_list_${i}}
                 -Dinput_dir=${input_dir_${i}}
@@ -252,45 +250,33 @@ function(javadoc target)
     endif(options)
 
     if (sourcepath)
-        set(tmp)
-        foreach (path ${sourcepath})
-           set(tmp "${tmp}${separator}${path}")
-        endforeach(path)
+        list(JOIN sourcepath "${separator}" tmp)
         set(command ${command} -sourcepath ${tmp})
     endif(sourcepath)
 
     if (classpath)
-        set(tmp)
-        foreach (path ${classpath})
-           set(tmp "${tmp}${separator}${path}")
-        endforeach(path)
+        list(JOIN classpath "${separator}" tmp)
         set(command ${command} -classpath ${tmp})
     endif(classpath)
 
     if (subpackages)
-        set(tmp)
-        foreach (package ${subpackages})
-           set(tmp "${tmp}:${package}")
-        endforeach(package)
+        list(JOIN subpackages ":" tmp)
         set(command ${command} -subpackages ${tmp})
     endif(subpackages)
 
     if (exclude)
-        set(tmp)
-        foreach (package ${exclude})
-           set(tmp "${tmp}:${package}")
-        endforeach(path)
+        list(JOIN exclude ":" tmp)
         set(command ${command} -exclude ${tmp})
     endif(exclude)
 
     set(command ${command} ${files} ${packages})
 
-    add_custom_target(${target} ALL
+    add_custom_target(${target}
         DEPENDS ${depends}
         COMMENT "Generating Javadoc for ${target}")
 
     add_custom_command(
-        TARGET ${target}
+        TARGET ${target} POST_BUILD
         COMMAND ${command}
     )
 
@@ -320,12 +306,12 @@ function(link target)
 
     endforeach(arg)
 
-    add_custom_target(${target} ALL
+    add_custom_target(${target}
         DEPENDS ${depends}
         COMMENT "Linking ${target} to ${source}")
 
     add_custom_command(
-        TARGET ${target}
+        TARGET ${target} POST_BUILD
         COMMAND ${CMAKE_COMMAND}
             -E create_symlink ${dest} ${source}
     )

@@ -25,6 +25,7 @@ import java.util.List;
 import org.apache.commons.lang3.StringUtils;
 import org.dogtagpki.server.kra.KRAEngine;
 import org.dogtagpki.server.kra.KRAEngineConfig;
+import org.dogtagpki.server.kra.rest.base.KeyRequestProcessor;
 import org.mozilla.jss.crypto.CryptoToken;
 import org.mozilla.jss.crypto.KeyGenAlgorithm;
 import org.mozilla.jss.crypto.SymmetricKey;
@@ -32,20 +33,16 @@ import org.mozilla.jss.netscape.security.util.WrappingParams;
 
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.dbs.keydb.KeyId;
-import com.netscape.certsrv.key.KeyRequestResource;
+import com.netscape.certsrv.key.KeyParameters;
 import com.netscape.certsrv.key.SymKeyGenerationRequest;
 import com.netscape.certsrv.logging.ILogger;
-import com.netscape.certsrv.logging.LogEvent;
 import com.netscape.certsrv.logging.event.SymKeyGenerationProcessedEvent;
 import com.netscape.certsrv.request.IService;
 import com.netscape.certsrv.request.RequestId;
-import com.netscape.certsrv.security.IStorageKeyUnit;
-import com.netscape.cms.logging.Logger;
-import com.netscape.cms.logging.SignedAuditLogger;
-import com.netscape.cms.servlet.key.KeyRequestDAO;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.dbs.KeyRecord;
 import com.netscape.cmscore.dbs.KeyRepository;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.request.Request;
 import com.netscape.cmsutil.crypto.CryptoUtil;
 
@@ -58,13 +55,12 @@ import com.netscape.cmsutil.crypto.CryptoUtil;
 public class SymKeyGenService implements IService {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(SymKeyGenService.class);
-    private static Logger signedAuditLogger = SignedAuditLogger.getLogger();
 
     public final static String ATTR_KEY_RECORD = "keyRecord";
     private final static String STATUS_ACTIVE = "active";
 
     private KeyRecoveryAuthority mKRA;
-    private IStorageKeyUnit mStorageUnit = null;
+    private StorageKeyUnit mStorageUnit;
 
     public SymKeyGenService(KeyRecoveryAuthority kra) {
         mKRA = kra;
@@ -88,38 +84,57 @@ public class SymKeyGenService implements IService {
     @Override
     public boolean serviceRequest(Request request)
             throws EBaseException {
-        String id = request.getRequestId().toString();
+
+        RequestId id = request.getRequestId();
+        logger.info("SymKeyGenService: Generating symmetric key for request " + id.toHexString());
+
         String clientKeyId = request.getExtDataInString(Request.SECURITY_DATA_CLIENT_KEY_ID);
+        logger.info("SymKeyGenService: - client key ID: " + clientKeyId);
+
         String algorithm = request.getExtDataInString(Request.KEY_GEN_ALGORITHM);
+        logger.info("SymKeyGenService: - algorithm: " + algorithm);
+
         String realm = request.getRealm();
+        logger.info("SymKeyGenService: - realm: " + realm);
 
         String usageStr = request.getExtDataInString(Request.KEY_GEN_USAGES);
         List<String> usages = new ArrayList<>(
                 Arrays.asList(StringUtils.split(usageStr, ",")));
+        logger.info("SymKeyGenService: - usages: " + usages);
 
         String keySizeStr = request.getExtDataInString(Request.KEY_GEN_SIZE);
         int keySize = Integer.parseInt(keySizeStr);
-
-        logger.debug("SymKeyGenService: request ID: " + id);
-        logger.debug("SymKeyGenService: algorithm: " + algorithm);
+        logger.info("SymKeyGenService: - key size: " + keySize);
 
         String owner = request.getExtDataInString(Request.ATTR_REQUEST_OWNER);
+        logger.info("SymKeyGenService: - owner: " + owner);
+
+        KRAEngine engine = KRAEngine.getInstance();
+        Auditor auditor = engine.getAuditor();
         String auditSubjectID = owner;
 
         //Check here even though restful layer checks for this.
         if (algorithm == null || clientKeyId == null || keySize <= 0) {
-            auditSymKeyGenRequestProcessed(auditSubjectID, ILogger.FAILURE, request.getRequestId(),
-                    clientKeyId, null, "Bad data in request");
+            logger.error("SymKeyGenService: Missing client key ID or algorithm or invalid key size");
+            auditor.log(new SymKeyGenerationProcessedEvent(
+                    auditSubjectID,
+                    ILogger.FAILURE,
+                    request.getRequestId(),
+                    clientKeyId,
+                    null,
+                    "Bad data in request"));
             throw new EBaseException("Bad data in SymKeyGenService.serviceRequest");
         }
 
-        KRAEngine engine = KRAEngine.getInstance();
         KRAEngineConfig configStore = engine.getConfig();
         boolean allowEncDecrypt_archival = configStore.getBoolean("kra.allowEncDecrypt.archival", false);
+        logger.info("SymKeyGenService: - allowEncDecrypt archival: " + allowEncDecrypt_archival);
 
         CryptoToken token = mStorageUnit.getToken();
-        KeyGenAlgorithm kgAlg = KeyRequestDAO.SYMKEY_GEN_ALGORITHMS.get(algorithm);
+        KeyGenAlgorithm kgAlg = KeyRequestProcessor.SYMKEY_GEN_ALGORITHMS.get(algorithm);
+
         if (kgAlg == null) {
+            logger.error("SymKeyGenService: Invalid algorithm: " + algorithm);
             throw new EBaseException("Invalid algorithm");
         }
 
@@ -158,6 +173,7 @@ public class SymKeyGenService implements IService {
             keyUsages[1] = SymmetricKey.Usage.ENCRYPT;
         }
 
+        logger.info("SymKeyGenService: Generating symmetric key");
         SymmetricKey sk = null;
         try {
             sk = CryptoUtil.generateKey(token, kgAlg, keySize, keyUsages, true);
@@ -165,22 +181,34 @@ public class SymKeyGenService implements IService {
         } catch (Exception e) {
             String message = "Unable to generate symmetric key: " + e.getMessage();
             logger.error("SymKeyGenService: " + message, e);
-            auditSymKeyGenRequestProcessed(auditSubjectID, ILogger.FAILURE, request.getRequestId(),
-                    clientKeyId, null, message);
+            auditor.log(new SymKeyGenerationProcessedEvent(
+                    auditSubjectID,
+                    ILogger.FAILURE,
+                    request.getRequestId(),
+                    clientKeyId,
+                    null,
+                    message));
             throw new EBaseException(message, e);
         }
-
-        byte[] publicKey = null;
-        byte privateSecurityData[] = null;
-        WrappingParams params = null;
 
         if (sk == null) {
             String message = "Unable to generate security data";
             logger.error("SymKeyGenService: " + message);
-            auditSymKeyGenRequestProcessed(auditSubjectID, ILogger.FAILURE, request.getRequestId(),
-                    clientKeyId, null, message);
+            auditor.log(new SymKeyGenerationProcessedEvent(
+                    auditSubjectID,
+                    ILogger.FAILURE,
+                    request.getRequestId(),
+                    clientKeyId,
+                    null,
+                    message));
             throw new EBaseException(message);
         }
+
+        logger.info("SymKeyGenService: Wrapping symmetric key");
+
+        byte[] publicKey = null;
+        byte privateSecurityData[] = null;
+        WrappingParams params = null;
 
         try {
             params = mStorageUnit.getWrappingParams(allowEncDecrypt_archival);
@@ -188,12 +216,18 @@ public class SymKeyGenService implements IService {
         } catch (Exception e) {
             String message = "Unable to wrap security data: " + e.getMessage();
             logger.error("SymKeyGenService: " + message);
-            auditSymKeyGenRequestProcessed(auditSubjectID, ILogger.FAILURE, request.getRequestId(),
-                    clientKeyId, null, message);
+            auditor.log(new SymKeyGenerationProcessedEvent(
+                    auditSubjectID,
+                    ILogger.FAILURE,
+                    request.getRequestId(),
+                    clientKeyId,
+                    null,
+                    message));
             throw new EBaseException(message, e);
         }
 
-        // create key record
+        logger.info("SymKeyGenService: Creating key record");
+
         KeyRecord rec = new KeyRecord(null, publicKey,
                 privateSecurityData, owner,
                 algorithm, owner);
@@ -204,24 +238,34 @@ public class SymKeyGenService implements IService {
         if (rec.getSerialNumber() != null) {
             String message = CMS.getUserMessage("CMS_KRA_INVALID_STATE");
             logger.error("SymKeyGenService: " + message);
-            auditSymKeyGenRequestProcessed(auditSubjectID, ILogger.FAILURE, request.getRequestId(),
-                    clientKeyId, null, message);
+            auditor.log(new SymKeyGenerationProcessedEvent(
+                    auditSubjectID,
+                    ILogger.FAILURE,
+                    request.getRequestId(),
+                    clientKeyId,
+                    null,
+                    message));
             throw new EBaseException(message);
         }
 
-        KeyRepository storage = mKRA.getKeyRepository();
+        KeyRepository storage = engine.getKeyRepository();
         BigInteger serialNo = storage.getNextSerialNumber();
 
         if (serialNo == null) {
             String message = CMS.getLogMessage("CMSCORE_KRA_GET_NEXT_SERIAL");
             logger.error("SymKeyGenService: " + message);
-            auditSymKeyGenRequestProcessed(auditSubjectID, ILogger.FAILURE, request.getRequestId(),
-                    clientKeyId, null, message);
+            auditor.log(new SymKeyGenerationProcessedEvent(
+                    auditSubjectID,
+                    ILogger.FAILURE,
+                    request.getRequestId(),
+                    clientKeyId,
+                    null,
+                    message));
             throw new EBaseException(message);
         }
 
         rec.set(KeyRecord.ATTR_ID, serialNo);
-        rec.set(KeyRecord.ATTR_DATA_TYPE, KeyRequestResource.SYMMETRIC_KEY_TYPE);
+        rec.set(KeyRecord.ATTR_DATA_TYPE, KeyParameters.SYMMETRIC_KEY_TYPE);
         rec.set(KeyRecord.ATTR_STATUS, STATUS_ACTIVE);
         rec.set(KeyRecord.ATTR_KEY_SIZE, keySize);
         request.setExtData(ATTR_KEY_RECORD, serialNo);
@@ -231,39 +275,37 @@ public class SymKeyGenService implements IService {
         }
 
         try {
-            rec.setWrappingParams(params, allowEncDecrypt_archival);
+            String storageKeyAlg = mStorageUnit.getPublicKey().getAlgorithm();
+            rec.setWrappingParams(params, allowEncDecrypt_archival, storageKeyAlg);
         } catch (Exception e) {
             String message = "Unable to store wrapping parameters: " + e.getMessage();
             logger.error("SymKeyGenService: " + message, e);
-            auditSymKeyGenRequestProcessed(auditSubjectID, ILogger.FAILURE, request.getRequestId(),
-                    clientKeyId, null, message);
+            auditor.log(new SymKeyGenerationProcessedEvent(
+                    auditSubjectID,
+                    ILogger.FAILURE,
+                    request.getRequestId(),
+                    clientKeyId,
+                    null,
+                    message));
             throw new EBaseException(message, e);
         }
 
         logger.debug("SymKeyGenService: adding security data key record " + serialNo);
         storage.addKeyRecord(rec);
 
-        auditSymKeyGenRequestProcessed(auditSubjectID, ILogger.SUCCESS, request.getRequestId(),
-                clientKeyId, new KeyId(serialNo), "None");
+        auditor.log(new SymKeyGenerationProcessedEvent(
+                auditSubjectID,
+                ILogger.SUCCESS,
+                request.getRequestId(),
+                clientKeyId,
+                new KeyId(serialNo),
+                "None"));
+
+        logger.info("SymKeyGenService: Updating key request record");
 
         request.setExtData(Request.RESULT, Request.RES_SUCCESS);
         engine.getRequestRepository().updateRequest(request);
 
         return true;
-    }
-
-    protected void audit(LogEvent event) {
-        signedAuditLogger.log(event);
-    }
-
-    private void auditSymKeyGenRequestProcessed(String subjectID, String status, RequestId requestID, String clientKeyID,
-            KeyId keyID, String reason) {
-        audit(new SymKeyGenerationProcessedEvent(
-                subjectID,
-                status,
-                requestID,
-                clientKeyID,
-                keyID,
-                reason));
     }
 }

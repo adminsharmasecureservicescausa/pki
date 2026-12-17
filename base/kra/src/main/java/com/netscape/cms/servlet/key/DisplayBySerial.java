@@ -24,16 +24,18 @@ import java.util.Locale;
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
 import javax.servlet.ServletOutputStream;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
 import org.dogtagpki.server.authentication.AuthToken;
 import org.dogtagpki.server.authorization.AuthzToken;
+import org.dogtagpki.server.kra.KRAEngine;
 
 import com.netscape.certsrv.authorization.EAuthzAccessDenied;
 import com.netscape.certsrv.authorization.EAuthzException;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
 import com.netscape.cms.servlet.base.CMSServlet;
 import com.netscape.cms.servlet.common.CMSRequest;
 import com.netscape.cms.servlet.common.CMSTemplate;
@@ -43,19 +45,25 @@ import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ArgBlock;
 import com.netscape.cmscore.dbs.KeyRecord;
 import com.netscape.cmscore.dbs.KeyRepository;
-import com.netscape.kra.KeyRecoveryAuthority;
 
 /**
  * Display a specific Key Archival Request
- * <P>
- *
- * @version $Revision$, $Date$
  */
+@WebServlet(
+        name = "kraKRADisplayBySerial",
+        urlPatterns = "/agent/kra/displayBySerial",
+        initParams = {
+                @WebInitParam(name="GetClientCert", value="true"),
+                @WebInitParam(name="AuthzMgr",      value="BasicAclAuthz"),
+                @WebInitParam(name="authority",     value="kra"),
+                @WebInitParam(name="templatePath",  value="/agent/kra/displayBySerial.template"),
+                @WebInitParam(name="ID",            value="kraKRADisplayBySerial"),
+                @WebInitParam(name="AuthMgr",       value="certUserDBAuthMgr"),
+                @WebInitParam(name="resourceID",    value="certServer.kra.key")
+        }
+)
 public class DisplayBySerial extends CMSServlet {
 
-    /**
-     *
-     */
     private static final long serialVersionUID = -537957487396615246L;
     private final static String INFO = "displayBySerial";
     private final static String TPL_FILE = "displayBySerial.template";
@@ -84,8 +92,9 @@ public class DisplayBySerial extends CMSServlet {
     @Override
     public void init(ServletConfig sc) throws ServletException {
         super.init(sc);
-        mFormPath = "/" + mAuthority.getId() + "/" + TPL_FILE;
-        mKeyDB = ((KeyRecoveryAuthority) mAuthority).getKeyRepository();
+        mFormPath = "/kra/" + TPL_FILE;
+        KRAEngine engine = KRAEngine.getInstance();
+        mKeyDB = engine.getKeyRepository();
 
         mTemplates.remove(CMSRequest.SUCCESS);
         if (mOutputTemplatePath != null)
@@ -183,7 +192,7 @@ public class DisplayBySerial extends CMSServlet {
      * Display information about a particular key.
      * @throws EAuthzException
      */
-    private void process(IArgBlock header, BigInteger seq,
+    private void process(ArgBlock header, BigInteger seq,
             HttpServletRequest req, Locale locale, AuthToken authToken) throws EAuthzException {
         try {
             header.addStringValue(OUT_OP,

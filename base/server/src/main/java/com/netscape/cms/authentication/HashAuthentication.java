@@ -23,11 +23,13 @@ import java.security.NoSuchAlgorithmException;
 import java.util.Date;
 import java.util.Enumeration;
 import java.util.Hashtable;
+import java.util.Locale;
 import java.util.Vector;
 
 import org.dogtagpki.server.authentication.AuthManager;
 import org.dogtagpki.server.authentication.AuthManagerConfig;
 import org.dogtagpki.server.authentication.AuthToken;
+import org.dogtagpki.server.authentication.AuthenticationConfig;
 import org.mozilla.jss.netscape.security.util.Utils;
 
 import com.netscape.certsrv.authentication.AuthCredentials;
@@ -35,7 +37,11 @@ import com.netscape.certsrv.authentication.EAuthException;
 import com.netscape.certsrv.authentication.EInvalidCredentials;
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.IExtendedPluginInfo;
+import com.netscape.certsrv.profile.EProfileException;
+import com.netscape.certsrv.property.IDescriptor;
 import com.netscape.cmscore.apps.CMS;
+import com.netscape.cmscore.base.ConfigStore;
+import com.netscape.cmscore.request.Request;
 
 /**
  * Hash uid/pwd directory based authentication manager
@@ -43,7 +49,7 @@ import com.netscape.cmscore.apps.CMS;
  *
  * @version $Revision$, $Date$
  */
-public class HashAuthentication implements AuthManager, IExtendedPluginInfo {
+public class HashAuthentication extends AuthManager implements IExtendedPluginInfo {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(HashAuthentication.class);
 
@@ -58,14 +64,8 @@ public class HashAuthentication implements AuthManager, IExtendedPluginInfo {
 
     private MessageDigest mSHADigest = null;
     private Hashtable<String, AuthToken> mData = null;
-    private AuthManagerConfig mConfig;
-    private String mName = null;
-    private String mImplName = null;
     private static Vector<String> mExtendedPluginInfo = null;
     private HashAuthData mHosts = null;
-
-    static String[] mConfigParams =
-            new String[] {};
 
     static {
         mExtendedPluginInfo = new Vector<>();
@@ -84,8 +84,11 @@ public class HashAuthentication implements AuthManager, IExtendedPluginInfo {
     }
 
     @Override
-    public void init(String name, String implName, AuthManagerConfig config)
+    public void init(
+            AuthenticationConfig authenticationConfig,
+            String name, String implName, AuthManagerConfig config)
             throws EBaseException {
+        this.authenticationConfig = authenticationConfig;
         mName = name;
         mImplName = implName;
         mConfig = config;
@@ -98,6 +101,10 @@ public class HashAuthentication implements AuthManager, IExtendedPluginInfo {
             throw new EAuthException(CMS.getUserMessage("CMS_AUTHENTICATION_INTERNAL_ERROR", e.getMessage()));
         }
 
+    }
+
+    @Override
+    public void init(ConfigStore config) throws EProfileException {
     }
 
     public AuthToken getAuthToken(String key) {
@@ -226,6 +233,10 @@ public class HashAuthentication implements AuthManager, IExtendedPluginInfo {
         return token;
     }
 
+    @Override
+    public void populate(AuthToken token, Request request) throws EProfileException {
+    }
+
     /**
      * Returns array of required credentials for this authentication manager.
      *
@@ -236,46 +247,33 @@ public class HashAuthentication implements AuthManager, IExtendedPluginInfo {
         return mRequiredCreds;
     }
 
-    /**
-     * Gets the configuration substore used by this authentication manager
-     *
-     * @return configuration store
-     */
     @Override
-    public AuthManagerConfig getConfigStore() {
-        return mConfig;
+    public String getText(Locale locale) {
+        return null;
     }
 
-    /**
-     * gets the name of this authentication manager instance
-     */
     @Override
-    public String getName() {
-        return mName;
+    public Enumeration<String> getValueNames() {
+        return null;
     }
 
-    /**
-     * gets the plugin name of this authentication manager.
-     */
     @Override
-    public String getImplName() {
-        return mImplName;
+    public IDescriptor getValueDescriptor(Locale locale, String name) {
+        return null;
+    }
+
+    @Override
+    public boolean isValueWriteable(String name) {
+        return false;
+    }
+
+    @Override
+    public boolean isSSLClientRequired() {
+        return false;
     }
 
     @Override
     public String[] getExtendedPluginInfo() {
         return Utils.getStringArrayFromVector(mExtendedPluginInfo);
-    }
-
-    /**
-     * Returns a list of configuration parameter names.
-     * The list is passed to the configuration console so instances of
-     * this implementation can be configured through the console.
-     *
-     * @return String array of configuration parameter names.
-     */
-    @Override
-    public String[] getConfigParams() {
-        return (mConfigParams);
     }
 }

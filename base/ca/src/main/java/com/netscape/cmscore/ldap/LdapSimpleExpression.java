@@ -21,21 +21,20 @@ import java.util.Enumeration;
 import java.util.Vector;
 
 import com.netscape.certsrv.base.SessionContext;
-import com.netscape.certsrv.ldap.ELdapException;
+import com.netscape.certsrv.dbs.DBException;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.request.Request;
 import com.netscape.cmscore.util.AssertionException;
 
 /**
- * This class represents an expression of the form {@Code var = val},
- * {@Code var != val}, {@Code var < val}, {@Code var > val}, {@Code var <= val}, {@Code var >= val}.
+ * This class represents an expression of the form {@code var = val},
+ * {@code var != val}, {@code var < val}, {@code var > val}, {@code var <= val}, {@code var >= val}.
  *
  * Expressions are used as predicates for publishing rule selection.
  *
  * @author mzhao
- * @version $Revision$, $Date$
  */
-public class LdapSimpleExpression implements ILdapExpression {
+public class LdapSimpleExpression extends LdapExpression {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(LdapSimpleExpression.class);
 
@@ -50,8 +49,8 @@ public class LdapSimpleExpression implements ILdapExpression {
     // This is just for indicating a null expression.
     public static LdapSimpleExpression NULL_EXPRESSION = new LdapSimpleExpression("null", OP_EQUAL, "null");
 
-    public static ILdapExpression parse(String input)
-            throws ELdapException {
+    public static LdapExpression parse(String input)
+            throws DBException {
         // Get the index of operator
         // Debug.trace("LdapSimpleExpression::input: " + input);
         String var = null;
@@ -72,7 +71,7 @@ public class LdapSimpleExpression implements ILdapExpression {
         if (comps == null)
             comps = parseForLT(input);
         if (comps == null)
-            throw new ELdapException(CMS.getUserMessage("CMS_LDAP_BAD_LDAP_EXPRESSION", input));
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_BAD_LDAP_EXPRESSION", input));
 
         String pfx = null;
         String rawVar = comps.getAttr();
@@ -94,8 +93,8 @@ public class LdapSimpleExpression implements ILdapExpression {
     }
 
     public LdapSimpleExpression(String prefix, String var, int op, String val) {
-        // Assert that op has to be either ILdapExpression.OP_EQUAL or
-        // ILdapExpression.OP_NEQUAL.
+        // Assert that op has to be either LdapExpression.OP_EQUAL or
+        // LdapExpression.OP_NEQUAL.
         // If val or var is null throw an exception!
         mPfx = prefix;
         mVar = var;
@@ -119,7 +118,7 @@ public class LdapSimpleExpression implements ILdapExpression {
     }
 
     @Override
-    public boolean evaluate(SessionContext sc) throws ELdapException {
+    public boolean evaluate(SessionContext sc) throws DBException {
 
         Object givenVal;
 
@@ -161,7 +160,7 @@ public class LdapSimpleExpression implements ILdapExpression {
 
     @Override
     public boolean evaluate(Request req)
-            throws ELdapException {
+            throws DBException {
         boolean result = false;
         // mPfx and mVar are looked up case-indendently
         if (mPfx != null) {
@@ -173,7 +172,7 @@ public class LdapSimpleExpression implements ILdapExpression {
     }
 
     private boolean matchVector(Vector<Object> value)
-            throws ELdapException {
+            throws DBException {
         boolean result = false;
         Enumeration<Object> e = value.elements();
 
@@ -186,7 +185,7 @@ public class LdapSimpleExpression implements ILdapExpression {
     }
 
     private boolean matchStringArray(String[] value)
-            throws ELdapException {
+            throws DBException {
         boolean result = false;
 
         for (int i = 0; i < value.length; i++) {
@@ -199,7 +198,7 @@ public class LdapSimpleExpression implements ILdapExpression {
 
     @SuppressWarnings("unchecked")
     private boolean matchValue(Object value)
-            throws ELdapException {
+            throws DBException {
         boolean result;
 
         // There is nothing to compare with!
@@ -217,12 +216,12 @@ public class LdapSimpleExpression implements ILdapExpression {
         else if (value instanceof String[])
             result = matchStringArray((String[]) value);
         else
-            throw new ELdapException(CMS.getUserMessage("CMS_LDAP_INVALID_ATTR_VALUE",
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_INVALID_ATTR_VALUE",
                     value.getClass().getName()));
         return result;
     }
 
-    private boolean matchStringValue(String givenVal) throws ELdapException {
+    private boolean matchStringValue(String givenVal) throws DBException {
 
         boolean result;
 
@@ -266,7 +265,7 @@ public class LdapSimpleExpression implements ILdapExpression {
     }
 
     private boolean matchIntegerValue(Integer intVal)
-            throws ELdapException {
+            throws DBException {
         boolean result;
         int storedVal;
         int givenVal = intVal.intValue();
@@ -274,7 +273,7 @@ public class LdapSimpleExpression implements ILdapExpression {
         try {
             storedVal = Integer.valueOf(mVal).intValue();
         } catch (Exception e) {
-            throw new ELdapException(CMS.getUserMessage("CMS_LDAP_INVALID_ATTR_VALUE", mVal));
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_INVALID_ATTR_VALUE", mVal));
 
         }
         switch (mOp) {
@@ -309,12 +308,12 @@ public class LdapSimpleExpression implements ILdapExpression {
     }
 
     private boolean matchBooleanValue(Boolean givenVal)
-            throws ELdapException {
+            throws DBException {
         boolean result;
         Boolean storedVal;
 
         if (!(mVal.equalsIgnoreCase("true") || mVal.equalsIgnoreCase("false")))
-            throw new ELdapException(CMS.getUserMessage("CMS_LDAP_INVALID_ATTR_VALUE",
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_INVALID_ATTR_VALUE",
                     mVal));
         storedVal = Boolean.valueOf(mVal);
         switch (mOp) {
@@ -341,118 +340,112 @@ public class LdapSimpleExpression implements ILdapExpression {
         String op = null;
 
         switch (mOp) {
-        case ILdapExpression.OP_EQUAL:
-            op = ILdapExpression.EQUAL_STR;
+        case LdapExpression.OP_EQUAL:
+            op = LdapExpression.EQUAL_STR;
             break;
 
-        case ILdapExpression.OP_NEQUAL:
-            op = ILdapExpression.NEQUAL_STR;
+        case LdapExpression.OP_NEQUAL:
+            op = LdapExpression.NEQUAL_STR;
             break;
 
-        case ILdapExpression.OP_GT:
-            op = ILdapExpression.GT_STR;
+        case LdapExpression.OP_GT:
+            op = LdapExpression.GT_STR;
             break;
 
-        case ILdapExpression.OP_LT:
-            op = ILdapExpression.LT_STR;
+        case LdapExpression.OP_LT:
+            op = LdapExpression.LT_STR;
             break;
 
-        case ILdapExpression.OP_GE:
-            op = ILdapExpression.GE_STR;
+        case LdapExpression.OP_GE:
+            op = LdapExpression.GE_STR;
             break;
 
-        case ILdapExpression.OP_LE:
-            op = ILdapExpression.LE_STR;
+        case LdapExpression.OP_LE:
+            op = LdapExpression.LE_STR;
             break;
         }
-        if (mPfx != null && mPfx.length() > 0)
-            return mPfx + "." + mVar + " " + op + " " + mVal;
-        else
+        if (mPfx == null || mPfx.length() <= 0) {
             return mVar + " " + op + " " + mVal;
+        }
+        return mPfx + "." + mVar + " " + op + " " + mVal;
     }
 
     private static ExpressionComps parseForEquality(String expression) {
-        int index = expression.indexOf(ILdapExpression.EQUAL_STR);
+        int index = expression.indexOf(LdapExpression.EQUAL_STR);
 
-        if (index < 0)
+        if (index < 0) {
             return null;
-        else {
-            String attr = expression.substring(0, index).trim();
-            int op = OP_EQUAL;
-            String val = expression.substring(index + 2).trim();
-
-            return new ExpressionComps(attr, op, val);
         }
+        String attr = expression.substring(0, index).trim();
+        int op = OP_EQUAL;
+        String val = expression.substring(index + 2).trim();
+
+        return new ExpressionComps(attr, op, val);
     }
 
     private static ExpressionComps parseForInEquality(String expression) {
-        int index = expression.indexOf(ILdapExpression.NEQUAL_STR);
+        int index = expression.indexOf(LdapExpression.NEQUAL_STR);
 
-        if (index < 0)
+        if (index < 0) {
             return null;
-        else {
-            String attr = expression.substring(0, index).trim();
-            int op = OP_NEQUAL;
-            String val = expression.substring(index + 2).trim();
-
-            return new ExpressionComps(attr, op, val);
         }
+        String attr = expression.substring(0, index).trim();
+        int op = OP_NEQUAL;
+        String val = expression.substring(index + 2).trim();
+
+        return new ExpressionComps(attr, op, val);
     }
 
     private static ExpressionComps parseForGT(String expression) {
-        int index = expression.indexOf(ILdapExpression.GT_STR);
+        int index = expression.indexOf(LdapExpression.GT_STR);
 
-        if (index < 0)
+        if (index < 0) {
             return null;
-        else {
-            String attr = expression.substring(0, index).trim();
-            int op = OP_GT;
-            String val = expression.substring(index + 1).trim();
-
-            return new ExpressionComps(attr, op, val);
         }
+        String attr = expression.substring(0, index).trim();
+        int op = OP_GT;
+        String val = expression.substring(index + 1).trim();
+
+        return new ExpressionComps(attr, op, val);
     }
 
     private static ExpressionComps parseForLT(String expression) {
-        int index = expression.indexOf(ILdapExpression.LT_STR);
+        int index = expression.indexOf(LdapExpression.LT_STR);
 
-        if (index < 0)
+        if (index < 0) {
             return null;
-        else {
-            String attr = expression.substring(0, index).trim();
-            int op = OP_LT;
-            String val = expression.substring(index + 1).trim();
-
-            return new ExpressionComps(attr, op, val);
         }
+        String attr = expression.substring(0, index).trim();
+        int op = OP_LT;
+        String val = expression.substring(index + 1).trim();
+
+        return new ExpressionComps(attr, op, val);
     }
 
     private static ExpressionComps parseForGE(String expression) {
-        int index = expression.indexOf(ILdapExpression.GE_STR);
+        int index = expression.indexOf(LdapExpression.GE_STR);
 
-        if (index < 0)
+        if (index < 0) {
             return null;
-        else {
-            String attr = expression.substring(0, index).trim();
-            int op = OP_GE;
-            String val = expression.substring(index + 2).trim();
-
-            return new ExpressionComps(attr, op, val);
         }
+        String attr = expression.substring(0, index).trim();
+        int op = OP_GE;
+        String val = expression.substring(index + 2).trim();
+
+        return new ExpressionComps(attr, op, val);
     }
 
     private static ExpressionComps parseForLE(String expression) {
-        int index = expression.indexOf(ILdapExpression.LE_STR);
+        int index = expression.indexOf(LdapExpression.LE_STR);
 
-        if (index < 0)
+        if (index < 0) {
             return null;
-        else {
-            String attr = expression.substring(0, index).trim();
-            int op = OP_LE;
-            String val = expression.substring(index + 2).trim();
-
-            return new ExpressionComps(attr, op, val);
         }
+        String attr = expression.substring(0, index).trim();
+        int op = OP_LE;
+        String val = expression.substring(index + 2).trim();
+
+        return new ExpressionComps(attr, op, val);
     }
 }
 

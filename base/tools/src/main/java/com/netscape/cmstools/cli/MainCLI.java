@@ -27,39 +27,43 @@ import java.io.InputStreamReader;
 import java.lang.reflect.Field;
 import java.net.InetAddress;
 import java.net.URL;
-import java.net.UnknownHostException;
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.util.Arrays;
 import java.util.Collection;
+import java.util.Enumeration;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import javax.ws.rs.ProcessingException;
-import javax.ws.rs.core.Response;
-
 import org.apache.commons.cli.CommandLine;
+import org.apache.commons.cli.MissingArgumentException;
 import org.apache.commons.cli.Option;
 import org.apache.commons.cli.UnrecognizedOptionException;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.http.HttpStatus;
 import org.dogtagpki.cli.CLI;
 import org.dogtagpki.cli.CLIException;
+import org.dogtagpki.cli.CLIModule;
 import org.dogtagpki.common.Info;
 import org.dogtagpki.nss.NSSDatabase;
 import org.dogtagpki.util.logging.PKILogger;
-import org.dogtagpki.util.logging.PKILogger.Level;
+import org.dogtagpki.util.logging.PKILogger.LogLevel;
 import org.mozilla.jss.CryptoManager;
 import org.mozilla.jss.NotInitializedException;
 import org.mozilla.jss.crypto.CryptoToken;
 import org.mozilla.jss.ssl.SSLCertificateApprovalCallback;
 import org.mozilla.jss.ssl.SSLSocket;
 import org.mozilla.jss.util.IncorrectPasswordException;
+import org.mozilla.jss.util.NullPasswordCallback;
 import org.mozilla.jss.util.Password;
 
+import com.netscape.certsrv.base.ClientConnectionException;
 import com.netscape.certsrv.base.PKIException;
 import com.netscape.certsrv.ca.CAClient;
 import com.netscape.certsrv.client.ClientConfig;
+import com.netscape.certsrv.client.PKICertificateApprovalCallback;
 import com.netscape.certsrv.client.PKIClient;
 import com.netscape.cmstools.acme.ACMECLI;
 import com.netscape.cmstools.ca.CACLI;
@@ -83,28 +87,32 @@ public class MainCLI extends CLI {
 
     public ClientConfig config = new ClientConfig();
 
+    String nssPasswordConfig;
     NSSDatabase nssdb;
+    String apiVersion;
 
-    public Collection<Integer> rejectedCertStatuses = new HashSet<>();
-    public Collection<Integer> ignoredCertStatuses = new HashSet<>();
+    Collection<Integer> rejectedCertStatuses = new HashSet<>();
+    Collection<Integer> ignoredCertStatuses = new HashSet<>();
 
-    public boolean ignoreBanner;
-
-    String output;
+    boolean ignoreBanner;
+    String httpOutput;
 
     boolean initialized;
     boolean optionsParsed;
+
+    public PKIClient client;
 
     public MainCLI() throws Exception {
         super("pki", "PKI command-line interface");
 
         addModule(new HelpCLI(this));
 
+        addModule(new PasswordCLI(this));
         addModule(new ClientCLI(this));
         addModule(new NSSCLI(this));
 
         addModule(new InfoCLI(this));
-        addModule(new ProxyCLI(new SecurityDomainCLI(this), "ca"));
+        addModule(new SecurityDomainCLI(this));
 
         addModule(new ACMECLI(this));
         addModule(new CACLI(this));
@@ -116,8 +124,6 @@ public class MainCLI extends CLI {
         addModule(new PKCS7CLI(this));
         addModule(new PKCS11CLI(this));
         addModule(new PKCS12CLI(this));
-
-        createOptions();
     }
 
     @Override
@@ -139,6 +145,11 @@ public class MainCLI extends CLI {
         return "pki";
     }
 
+    public String getAPIVersion() {
+        return apiVersion;
+    }
+
+    @Override
     public void printVersion() {
         Package pkg = MainCLI.class.getPackage();
         System.out.println("PKI Command-Line Interface " + pkg.getImplementationVersion());
@@ -153,7 +164,8 @@ public class MainCLI extends CLI {
         super.printHelp();
     }
 
-    public void createOptions() throws UnknownHostException {
+    @Override
+    public void createOptions() throws Exception {
 
         Option option = new Option("U", true, "Server URL");
         option.setArgName("uri");
@@ -171,7 +183,7 @@ public class MainCLI extends CLI {
         option.setArgName("port");
         options.addOption(option);
 
-        option = new Option("t", true, "Subsystem type (deprecated)");
+        option = new Option("t", true, "DEPRECATED: Subsystem type");
         option.setArgName("type");
         options.addOption(option);
 
@@ -211,8 +223,19 @@ public class MainCLI extends CLI {
         option.setArgName("token");
         options.addOption(option);
 
-        option = new Option(null, "output", true, "Folder to store HTTP messages");
+        option = new Option(null, "api", true, "API version: v1, v2");
+        option.setArgName("version");
+        options.addOption(option);
+
+        option = new Option(null, "http-output", true, "Folder to store HTTP messages");
         option.setArgName("folder");
+        options.addOption(option);
+
+        option = new Option(null, "output", true, "DEPRECATED: Folder to store HTTP messages");
+        option.setArgName("folder");
+        options.addOption(option);
+
+        option = new Option(null, "skip-revocation-check", false, "Do not perform revocation check");
         options.addOption(option);
 
         option = new Option(null, "reject-cert-status", true, "Comma-separated list of rejected certificate validity statuses");
@@ -226,9 +249,11 @@ public class MainCLI extends CLI {
         option = new Option(null, "ignore-banner", false, "Ignore access banner");
         options.addOption(option);
 
-        option = new Option(null, "message-format", true, "Message format: xml (default), json");
+        option = new Option(null, "message-format", true, "Message format: json (default), xml");
         option.setArgName("format");
         options.addOption(option);
+
+        options.addOption("e", "exit-on-error", false, "Exit on error.");
 
         options.addOption("v", "verbose", false, "Run in verbose mode.");
         options.addOption(null, "debug", false, "Run in debug mode.");
@@ -270,12 +295,12 @@ public class MainCLI extends CLI {
             String password = line.substring(p + 1).trim();
 
             if (name.equals("internal")) {
-                logger.info("- internal: ********");
+                logger.debug("- internal: ********");
                 passwords.put(name, password);
 
             } else if (name.startsWith("hardware-")) {
                 name = name.substring(9);  // remove hardware- prefix
-                logger.info("- " + name + ": ********");
+                logger.debug("- " + name + ": ********");
                 passwords.put(name, password);
 
             } else {
@@ -287,10 +312,42 @@ public class MainCLI extends CLI {
     }
 
     public String promptForPassword(String prompt) throws IOException {
-        char[] password = null;
-        Console console = System.console();
+
         System.out.print(prompt);
-        password = console.readPassword();
+
+        Console console = System.console();
+        char[] password;
+
+        if (console == null) {
+            // no console, read password from standard input
+            try {
+                char[] buffer = new char[128];
+                int len = 0;
+                int c;
+
+                // read a single line into buffer
+                while ((c = System.in.read()) != -1 && c != '\n' && c != '\r') {
+                    if (len == buffer.length) {
+                        // buffer full, resize buffer
+                        buffer = Arrays.copyOf(buffer, buffer.length * 2);
+                    }
+                    buffer[len++] = (char) c;
+                }
+
+                // get password from buffer
+                password = Arrays.copyOf(buffer, len);
+                Arrays.fill(buffer, (char) 0);
+
+            } catch (java.io.IOException e) {
+                logger.error("Unable to read password: " + e.getMessage(), e);
+                password = null;
+            }
+
+        } else {
+            // read password from console
+            password = console.readPassword();
+        }
+
         return new String(password);
     }
 
@@ -298,7 +355,7 @@ public class MainCLI extends CLI {
         return promptForPassword("Enter Password: ");
     }
 
-    public static CAClient createCAClient(PKIClient client) throws Exception {
+    public CAClient createCAClient(PKIClient client) throws Exception {
 
         ClientConfig config = client.getConfig();
         CAClient caClient = new CAClient(client);
@@ -321,23 +378,32 @@ public class MainCLI extends CLI {
             config = new ClientConfig(client.getConfig());
             config.setServerURL(uri);
 
-            client = new PKIClient(config);
+            SSLCertificateApprovalCallback callback = createCertApprovalCallback();
+            client = new PKIClient(config, callback);
             caClient = new CAClient(client);
         }
 
         return caClient;
     }
 
-    public void parseOptions(CommandLine cmd) throws Exception {
+    @Override
+    public CommandLine parseOptions(String[] args) throws Exception {
+
+        CommandLine cmd = parser.parse(options, args, true);
 
         if (cmd.hasOption("debug")) {
-            PKILogger.setLevel(PKILogger.Level.DEBUG);
+            PKILogger.setLevel(PKILogger.LogLevel.DEBUG);
 
         } else if (cmd.hasOption("verbose")) {
-            PKILogger.setLevel(Level.INFO);
+            PKILogger.setLevel(LogLevel.INFO);
         }
 
-        output = cmd.getOptionValue("output");
+        httpOutput = cmd.getOptionValue("output");
+        if (httpOutput == null) {
+            httpOutput = cmd.getOptionValue("http-output");
+        } else {
+            logger.warn("The --output option has been deprecated. Use --http-output instead.");
+        }
 
         String url = cmd.getOptionValue("U");
 
@@ -361,7 +427,7 @@ public class MainCLI extends CLI {
         String nssDatabase = cmd.getOptionValue("d");
         String nssPassword = cmd.getOptionValue("c");
         String nssPasswordFile = cmd.getOptionValue("C");
-        String nssPasswordConfig = cmd.getOptionValue("f");
+        nssPasswordConfig = cmd.getOptionValue("f");
 
         String tokenName = cmd.getOptionValue("token");
         String certNickname = cmd.getOptionValue("n");
@@ -451,6 +517,8 @@ public class MainCLI extends CLI {
         // store user password
         config.setPassword(password);
 
+        apiVersion = cmd.getOptionValue("api", "v2");
+
         String list = cmd.getOptionValue("reject-cert-status");
         convertCertStatusList(list, rejectedCertStatuses);
 
@@ -461,12 +529,17 @@ public class MainCLI extends CLI {
 
         String messageFormat = cmd.getOptionValue("message-format");
         config.setMessageFormat(messageFormat);
-        logger.info("Message format: " + messageFormat);
+        logger.debug("Message format: " + messageFormat);
 
+        config.setCertRevocationVerify(!cmd.hasOption("skip-revocation-check"));
         optionsParsed = true;
+
+        exitOnError = cmd.hasOption("e");
+
+        return cmd;
     }
 
-    public void convertCertStatusList(String list, Collection<Integer> statuses) throws Exception {
+    public static void convertCertStatusList(String list, Collection<Integer> statuses) throws Exception {
 
         if (list == null) return;
 
@@ -503,7 +576,8 @@ public class MainCLI extends CLI {
             }
         }
 
-        logger.info("Initializing NSS");
+        logger.debug("Initializing NSS");
+        // by default CryptoManager will use ConsolePasswordCallback
         CryptoManager.initialize(nssdb.getPath().toString());
 
         CryptoManager manager;
@@ -515,13 +589,14 @@ public class MainCLI extends CLI {
             throw new Exception("NSS has not been initialized", e);
         }
 
-        // If password is specified, use password to access security token
         if (config.getNSSPassword() != null) {
+            // if token password is specified, use it to log in to token
+            // keep ConsolePasswordCallback in case NSS needs additional passwords
 
             String tokenName = config.getTokenName();
             tokenName = tokenName == null ? CryptoUtil.INTERNAL_TOKEN_NAME : tokenName;
 
-            logger.info("Logging into " + tokenName + " token");
+            logger.debug("Logging in to " + tokenName + " token");
 
             CryptoToken token = CryptoUtil.getKeyStorageToken(tokenName);
             Password password = new Password(config.getNSSPassword().toCharArray());
@@ -537,13 +612,13 @@ public class MainCLI extends CLI {
                 password.clear();
             }
 
-        } else {
+        } else if (nssPasswordConfig != null) {
+            // if password config is specified, use it to log in to all specified tokens
 
             Map<String, String> passwords = config.getNSSPasswords();
-
             for (String tokenName : passwords.keySet()) {
 
-                logger.info("Logging into " + tokenName + " token");
+                logger.debug("Logging in to " + tokenName + " token");
 
                 CryptoToken token = CryptoUtil.getKeyStorageToken(tokenName);
                 Password password = new Password(passwords.get(tokenName).toCharArray());
@@ -559,11 +634,28 @@ public class MainCLI extends CLI {
                     password.clear();
                 }
             }
+
+            // disable ConsolePasswordCallback due to issue with OpenDNSSEC:
+            // https://github.com/dogtagpki/pki/issues/5045
+            manager.setPasswordCallback(new NullPasswordCallback());
+
+            // ignore unspecified tokens
+            Enumeration<CryptoToken> externalTokens = CryptoUtil.getExternalTokens();
+            while (externalTokens != null && externalTokens.hasMoreElements()) {
+                CryptoToken extToken = externalTokens.nextElement();
+                if (!extToken.isLoggedIn()) {
+                    logger.info("Password for token '{}' has not been provided, it will be skipped.", extToken.getName());
+                }
+            }
+
+        } else {
+            // no passwords specified
+            // keep ConsolePasswordCallback in case NSS needs additional passwords
         }
 
         String tokenName = config.getTokenName();
         tokenName = tokenName == null ? CryptoUtil.INTERNAL_TOKEN_NAME : tokenName;
-        logger.info("Using " + tokenName + " token");
+        logger.debug("Using " + tokenName + " token");
 
         CryptoToken token = CryptoUtil.getKeyStorageToken(tokenName);
         manager.setThreadToken(token);
@@ -573,25 +665,32 @@ public class MainCLI extends CLI {
         initialized = true;
     }
 
-    @Override
-    public PKIClient getClient() throws Exception {
+    public SSLCertificateApprovalCallback createCertApprovalCallback() {
 
-        if (client != null) return client;
+        PKICertificateApprovalCallback callback = new PKICertificateApprovalCallback();
+        callback.reject(rejectedCertStatuses);
+        callback.ignore(ignoredCertStatuses);
 
-        logger.info("Connecting to " + config.getServerURL());
+        return callback;
+    }
 
-        client = new PKIClient(config);
-        client.setRejectedCertStatuses(rejectedCertStatuses);
-        client.setIgnoredCertStatuses(ignoredCertStatuses);
+    public static PKIClient createPKIClient(
+            ClientConfig config,
+            SSLCertificateApprovalCallback callback,
+            String apiVersion,
+            boolean ignoreBanner,
+            String httpOutput) throws Exception {
 
-        if (output != null) {
-            File file = new File(output);
+        PKIClient newClient = new PKIClient(config, apiVersion, callback);
+
+        if (httpOutput != null) {
+            File file = new File(httpOutput);
             file.mkdirs();
-            client.setOutput(file);
+            newClient.setOutput(file);
         }
 
         try {
-            Info info = client.getInfo();
+            Info info = newClient.getInfo();
 
             logger.info("Server Name: " + info.getName());
             logger.info("Server Version: " + info.getVersion());
@@ -616,19 +715,51 @@ public class MainCLI extends CLI {
             }
 
         } catch (PKIException e) {
-            if (e.getCode() != Response.Status.NOT_FOUND.getStatusCode()) {
+            if (e.getCode() != HttpStatus.SC_NOT_FOUND) {
                 throw e;
             }
             logger.warn("Unable to get server info: " + e.getMessage());
         }
 
+        return newClient;
+    }
+
+    public PKIClient getPKIClient() throws Exception {
+
+        if (client != null) return client;
+
+        logger.info("Connecting to " + config.getServerURL());
+
+        SSLCertificateApprovalCallback callback = createCertApprovalCallback();
+        client = createPKIClient(config, callback, apiVersion, ignoreBanner, httpOutput);
+
         return client;
+    }
+
+    @Override
+    public void executeCommand(String[] args) throws Exception {
+
+        String command = args[0];
+
+        CLIModule module = findModule(command);
+        if (module == null) {
+            throw new Exception("Invalid module \"" + command + "\".");
+        }
+
+        CLI cli = module.getCLI();
+
+        String[] cmdArgs = new String[args.length-1];
+        System.arraycopy(args, 1, cmdArgs, 0, args.length-1);
+
+        cli.execute(cmdArgs);
     }
 
     @Override
     public void execute(String[] args) throws Exception {
 
-        CommandLine cmd = parser.parse(options, args, true);
+        createOptions();
+
+        CommandLine cmd = parseOptions(args);
 
         String[] cmdArgs = cmd.getArgs();
 
@@ -637,25 +768,39 @@ public class MainCLI extends CLI {
             return;
         }
 
-        if (cmdArgs.length == 0 || cmd.hasOption("help")) {
-            // Print 'pki' usage
+        if (cmd.hasOption("help")) {
             printHelp();
             return;
         }
 
-        parseOptions(cmd);
+        if (cmdArgs.length == 0) {
+            // no args -> enter shell mode (with prompts)
+            try (BufferedReader in = new BufferedReader(new InputStreamReader(System.in))) {
+                executeCommands(in, true);
+            }
+            return;
 
-        if (logger.isInfoEnabled()) {
+        } else if (cmdArgs.length == 1 && cmdArgs[0].equals("-")) {
+            // "-" arg -> enter batch mode (without prompts)
+            try (BufferedReader in = new BufferedReader(new InputStreamReader(System.in))) {
+                executeCommands(in, false);
+            }
+            return;
+        }
+
+        // run a single command
+
+        if (logger.isDebugEnabled()) {
             StringBuilder sb = new StringBuilder("Command:");
             for (String arg : cmdArgs) {
                 if (arg.contains(" ")) arg = "\"" + arg + "\"";
                 sb.append(" ");
                 sb.append(arg);
             }
-            logger.info(sb.toString());
+            logger.debug(sb.toString());
         }
 
-        super.execute(cmdArgs);
+        executeCommand(cmdArgs);
     }
 
     public static void printMessage(String message) {
@@ -664,20 +809,21 @@ public class MainCLI extends CLI {
         System.out.println(StringUtils.repeat("-", message.length()));
     }
 
-    public static void handleException(Throwable t) {
+    @Override
+    public void handleException(Throwable t) {
 
         if (logger.isInfoEnabled()) {
             t.printStackTrace(System.err);
 
-        } else if (t.getClass() == Exception.class) {
+        } else if (t.getClass() == Exception.class || t instanceof CLIException) {
             // display a generic error
             System.err.println("ERROR: " + t.getMessage());
 
-        } else if (t instanceof UnrecognizedOptionException) {
+        } else if (t instanceof UnrecognizedOptionException || t instanceof MissingArgumentException) {
             // display only the error message
             System.err.println(t.getMessage());
 
-        } else if (t instanceof ProcessingException) {
+        } else if (t instanceof ClientConnectionException) {
             // display the cause of the exception (if available)
             Throwable e = t.getCause();
             if (e == null) e = t;
@@ -691,21 +837,31 @@ public class MainCLI extends CLI {
         }
     }
 
-    public static void main(String args[]) {
+    public static void main(String args[]) throws Exception {
+        MainCLI cli = new MainCLI();
+        int exitCode = 0;
         try {
-            MainCLI cli = new MainCLI();
             cli.execute(args);
 
         } catch (CLIException e) {
-            String message = e.getMessage();
-            if (message != null) {
-                System.err.println("ERROR: " + message);
-            }
-            System.exit(e.getCode());
-
+            cli.handleException(e);
+            exitCode = e.getCode();
         } catch (Throwable t) {
-            handleException(t);
-            System.exit(-1);
+            cli.handleException(t);
+            exitCode = -1;
+        } finally {
+            if (cli.client != null) {
+                try {
+                    logger.debug("MainCLI: closing PKI client connection");
+                    cli.client.close();
+                } catch (Exception e) {
+                    logger.warn("MainCLI: failed to close PKI client connection:" + e);
+                }
+            }
+        }
+
+        if (exitCode != 0) {
+            System.exit(exitCode);
         }
     }
 }

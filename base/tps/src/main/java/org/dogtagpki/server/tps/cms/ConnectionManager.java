@@ -23,14 +23,16 @@ import java.util.Enumeration;
 import java.util.Hashtable;
 import java.util.List;
 
-import javax.ws.rs.core.MediaType;
-
 import org.dogtagpki.server.tps.TPSConfig;
+import org.dogtagpki.server.tps.TPSEngine;
 import org.dogtagpki.server.tps.TPSSubsystem;
 
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.EPropertyNotFound;
+import com.netscape.certsrv.base.MimeType;
 import com.netscape.certsrv.connector.Connector;
+import com.netscape.certsrv.connector.ConnectorConfig;
+import com.netscape.certsrv.connector.ConnectorsConfig;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.connector.HttpConnector;
 import com.netscape.cmscore.connector.RemoteAuthority;
@@ -51,7 +53,7 @@ public class ConnectionManager
     public ConnectionManager() throws EBaseException {
         // initialize the ca list for revocation routing:
         //    tps.connCAList=ca1,ca2...ca<n>
-        org.dogtagpki.server.tps.TPSEngine engine = org.dogtagpki.server.tps.TPSEngine.getInstance();
+        TPSEngine engine = TPSEngine.getInstance();
         TPSSubsystem subsystem = (TPSSubsystem) engine.getSubsystem(TPSSubsystem.ID);
         TPSConfig conf = subsystem.getConfigStore();
         String caListString;
@@ -99,16 +101,16 @@ public class ConnectionManager
 
         logger.debug("ConnectionManager: initConnectors(): begins.");
 
-        org.dogtagpki.server.tps.TPSEngine engine = org.dogtagpki.server.tps.TPSEngine.getInstance();
+        TPSEngine engine = TPSEngine.getInstance();
         TPSSubsystem subsystem = (TPSSubsystem) engine.getSubsystem(TPSSubsystem.ID);
         TPSConfig conf = subsystem.getConfigStore();
-        ConfigStore connectorSubstore = conf.getSubStore("connector", ConfigStore.class);
-        Enumeration<String> connector_enu = connectorSubstore.getSubStoreNames();
+        ConnectorsConfig connectorsConfig = conf.getConnectorsConfig();
+        Enumeration<String> connector_enu = connectorsConfig.getSubStoreNames().elements();
         connectors = new Hashtable<>();
         while (connector_enu.hasMoreElements()) {
             String connectorID = connector_enu.nextElement();
             logger.debug("ConnectionManager: initConnectors(): initializing connector " + connectorID);
-            ConfigStore connectorConfig = connectorSubstore.getSubStore(connectorID, ConfigStore.class);
+            ConnectorConfig connectorConfig = connectorsConfig.getConnectorConfig(connectorID);
             Connector conn = null;
             boolean enable = connectorConfig.getBoolean("enable", false);
             if (!enable) {
@@ -132,7 +134,7 @@ public class ConnectionManager
      * @param conf config store of the connector
      * @return Connector the connector if created successfully; null if not
      */
-    private Connector createConnector(ConfigStore conf) throws EBaseException {
+    private Connector createConnector(ConnectorConfig conf) throws EBaseException {
         Connector connector = null;
 
         logger.debug("ConnectionManager: createConnector(): begins.");
@@ -141,16 +143,16 @@ public class ConnectionManager
             throw new EBaseException("called with null config store");
         }
 
-        String host = conf.getString("host");
+        String host = conf.getHost();
         if (host == null) {
             logger.error("ConnectionManager: createConnector(): host not found in config.");
             throw new EBaseException("host not found in config");
         }
         // port doesn't have to contain anything if failover supplied in host
-        int port = conf.getInteger("port");
+        int port = conf.getPort();
 
         Hashtable<String, String> uris = new Hashtable<>();
-        ConfigStore uriSubstore = conf.getSubStore("uri", ConfigStore.class);
+        ConfigStore uriSubstore = conf.getURIs();
         if (uriSubstore == null) {
             logger.error("ConnectionManager: createConnector(): uri(s) not found in config.");
             throw new EBaseException("uri(s) not found in config");
@@ -174,7 +176,7 @@ public class ConnectionManager
             uris.put(op, uriValue);
         }
 
-        String nickname = conf.getString("nickName", null);
+        String nickname = conf.getNickname();
         if (nickname != null)
             logger.debug("ConnectionManager: createConnector(): nickName=" + nickname);
         else {
@@ -186,13 +188,13 @@ public class ConnectionManager
          * override the default;  If it is not specified, default will
          * be used.
          */
-        String clientCiphers = conf.getString("clientCiphers", null);
+        String clientCiphers = conf.getClientCiphers();
 
         // "resendInterval" is for Request Queue, and not supported in TPS
         int resendInterval = -1;
-        int timeout = conf.getInteger("timeout", 0);
+        int timeout = conf.getTimeout();
         RemoteAuthority remauthority =
-                new RemoteAuthority(host, port, uris, timeout, MediaType.APPLICATION_FORM_URLENCODED);
+                new RemoteAuthority(host, port, uris, timeout, MimeType.APPLICATION_FORM_URLENCODED);
 
         logger.debug("ConnectionManager: createConnector(): establishing HttpConnector");
         if (timeout == 0) {
@@ -202,6 +204,9 @@ public class ConnectionManager
             connector =
                     new HttpConnector(nickname, clientCiphers, remauthority, resendInterval, conf, timeout);
         }
+
+        connector.setCMSEngine(TPSEngine.getInstance());
+        connector.init();
 
         logger.debug("ConnectionManager: createConnector(): ends.");
         return connector;

@@ -56,7 +56,6 @@ import com.netscape.cmscore.connector.HttpPKIMessage;
 import com.netscape.cmscore.connector.HttpRequestEncoder;
 import com.netscape.cmscore.request.Request;
 import com.netscape.cmscore.request.RequestQueue;
-import com.netscape.cmscore.request.RequestRepository;
 
 /**
  * Clone servlet - part of the Clone Authority (CLA)
@@ -84,7 +83,7 @@ public class CloneServlet extends CMSServlet {
     public void init(ServletConfig sc) throws ServletException {
         super.init(sc);
 
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
         mConfig = sc;
         String authority = sc.getInitParameter(PROP_AUTHORITY);
 
@@ -98,7 +97,7 @@ public class CloneServlet extends CMSServlet {
     public void service(HttpServletRequest req,
             HttpServletResponse resp) throws ServletException, IOException {
 
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
         boolean running_state = engine.isInRunningState();
 
         if (!running_state)
@@ -302,15 +301,14 @@ public class CloneServlet extends CMSServlet {
             String source, String sourceUserId, IPKIMessage msg, AuthToken token)
             throws EBaseException {
         IPKIMessage replymsg = null;
-        CMSEngine engine = CMS.getCMSEngine();
-        RequestRepository requestRepository = engine.getRequestRepository();
+        CMSEngine engine = getCMSEngine();
         RequestQueue queue = engine.getRequestQueue();
         String srcid = source + ":" + msg.getReqId();
 
         logger.info("CloneServlet: processRequest");
 
         // find request in request queue and return result.
-        RequestId thisreqid = queue.findRequestBySourceId(srcid);
+        RequestId thisreqid = requestRepository.findRequestBySourceId(srcid);
         Request thisreq = null;
 
         if (thisreqid != null) {
@@ -321,12 +319,11 @@ public class CloneServlet extends CMSServlet {
 
                 logger.error("CloneServlet: " + errormsg);
                 throw new EBaseException(errormsg);
-            } else {
-                logger.info("CloneServlet: Found request " + thisreqid + " for " + srcid);
-                replymsg = new HttpPKIMessage();
-                replymsg.fromRequest(thisreq);
-                return replymsg;
             }
+            logger.info("CloneServlet: Found request " + thisreqid + " for " + srcid);
+            replymsg = new HttpPKIMessage();
+            replymsg.fromRequest(thisreq);
+            return replymsg;
         }
 
         // if not found process request.

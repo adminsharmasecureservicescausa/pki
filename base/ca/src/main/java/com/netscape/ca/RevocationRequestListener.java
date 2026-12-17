@@ -5,14 +5,14 @@ import java.math.BigInteger;
 import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.ISubsystem;
+import com.netscape.certsrv.base.Subsystem;
 import com.netscape.certsrv.ca.EErrorPublishCRL;
-import com.netscape.certsrv.request.IRequestListener;
+import com.netscape.certsrv.request.RequestListener;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.request.Request;
 
-public class RevocationRequestListener implements IRequestListener {
+public class RevocationRequestListener extends RequestListener {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(RevocationRequestListener.class);
 
@@ -23,7 +23,7 @@ public class RevocationRequestListener implements IRequestListener {
     }
 
     @Override
-    public void init(ISubsystem sys, ConfigStore config) throws EBaseException {
+    public void init(Subsystem sys, ConfigStore config) throws EBaseException {
     }
 
     @Override
@@ -41,7 +41,7 @@ public class RevocationRequestListener implements IRequestListener {
             return;
         }
 
-        logger.info("RevocationRequestListener: Received revocation request " + r.getRequestId());
+        logger.info("RevocationRequestListener: Received revocation request " + r.getRequestId().toHexString());
 
         // check if serial number is in begin/end range if set.
         if (crlIssuingPoint.mBeginSerial != null || crlIssuingPoint.mEndSerial != null) {

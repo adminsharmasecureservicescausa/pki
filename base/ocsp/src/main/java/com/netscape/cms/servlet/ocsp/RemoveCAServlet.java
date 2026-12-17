@@ -23,11 +23,14 @@ import java.util.Locale;
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
 import javax.servlet.ServletOutputStream;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
 import org.dogtagpki.server.authentication.AuthToken;
 import org.dogtagpki.server.authorization.AuthzToken;
+import org.dogtagpki.server.ocsp.OCSPEngine;
 
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.logging.ILogger;
@@ -40,14 +43,28 @@ import com.netscape.cms.servlet.common.CMSTemplate;
 import com.netscape.cms.servlet.common.CMSTemplateParams;
 import com.netscape.cms.servlet.common.ECMSGWException;
 import com.netscape.cmscore.apps.CMS;
+import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.base.ArgBlock;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.ocsp.OCSPAuthority;
 
 /**
  * Configure the CA to no longer respond to OCSP requests for a CA
- *
- * @version $Revision: 1274 $ $Date: 2010-09-07 22:14:41 -0700 (Tue, 07 Sep 2010) $
  */
+@WebServlet(
+        name = "ocspRemoveCA",
+        urlPatterns = "/agent/ocsp/removeCA",
+        initParams = {
+                @WebInitParam(name="GetClientCert", value="true"),
+                @WebInitParam(name="AuthzMgr",      value="BasicAclAuthz"),
+                @WebInitParam(name="interface",     value="agent"),
+                @WebInitParam(name="authority",     value="ocsp"),
+                @WebInitParam(name="ID",            value="ocspRemoveCA"),
+                @WebInitParam(name="AuthMgr",       value="certUserDBAuthMgr"),
+                @WebInitParam(name="resourceID",    value="certServer.ocsp.ca"),
+                @WebInitParam(name="templatePath",  value="/agent/ocsp/removeCA.template")
+        }
+)
 public class RemoveCAServlet extends CMSServlet {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(RemoveCAServlet.class);
@@ -71,9 +88,11 @@ public class RemoveCAServlet extends CMSServlet {
         super.init(sc);
         // override success to display own output.
 
-        mFormPath = "/" + mAuthority.getId() + "/" + TPL_FILE;
+        mFormPath = "/ocsp/" + TPL_FILE;
         mTemplates.remove(CMSRequest.SUCCESS);
-        mOCSPAuthority = (OCSPAuthority) mAuthority;
+
+        OCSPEngine engine = OCSPEngine.getInstance();
+        mOCSPAuthority = engine.getOCSP();
 
         if (mOutputTemplatePath != null)
             mFormPath = mOutputTemplatePath;
@@ -96,6 +115,10 @@ public class RemoveCAServlet extends CMSServlet {
             throws EBaseException {
         HttpServletRequest req = cmsReq.getHttpReq();
         HttpServletResponse resp = cmsReq.getHttpResp();
+
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
+
         String auditSubjectID = auditSubjectID();
 
         AuthToken authToken = authenticate(cmsReq);
@@ -141,13 +164,13 @@ public class RemoveCAServlet extends CMSServlet {
 
         if (caID == null) {
 
-            audit(OCSPRemoveCARequestEvent.createFailureEvent(
+            auditor.log(OCSPRemoveCARequestEvent.createFailureEvent(
                     auditSubjectID));
 
             throw new ECMSGWException(CMS.getUserMessage(getLocale(req), "CMS_GW_MISSING_CA_ID"));
         }
 
-        audit(OCSPRemoveCARequestEvent.createSuccessEvent(
+        auditor.log(OCSPRemoveCARequestEvent.createSuccessEvent(
                 auditSubjectID,
                 caID));
 
@@ -158,7 +181,7 @@ public class RemoveCAServlet extends CMSServlet {
 
         } catch (EBaseException e) {
 
-            audit(OCSPRemoveCARequestProcessedEvent.createFailureEvent(
+            auditor.log(OCSPRemoveCARequestProcessedEvent.createFailureEvent(
                     auditSubjectID,
                     caID));
 
@@ -168,7 +191,7 @@ public class RemoveCAServlet extends CMSServlet {
 
         logger.debug("RemoveCAServlet::process: CRL IssuingPoint for CA successfully removed: " + caID);
 
-        audit(OCSPRemoveCARequestProcessedEvent.createSuccessEvent(
+        auditor.log(OCSPRemoveCARequestProcessedEvent.createSuccessEvent(
                 auditSubjectID,
                 caID));
 

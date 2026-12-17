@@ -19,11 +19,14 @@ package com.netscape.certsrv.ca;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
-import javax.ws.rs.core.MultivaluedHashMap;
-import javax.ws.rs.core.MultivaluedMap;
-import javax.ws.rs.core.Response;
-
+import org.apache.http.HttpEntity;
+import org.apache.http.NameValuePair;
+import org.apache.http.message.BasicNameValuePair;
 import org.mozilla.jss.netscape.security.x509.X500Name;
 import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 import org.slf4j.Logger;
@@ -35,8 +38,6 @@ import com.netscape.certsrv.cert.CertDataInfos;
 import com.netscape.certsrv.cert.CertEnrollmentRequest;
 import com.netscape.certsrv.cert.CertRequestInfo;
 import com.netscape.certsrv.cert.CertRequestInfos;
-import com.netscape.certsrv.cert.CertRequestResource;
-import com.netscape.certsrv.cert.CertResource;
 import com.netscape.certsrv.cert.CertReviewResponse;
 import com.netscape.certsrv.cert.CertRevokeRequest;
 import com.netscape.certsrv.cert.CertSearchRequest;
@@ -56,153 +57,138 @@ public class CACertClient extends Client {
 
     public final static Logger logger = LoggerFactory.getLogger(CACertClient.class);
 
-    public CertResource certClient;
-    public CertRequestResource certRequestClient;
+    public CACertRequestClient certRequestClient;
+    public CAAgentCertClient agentCertClient;
+    public CAAgentCertRequestClient agentCertRequestClient;
 
     public CACertClient(SubsystemClient subsystemClient) throws Exception {
         this(subsystemClient.client, subsystemClient.getName());
     }
 
     public CACertClient(PKIClient client, String subsystem) throws Exception {
-        super(client, subsystem, "cert");
+        super(client, subsystem, "certs");
         init();
     }
 
     public void init() throws Exception {
-        certClient = createProxy(CertResource.class);
-        certRequestClient = createProxy(CertRequestResource.class);
+        certRequestClient = new CACertRequestClient(client);
+        agentCertClient = new CAAgentCertClient(client);
+        agentCertRequestClient = new CAAgentCertRequestClient(client);
     }
 
     public CertData getCert(CertId id) throws Exception {
-        Response response = certClient.getCert(id);
-        return client.getEntity(response, CertData.class);
+        return get(id.toHexString(), CertData.class);
     }
 
     public CertData reviewCert(CertId id) throws Exception {
-        Response response = certClient.reviewCert(id);
-        return client.getEntity(response, CertData.class);
+        return agentCertClient.reviewCert(id);
     }
 
     public CertDataInfos listCerts(String status, Integer maxResults, Integer maxTime, Integer start, Integer size) throws Exception {
-        Response response = certClient.listCerts(status, maxResults, maxTime, start, size);
-        return client.getEntity(response, CertDataInfos.class);
+        Map<String, Object> params = new HashMap<>();
+        if (status != null) params.put("status", status);
+        if (maxResults != null) params.put("maxResults", maxResults);
+        if (maxTime != null) params.put("maxTime", maxTime);
+        if (start != null) params.put("start", start);
+        if (size != null) params.put("size", size);
+        return get(null, params, CertDataInfos.class);
     }
 
     public CertDataInfos findCerts(CertSearchRequest data, Integer start, Integer size) throws Exception {
-        String searchRequest = (String) client.marshall(data);
-        Response response = certClient.searchCerts(searchRequest, start, size);
-        return client.getEntity(response, CertDataInfos.class);
+        Map<String, Object> params = new HashMap<>();
+        if (start != null) params.put("start", start);
+        if (size != null) params.put("size", size);
+        HttpEntity entity = client.entity(data);
+        return post("search", params, entity, CertDataInfos.class);
     }
 
     public CertRequestInfo revokeCert(CertId id, CertRevokeRequest request) throws Exception {
-        Response response = certClient.revokeCert(id, request);
-        return client.getEntity(response, CertRequestInfo.class);
+        return agentCertClient.revokeCert(id, request);
     }
 
     public CertRequestInfo revokeCACert(CertId id, CertRevokeRequest request) throws Exception {
-        Response response = certClient.revokeCACert(id, request);
-        return client.getEntity(response, CertRequestInfo.class);
+        return agentCertClient.revokeCACert(id, request);
     }
 
     public CertRequestInfo unrevokeCert(CertId id) throws Exception {
-        Response response = certClient.unrevokeCert(id);
-        return client.getEntity(response, CertRequestInfo.class);
+        return agentCertClient.unrevokeCert(id);
     }
 
     public CertRequestInfos enrollRequest(
             CertEnrollmentRequest data, AuthorityID aid, X500Name adn) throws Exception {
-        String aidString = aid != null ? aid.toString() : null;
-        String adnString = null;
-        if (adn != null) {
-            try {
-                adnString = adn.toLdapDNString();
-            } catch (IOException e) {
-            }
-        }
-        String enrollmentRequest = (String) client.marshall(data);
-        Response response = certRequestClient.enrollCert(enrollmentRequest, aidString, adnString);
-        return client.getEntity(response, CertRequestInfos.class);
+        return certRequestClient.enrollRequest(data, aid, adn);
     }
 
     public CertRequestInfo getRequest(RequestId id) throws Exception {
-        Response response = certRequestClient.getRequestInfo(id);
-        return client.getEntity(response, CertRequestInfo.class);
+        return certRequestClient.getRequest(id);
     }
 
     public CertReviewResponse reviewRequest(RequestId id) throws Exception {
-        Response response = certRequestClient.reviewRequest(id);
-        return client.getEntity(response, CertReviewResponse.class);
+        return agentCertRequestClient.reviewRequest(id);
     }
 
     public void approveRequest(RequestId id, CertReviewResponse data) throws Exception {
-        Response response = certRequestClient.approveRequest(id, data);
-        client.getEntity(response, Void.class);
+        agentCertRequestClient.approveRequest(id, data);
     }
 
     public void rejectRequest(RequestId id, CertReviewResponse data) throws Exception {
-        Response response = certRequestClient.rejectRequest(id, data);
-        client.getEntity(response, Void.class);
+        agentCertRequestClient.rejectRequest(id, data);
     }
 
     public void cancelRequest(RequestId id, CertReviewResponse data) throws Exception {
-        Response response = certRequestClient.cancelRequest(id, data);
-        client.getEntity(response, Void.class);
+        agentCertRequestClient.cancelRequest(id, data);
     }
 
     public void updateRequest(RequestId id, CertReviewResponse data) throws Exception {
-        Response response = certRequestClient.updateRequest(id, data);
-        client.getEntity(response, Void.class);
+        agentCertRequestClient.updateRequest(id, data);
     }
 
     public void validateRequest(RequestId id, CertReviewResponse data) throws Exception {
-        Response response = certRequestClient.validateRequest(id, data);
-        client.getEntity(response, Void.class);
+        agentCertRequestClient.validateRequest(id, data);
     }
 
     public void assignRequest(RequestId id, CertReviewResponse data) throws Exception {
-        Response response = certRequestClient.assignRequest(id, data);
-        client.getEntity(response, Void.class);
+        agentCertRequestClient.assignRequest(id, data);
     }
 
     public void unassignRequest(RequestId id, CertReviewResponse data) throws Exception {
-        Response response = certRequestClient.unassignRequest(id, data);
-        client.getEntity(response, Void.class);
+        agentCertRequestClient.unassignRequest(id, data);
     }
 
-    public CertRequestInfos listRequests(String requestState, String requestType, RequestId start, Integer pageSize,
+    public CertRequestInfos listRequests(String requestState, String requestType, String start, Integer pageSize,
             Integer maxResults, Integer maxTime) throws Exception {
-        Response response = certRequestClient.listRequests(requestState, requestType, start, pageSize, maxResults, maxTime);
-        return client.getEntity(response, CertRequestInfos.class);
+        return agentCertRequestClient.listRequests(requestState, requestType, start, pageSize, maxResults, maxTime);
     }
 
     public CertEnrollmentRequest getEnrollmentTemplate(String id) throws Exception {
-        Response response = certRequestClient.getEnrollmentTemplate(id);
-        return client.getEntity(response, CertEnrollmentRequest.class);
+        return certRequestClient.getEnrollmentTemplate(id);
     }
 
     public ProfileDataInfos listEnrollmentTemplates(Integer start, Integer size) throws Exception {
-        Response response = certRequestClient.listEnrollmentTemplates(start, size);
-        return client.getEntity(response, ProfileDataInfos.class);
+        return certRequestClient.listEnrollmentTemplates(start, size);
     }
 
     public X509CertImpl submitRequest(
             String certRequestType,
             String certRequest,
+            boolean renewal,
             String profileID,
             String subjectDN,
             String[] dnsNames,
+            String username,
             String requestor,
             String sessionID) throws Exception {
 
-        MultivaluedMap<String, String> content = new MultivaluedHashMap<>();
-        content.putSingle("profileId", profileID);
-        content.putSingle("cert_request_type", certRequestType);
-        content.putSingle("cert_request", certRequest);
-        content.putSingle("xmlOutput", "true");
-        content.putSingle("sessionID", sessionID);
+        List<NameValuePair> content = new ArrayList<>();
+        content.add(new BasicNameValuePair("cert_request_type", certRequestType));
+        content.add(new BasicNameValuePair("cert_request", certRequest));
+        content.add(new BasicNameValuePair("renewal", String.valueOf(renewal)));
+        content.add(new BasicNameValuePair("xmlOutput", "true"));
+        content.add(new BasicNameValuePair("profileId", profileID));
+        content.add(new BasicNameValuePair("sessionID", sessionID));
 
         if (subjectDN != null) {
-            content.putSingle("subject", subjectDN);
+            content.add(new BasicNameValuePair("subject", subjectDN));
         }
 
         if (dnsNames != null) {
@@ -225,18 +211,22 @@ public class CACertClient extends Client {
             //
             int i = 0;
             for (String dnsName : dnsNames) {
-                content.putSingle("req_san_pattern_" + i, dnsName);
+                content.add(new BasicNameValuePair("req_san_pattern_" + i, dnsName));
                 i++;
             }
-            content.putSingle("req_san_entries", "" + i);
+            content.add(new BasicNameValuePair("req_san_entries", "" + i));
+        }
+
+        if (username != null) {
+            content.add(new BasicNameValuePair("uid", username));
         }
 
         if (requestor != null) {
-            content.putSingle("requestor_name", requestor);
+            content.add(new BasicNameValuePair("requestor_name", requestor));
         }
 
         String response = client.post("ca/ee/ca/profileSubmit", content, String.class);
-        logger.debug("CACertClient: Response: " + response);
+        logger.debug("CACertClient: Response:\n" + response);
 
         if (response == null) {
             logger.error("No response");

@@ -26,18 +26,21 @@ import java.util.Locale;
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
 import javax.servlet.ServletOutputStream;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
 import org.dogtagpki.server.authentication.AuthToken;
 import org.dogtagpki.server.authorization.AuthzToken;
+import org.dogtagpki.server.ca.CAEngine;
+import org.mozilla.jss.netscape.security.util.CertPrettyPrint;
 import org.mozilla.jss.netscape.security.util.Utils;
 import org.mozilla.jss.netscape.security.x509.CertificateChain;
 
 import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.authorization.EAuthzAccessDenied;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
 import com.netscape.cms.servlet.base.CMSServlet;
 import com.netscape.cms.servlet.base.UserInfo;
 import com.netscape.cms.servlet.common.CMSRequest;
@@ -46,14 +49,24 @@ import com.netscape.cms.servlet.common.CMSTemplateParams;
 import com.netscape.cms.servlet.common.ECMSGWException;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ArgBlock;
-import com.netscape.cmscore.cert.CertPrettyPrint;
 import com.netscape.cmscore.cert.CertUtils;
 
 /**
  * Retrieve the Certificates comprising the CA Chain for this CA.
- *
- * @version $Revision$, $Date$
  */
+@WebServlet(
+        name = "caGetCAChain",
+        urlPatterns = "/ee/ca/getCAChain",
+        initParams = {
+                @WebInitParam(name="GetClientCert", value="false"),
+                @WebInitParam(name="AuthzMgr",      value="BasicAclAuthz"),
+                @WebInitParam(name="authority",     value="ca"),
+                @WebInitParam(name="templatePath",  value="/ee/ca/displayCaCert.template"),
+                @WebInitParam(name="ID",            value="caGetCAChain"),
+                @WebInitParam(name="resourceID",    value="certServer.ee.certchain"),
+                @WebInitParam(name="interface",     value="ee")
+        }
+)
 public class GetCAChain extends CMSServlet {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(GetCAChain.class);
@@ -78,7 +91,7 @@ public class GetCAChain extends CMSServlet {
         // override success to display own output.
         mTemplates.remove(CMSRequest.SUCCESS);
         // coming from ee
-        mFormPath = "/" + mAuthority.getId() + "/" + TPL_FILE;
+        mFormPath = "/ca/" + TPL_FILE;
     }
 
     /**
@@ -99,7 +112,7 @@ public class GetCAChain extends CMSServlet {
         AuthToken authToken = authenticate(cmsReq);
 
         // Construct an ArgBlock
-        IArgBlock args = cmsReq.getHttpParams();
+        ArgBlock args = cmsReq.getHttpParams();
 
         // Get the operation code
         String op = null;
@@ -155,7 +168,7 @@ public class GetCAChain extends CMSServlet {
     }
 
     private void downloadChain(String op,
-            IArgBlock args,
+            ArgBlock args,
             HttpServletRequest httpReq,
             HttpServletResponse httpResp,
             CMSRequest cmsReq)
@@ -173,9 +186,11 @@ public class GetCAChain extends CMSServlet {
          * the whole chain.
          */
 
+        CAEngine engine = CAEngine.getInstance();
+        CertificateAuthority ca = engine.getCA();
+
         if (clientIsMSIE(httpReq) && (op.equals("download") || op.equals("downloadBIN"))) {
-            X509Certificate[] caCerts =
-                    ((CertificateAuthority) mAuthority).getCACertChain().getChain();
+            X509Certificate[] caCerts = ca.getCACertChain().getChain();
 
             try {
                 bytes = caCerts[0].getEncoded();
@@ -185,7 +200,7 @@ public class GetCAChain extends CMSServlet {
                 throw new ECMSGWException(CMS.getUserMessage("CMS_GW_GETTING_CA_CERT_ERROR"), e);
             }
         } else {
-            CertificateChain certChain = ((CertificateAuthority) mAuthority).getCACertChain();
+            CertificateChain certChain = ca.getCACertChain();
 
             if (certChain == null) {
                 logger.error(CMS.getLogMessage("CMSGW_CA_CHAIN_EMPTY"));
@@ -240,14 +255,15 @@ public class GetCAChain extends CMSServlet {
     }
 
     private void displayChain(String op,
-            IArgBlock args,
+            ArgBlock args,
             HttpServletRequest httpReq,
             HttpServletResponse httpResp,
             CMSRequest cmsReq)
             throws EBaseException {
 
-        CertificateChain certChain =
-                ((CertificateAuthority) mAuthority).getCACertChain();
+        CAEngine engine = CAEngine.getInstance();
+        CertificateAuthority ca = engine.getCA();
+        CertificateChain certChain = ca.getCACertChain();
 
         if (certChain == null) {
             cmsReq.setStatus(CMSRequest.ERROR);

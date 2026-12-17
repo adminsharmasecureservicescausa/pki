@@ -37,8 +37,7 @@ run_dev_junit_tests() {
     CLASSPATH=$CLASSPATH:/usr/share/java/jackson/jackson-mrbean.jar
     CLASSPATH=$CLASSPATH:/usr/share/java/jackson/jackson-smile.jar
     CLASSPATH=$CLASSPATH:/usr/share/java/jackson/jackson-xc.jar
-    CLASSPATH=$CLASSPATH:/usr/share/java/resteasy/jaxrs-api.jar
-    CLASSPATH=$CLASSPATH:/usr/share/java/resteasy/resteasy-client.jar
+    CLASSPATH=$CLASSPATH:/usr/share/java/jboss-jaxrs-2.0-api.jar
     CLASSPATH=$CLASSPATH:/usr/share/java/resteasy/resteasy-jaxrs.jar
     CLASSPATH=$CLASSPATH:/usr/share/java/resteasy/resteasy-jaxrs-jandex.jar
     CLASSPATH=$CLASSPATH:/usr/share/java/resteasy/resteasy-jackson-provider.jar
@@ -46,10 +45,7 @@ run_dev_junit_tests() {
     CLASSPATH=$CLASSPATH:/usr/share/java/apache-commons-codec.jar
     CLASSPATH=$CLASSPATH:/usr/share/java/apache-commons-logging.jar
     CLASSPATH=$CLASSPATH:/usr/share/java/commons-codec.jar
-    CLASSPATH=$CLASSPATH:/usr/share/java/idm-console-base-1.1.7.jar
-    CLASSPATH=$CLASSPATH:/usr/share/java/idm-console-mcc.jar
-    CLASSPATH=$CLASSPATH:/usr/share/java/idm-console-nmclf.jar
-    CLASSPATH=$CLASSPATH:/usr/share/java/jaxb-api.jar
+    CLASSPATH=$CLASSPATH:/usr/share/java/jaxb-api/jakarta.xml.bind-api.jar
     CLASSPATH=$CLASSPATH:/usr/share/java/jakarta-activation/jakarta.activation.jar
     CLASSPATH=$CLASSPATH:/usr/share/java/ldapjdk.jar
     CLASSPATH=$CLASSPATH:/usr/share/java/apache-commons-lang3.jar

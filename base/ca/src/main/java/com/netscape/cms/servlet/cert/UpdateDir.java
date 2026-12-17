@@ -27,6 +27,8 @@ import java.util.Vector;
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
 import javax.servlet.ServletOutputStream;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
@@ -41,10 +43,9 @@ import com.netscape.ca.CRLIssuingPoint;
 import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.authorization.EAuthzAccessDenied;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
 import com.netscape.certsrv.base.MetaInfo;
 import com.netscape.certsrv.base.SessionContext;
-import com.netscape.certsrv.ldap.ELdapException;
+import com.netscape.certsrv.dbs.DBException;
 import com.netscape.certsrv.request.RequestId;
 import com.netscape.cms.servlet.base.CMSServlet;
 import com.netscape.cms.servlet.common.CMSRequest;
@@ -63,9 +64,21 @@ import com.netscape.cmscore.request.Request;
 
 /**
  * Update the configured LDAP server with specified objects
- *
- * @version $Revision$, $Date$
  */
+@WebServlet(
+        name = "caUpdateDir",
+        urlPatterns = "/agent/ca/updateDir",
+        initParams = {
+                @WebInitParam(name="GetClientCert", value="true"),
+                @WebInitParam(name="AuthzMgr",      value="BasicAclAuthz"),
+                @WebInitParam(name="authority",     value="ca"),
+                @WebInitParam(name="templatePath",  value="/agent/ca/updateDir.template"),
+                @WebInitParam(name="interface",     value="agent"),
+                @WebInitParam(name="ID",            value="caUpdateDir"),
+                @WebInitParam(name="AuthMgr",       value="certUserDBAuthMgr"),
+                @WebInitParam(name="resourceID",    value="certServer.ca.directory")
+        }
+)
 public class UpdateDir extends CMSServlet {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(UpdateDir.class);
@@ -115,19 +128,15 @@ public class UpdateDir extends CMSServlet {
 
         CAEngine engine = CAEngine.getInstance();
 
-        if (mAuthority != null) {
-            mFormPath = "/" + mAuthority.getId() + "/" + TPL_FILE;
-            if (mAuthority instanceof CertificateAuthority) {
-                mCA = (CertificateAuthority) mAuthority;
-                mPublisherProcessor = engine.getPublisherProcessor();
-                mCRLRepository = engine.getCRLRepository();
-            }
+        mFormPath = "/ca/" + TPL_FILE;
+        mCA = engine.getCA();
+        mPublisherProcessor = engine.getPublisherProcessor();
+        mCRLRepository = engine.getCRLRepository();
 
-            // override success to do output orw own template.
-            mTemplates.remove(CMSRequest.SUCCESS);
-            if (mOutputTemplatePath != null) {
-                mFormPath = mOutputTemplatePath;
-            }
+        // override success to do output orw own template.
+        mTemplates.remove(CMSRequest.SUCCESS);
+        if (mOutputTemplatePath != null) {
+            mFormPath = mOutputTemplatePath;
         }
     }
 
@@ -226,7 +235,7 @@ public class UpdateDir extends CMSServlet {
     }
 
     private void updateCRLIssuingPoint(
-            IArgBlock header,
+            ArgBlock header,
             String crlIssuingPointId,
             CRLIssuingPoint crlIssuingPoint,
             Locale locale) {
@@ -279,7 +288,7 @@ public class UpdateDir extends CMSServlet {
                             mPublisherProcessor.publishCRL(crl, crlIssuingPointId);
                         }
                         header.addStringValue("crlPublished", "Success");
-                    } catch (ELdapException e) {
+                    } catch (DBException e) {
                         header.addStringValue("crlPublished", "Failure");
                         header.addStringValue("crlError", e.toString(locale));
                         logger.warn(CMS.getLogMessage("LDAP_ERROR_PUBLISH_CRL", e.toString()), e);
@@ -321,7 +330,7 @@ public class UpdateDir extends CMSServlet {
                         } else {
                             mPublisherProcessor.publishCRL(deltaCrl, crlIssuingPointId);
                         }
-                    } catch (ELdapException e) {
+                    } catch (DBException e) {
                         logger.warn(CMS.getLogMessage("CMSGW_ERR_PUBLISH_DELTA_CRL", e.toString()), e);
                     }
                 }
@@ -329,7 +338,7 @@ public class UpdateDir extends CMSServlet {
         } // if
     }
 
-    private void process(IArgBlock header,
+    private void process(ArgBlock header,
             String crlIssuingPointId,
             String[] updateValue,
             Locale locale)
@@ -393,7 +402,7 @@ public class UpdateDir extends CMSServlet {
             try {
                 mPublisherProcessor.publishCACert(caCert);
                 header.addStringValue("caCertPublished", "Success");
-            } catch (ELdapException e) {
+            } catch (DBException e) {
                 logger.warn(CMS.getLogMessage("LDAP_ERROR_PUBLISH_CACERT_1", caCert.getSerialNumber().toString(16), e.toString()));
                 header.addStringValue("caCertPublished", "Failure");
                 header.addStringValue("caCertError", e.toString(locale));

@@ -19,7 +19,6 @@ package com.netscape.cms.logging;
 
 import java.util.Hashtable;
 
-import com.netscape.certsrv.logging.ILogEvent;
 import com.netscape.certsrv.logging.ILogger;
 import com.netscape.certsrv.logging.LogCategory;
 import com.netscape.certsrv.logging.LogEvent;
@@ -36,15 +35,14 @@ import com.netscape.certsrv.logging.LogSource;
  */
 public class Logger implements ILogger {
 
-    protected static Logger mLogger = new Logger();
-    protected LogQueue mLogQueue = LogQueue.getLogQueue();
-    protected static Hashtable<LogCategory, LogFactory> mFactories = new Hashtable<>();
+    protected LogQueue logQueue = LogQueue.getInstance();
+    protected static Hashtable<LogCategory, LogEventFactory> mFactories = new Hashtable<>();
 
     static {
         register(EV_AUDIT, new AuditEventFactory());
     }
 
-    LogFactory factory;
+    LogEventFactory factory;
     LogCategory category;
     LogSource source;
     int level = ILogger.LL_INFO;
@@ -52,29 +50,22 @@ public class Logger implements ILogger {
     public Logger() {
     }
 
-    public Logger(LogFactory factory, LogCategory category, LogSource source) {
+    public Logger(LogEventFactory factory, LogCategory category, LogSource source) {
         this.factory = factory;
         this.category = category;
         this.source = source;
     }
 
-    public Logger(LogFactory factory, LogCategory category, LogSource source, int level) {
+    public Logger(LogEventFactory factory, LogCategory category, LogSource source, int level) {
         this.factory = factory;
         this.category = category;
         this.source = source;
         this.level = level;
     }
 
-    /**
-     * get default single global logger
-     */
-    static public Logger getLogger() {
-        return mLogger;
-    }
-
     public static Logger getLogger(LogCategory category, LogSource source) {
 
-        LogFactory factory = mFactories.get(category);
+        LogEventFactory factory = mFactories.get(category);
 
         if (factory == null) {
             throw new RuntimeException("Unknown logger category: " + category);
@@ -84,20 +75,12 @@ public class Logger implements ILogger {
     }
 
     /**
-     * Retrieves the associated log queue.
-     */
-    @Override
-    public LogQueue getLogQueue() {
-        return mLogQueue;
-    }
-
-    /**
      * Registers log factory.
      *
      * @param evtClass the event class name: ILogger.EV_SYSTEM or ILogger.EV_AUDIT
      * @param f the event factory name
      */
-    public static void register(LogCategory evtClass, LogFactory f) {
+    public static void register(LogCategory evtClass, LogEventFactory f) {
         mFactories.put(evtClass, f);
     }
 
@@ -251,14 +234,14 @@ public class Logger implements ILogger {
      */
     public void log(LogCategory evtClass, LogSource source, int level, String msg,
             Object params[], boolean multiline) {
-        ILogEvent iLEvent = create(evtClass, source, level, msg, params, multiline);
+        LogEvent iLEvent = create(evtClass, source, level, msg, params, multiline);
         if (iLEvent != null)
-            mLogQueue.log(iLEvent);
+            logQueue.log(iLEvent);
     }
 
     //******************** end  multiline log *************************
 
-    public ILogEvent create(int level, String msg, Object params[], boolean multiline) {
+    public LogEvent create(int level, String msg, Object params[], boolean multiline) {
         return create(category, source, level, msg, params, multiline);
     }
 
@@ -267,16 +250,16 @@ public class Logger implements ILogger {
      * events here.
      */
     @Override
-    public ILogEvent create(LogCategory evtClass, LogSource source, int level,
+    public LogEvent create(LogCategory evtClass, LogSource source, int level,
             String msg, Object params[], boolean multiline) {
 
-        LogFactory f = factory == null ? mFactories.get(evtClass) : factory;
+        LogEventFactory f = factory == null ? mFactories.get(evtClass) : factory;
 
         if (f == null) {
             throw new RuntimeException("Unknown logger category: " + evtClass);
         }
 
-        LogEvent event = (LogEvent) f.create();
+        LogEvent event = f.create();
         update(event, source, level, msg, params, multiline);
         return event;
     }
@@ -307,7 +290,7 @@ public class Logger implements ILogger {
      *
      * @param event a log event
      */
-    public void release(ILogEvent event) {
+    public void release(LogEvent event) {
         // do nothing for now.
     }
 

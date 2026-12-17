@@ -16,6 +16,7 @@ import org.slf4j.LoggerFactory;
 
 import com.netscape.certsrv.user.UserCollection;
 import com.netscape.certsrv.user.UserData;
+import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.apps.EngineConfig;
 import com.netscape.cmscore.ldapconn.LDAPConfig;
 import com.netscape.cmscore.ldapconn.PKISocketConfig;
@@ -23,13 +24,13 @@ import com.netscape.cmscore.usrgrp.UGSubsystem;
 import com.netscape.cmscore.usrgrp.UGSubsystemConfig;
 import com.netscape.cmscore.usrgrp.User;
 import com.netscape.cmsutil.ldap.LDAPUtil;
-import com.netscape.cmsutil.password.IPasswordStore;
+import com.netscape.cmsutil.password.PasswordStore;
 import com.netscape.cmsutil.password.PasswordStoreConfig;
 
 /**
  * @author Endi S. Dewata
  */
-public class SubsystemUserFindCLI extends SubsystemCLI {
+public class SubsystemUserFindCLI extends ServerCommandCLI {
 
     public static Logger logger = LoggerFactory.getLogger(SubsystemUserFindCLI.class);
 
@@ -39,6 +40,8 @@ public class SubsystemUserFindCLI extends SubsystemCLI {
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
 
         Option option = new Option(null, "see-also", true, "Find users linked to a certificate.");
         option.setArgName("subject DN");
@@ -59,12 +62,12 @@ public class SubsystemUserFindCLI extends SubsystemCLI {
 
         UGSubsystemConfig ugConfig = cs.getUGSubsystemConfig();
         LDAPConfig ldapConfig = ugConfig.getLDAPConfig();
-        ldapConfig.putInteger("minConns", 1);
+        ldapConfig.setMinConnections(0);
 
         PKISocketConfig socketConfig = cs.getSocketConfig();
 
         PasswordStoreConfig psc = cs.getPasswordStoreConfig();
-        IPasswordStore passwordStore = IPasswordStore.create(psc);
+        PasswordStore passwordStore = CMS.createPasswordStore(psc);
 
         UGSubsystem ugSubsystem = new UGSubsystem();
 

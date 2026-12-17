@@ -17,6 +17,9 @@
 // --- END COPYRIGHT BLOCK ---
 package com.netscape.cmscore.authentication;
 
+import java.util.Enumeration;
+import java.util.Locale;
+
 import org.dogtagpki.server.authentication.AuthManager;
 import org.dogtagpki.server.authentication.AuthManagerConfig;
 import org.dogtagpki.server.authentication.AuthToken;
@@ -26,6 +29,10 @@ import com.netscape.certsrv.authentication.AuthCredentials;
 import com.netscape.certsrv.authentication.EInvalidCredentials;
 import com.netscape.certsrv.authentication.EMissingCredential;
 import com.netscape.certsrv.base.EBaseException;
+import com.netscape.certsrv.profile.EProfileException;
+import com.netscape.certsrv.property.IDescriptor;
+import com.netscape.cmscore.base.ConfigStore;
+import com.netscape.cmscore.request.Request;
 
 /**
  * This authentication does nothing but just returns an empty authToken.
@@ -34,28 +41,13 @@ import com.netscape.certsrv.base.EBaseException;
  * @author chrisho
  * @version $Revision$, $Date$
  */
-public class NullAuthentication implements AuthManager {
+public class NullAuthentication extends AuthManager {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(NullAuthentication.class);
 
-    /* configuration params to pass to console (none) */
-    protected static String[] mConfigParams = null;
-
     protected static String[] mRequiredCred = {};
-    private String mName = null;
-    private String mImplName = null;
-    private AuthenticationConfig authenticationConfig;
-    private AuthManagerConfig mConfig;
 
     public NullAuthentication() {
-    }
-
-    public AuthenticationConfig getAuthenticationConfig() {
-        return authenticationConfig;
-    }
-
-    public void setAuthenticationConfig(AuthenticationConfig authenticationConfig) {
-        this.authenticationConfig = authenticationConfig;
     }
 
     /**
@@ -69,11 +61,18 @@ public class NullAuthentication implements AuthManager {
      *            authentication subsystem.
      */
     @Override
-    public void init(String name, String implName, AuthManagerConfig config)
+    public void init(
+            AuthenticationConfig authenticationConfig,
+            String name, String implName, AuthManagerConfig config)
             throws EBaseException {
+        this.authenticationConfig = authenticationConfig;
         mName = name;
         mImplName = implName;
         mConfig = config;
+    }
+
+    @Override
+    public void init(ConfigStore config) throws EProfileException {
     }
 
     /**
@@ -86,11 +85,11 @@ public class NullAuthentication implements AuthManager {
      * @return the authentication token (authToken) that contains the following
      *         userdn = [userdn, in case of success]<br>
      *         authMgrName = [authMgrName]<br>
-     * @exception com.netscape.certsrv.base.MissingCredential If either
+     * @exception EMissingCredential If either
      *                "uid" or "pwd" is missing from the given credentials.
-     * @exception com.netscape.certsrv.base.InvalidCredentials If the
+     * @exception EInvalidCredentials If the
      *                the credentials failed to authenticate.
-     * @exception com.netscape.certsrv.base.EBaseException If an internal
+     * @exception EBaseException If an internal
      *                error occurred.
      */
     @Override
@@ -103,20 +102,33 @@ public class NullAuthentication implements AuthManager {
         return authToken;
     }
 
-    /**
-     * gets the name of this authentication manager instance
-     */
     @Override
-    public String getName() {
-        return mName;
+    public void populate(AuthToken token, Request request) throws EProfileException {
     }
 
-    /**
-     * gets the name of the authentication manager plugin
-     */
     @Override
-    public String getImplName() {
-        return mImplName;
+    public String getText(Locale locale) {
+        return null;
+    }
+
+    @Override
+    public Enumeration<String> getValueNames() {
+        return null;
+    }
+
+    @Override
+    public IDescriptor getValueDescriptor(Locale locale, String name) {
+        return null;
+    }
+
+    @Override
+    public boolean isValueWriteable(String name) {
+        return false;
+    }
+
+    @Override
+    public boolean isSSLClientRequired() {
+        return false;
     }
 
     /**
@@ -133,31 +145,9 @@ public class NullAuthentication implements AuthManager {
     }
 
     /**
-     * Get the list of configuration parameter names
-     * required by this authentication manager. In this case, an empty list.
-     *
-     * @return String array of configuration parameters.
-     */
-    @Override
-    public String[] getConfigParams() {
-        return (mConfigParams);
-    }
-
-    /**
      * disconnects the member connection
      */
     @Override
     public void shutdown() {
-    }
-
-    /**
-     * gets the configuration substore used by this authentication
-     * manager
-     *
-     * @return configuration store
-     */
-    @Override
-    public AuthManagerConfig getConfigStore() {
-        return mConfig;
     }
 }

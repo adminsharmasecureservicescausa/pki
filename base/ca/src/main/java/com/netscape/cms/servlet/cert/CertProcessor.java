@@ -27,6 +27,7 @@ import java.util.Map;
 
 import javax.servlet.http.HttpServletRequest;
 
+import org.dogtagpki.server.authentication.AuthManager;
 import org.dogtagpki.server.authentication.AuthToken;
 import org.dogtagpki.server.ca.CAEngine;
 import org.mozilla.jss.netscape.security.x509.X509CertImpl;
@@ -34,7 +35,6 @@ import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 import com.netscape.certsrv.authentication.AuthCredentials;
 import com.netscape.certsrv.authentication.ExternalAuthToken;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.EPropertyNotFound;
 import com.netscape.certsrv.cert.CertEnrollmentRequest;
 import com.netscape.certsrv.logging.ILogger;
 import com.netscape.certsrv.logging.event.CertRequestProcessedEvent;
@@ -44,12 +44,12 @@ import com.netscape.certsrv.profile.ProfileAttribute;
 import com.netscape.certsrv.profile.ProfileInput;
 import com.netscape.certsrv.request.RequestId;
 import com.netscape.certsrv.request.RequestStatus;
-import com.netscape.cms.profile.ProfileAuthenticator;
 import com.netscape.cms.profile.common.Profile;
 import com.netscape.cms.servlet.processors.CAProcessor;
 import com.netscape.cms.tomcat.ExternalPrincipal;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ConfigStore;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.request.Request;
 import com.netscape.cmscore.request.RequestNotifier;
 import com.netscape.cmsutil.ldap.LDAPUtil;
@@ -58,14 +58,14 @@ public class CertProcessor extends CAProcessor {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CertProcessor.class);
 
-    public CertProcessor(String id, Locale locale) throws EPropertyNotFound, EBaseException {
+    public CertProcessor(String id, Locale locale) {
         super(id, locale);
     }
 
     protected void setCredentialsIntoContext(
             HttpServletRequest request,
             AuthCredentials creds,
-            ProfileAuthenticator authenticator,
+            AuthManager authenticator,
             Map<String, String> ctx) {
 
         Enumeration<String> names = authenticator.getValueNames();
@@ -225,6 +225,7 @@ public class CertProcessor extends CAProcessor {
         String errorReason = null;
 
         CAEngine engine = CAEngine.getInstance();
+        Auditor auditor = engine.getAuditor();
 
         for (Request req : reqs) {
             try {
@@ -234,7 +235,7 @@ public class CertProcessor extends CAProcessor {
                 // reset the "auditRequesterID"
                 auditRequesterID = auditRequesterID(req);
 
-                logger.info("CertProcessor: Processing certificate request:");
+                logger.info("CertProcessor: Processing certificate request " + req.getRequestId());
 
                 if (req != null) {
                     Enumeration<String> reqKeys = req.getExtDataKeys();
@@ -242,7 +243,7 @@ public class CertProcessor extends CAProcessor {
                         String reqKey = reqKeys.nextElement();
                         String reqVal = req.getExtDataInString(reqKey);
                         if (reqVal != null) {
-                            logger.info("CertProcessor: - " + reqKey + ": " + reqVal);
+                            logger.debug("CertProcessor: - " + reqKey + ": " + reqVal);
                         }
                     }
                 }
@@ -257,7 +258,7 @@ public class CertProcessor extends CAProcessor {
 
                 if (x509cert != null) {
 
-                    signedAuditLogger.log(CertRequestProcessedEvent.createSuccessEvent(
+                    auditor.log(CertRequestProcessedEvent.createSuccessEvent(
                             auditSubjectID,
                             auditRequesterID,
                             ILogger.SIGNED_AUDIT_ACCEPTANCE,
@@ -292,7 +293,7 @@ public class CertProcessor extends CAProcessor {
                 req.setExtData(Request.ERROR, e.toString());
                 req.setExtData(Request.ERROR_CODE, errorCode);
 
-                signedAuditLogger.log(CertRequestProcessedEvent.createFailureEvent(
+                auditor.log(CertRequestProcessedEvent.createFailureEvent(
                         auditSubjectID,
                         auditRequesterID,
                         ILogger.SIGNED_AUDIT_REJECTION,
@@ -307,7 +308,7 @@ public class CertProcessor extends CAProcessor {
                 req.setExtData(Request.ERROR, errorReason);
                 req.setExtData(Request.ERROR_CODE, errorCode);
 
-                signedAuditLogger.log(CertRequestProcessedEvent.createFailureEvent(
+                auditor.log(CertRequestProcessedEvent.createFailureEvent(
                         auditSubjectID,
                         auditRequesterID,
                         ILogger.SIGNED_AUDIT_REJECTION,
@@ -333,15 +334,19 @@ public class CertProcessor extends CAProcessor {
 
     protected void populateRequests(CertEnrollmentRequest data, boolean isRenewal,
             Locale locale, Date origNotAfter, String origSubjectDN, Request origReq, String profileId,
-            Profile profile, Map<String, String> ctx, ProfileAuthenticator authenticator, AuthToken authToken,
+            Profile profile, Map<String, String> ctx, AuthManager authenticator, AuthToken authToken,
             Request[] reqs) throws Exception {
 
+        int i = 0;
         for (Request req : reqs) {
+
+            logger.info("CertProcessor: Populating request #" + i);
+
             // adding parameters to request
             if (isRenewal) {
                 setInputsIntoRequest(origReq, profile, req, locale);
                 req.setExtData("origNotAfter", BigInteger.valueOf(origNotAfter.getTime()));
-                req.setExtData(ProfileAuthenticator.AUTHENTICATED_NAME, origSubjectDN);
+                req.setExtData(AuthManager.AUTHENTICATED_NAME, origSubjectDN);
                 req.setRequestType("renewal");
             } else {
                 setInputsIntoRequest(data, profile, req);
@@ -356,7 +361,7 @@ public class CertProcessor extends CAProcessor {
                     String uid = authToken.getInString(AuthToken.UID);
                     if (uid == null)
                         uid = "";
-                    logger.debug("CertProcessor: request from RA: " + uid);
+                    logger.debug("CertProcessor: - request from RA: " + uid);
                     req.setExtData(ARG_REQUEST_OWNER, uid);
                 }
             }
@@ -371,24 +376,33 @@ public class CertProcessor extends CAProcessor {
 
             if (setId == null) {
                 // no profile set found
-                logger.error("CertProcessor: no profile policy set found");
+                logger.error("CertProcessor: Missing policy set");
                 throw new EBaseException(CMS.getUserMessage(locale, "CMS_PROFILE_NO_POLICY_SET_FOUND"));
             }
 
-            logger.debug("CertProcessor: profileSetid=" + setId);
+            logger.debug("CertProcessor: - profile set: " + setId);
             req.setExtData(ARG_PROFILE_SET_ID, setId);
             req.setExtData(ARG_PROFILE_REMOTE_HOST, data.getRemoteHost());
             req.setExtData(ARG_PROFILE_REMOTE_ADDR, data.getRemoteAddr());
 
-            logger.debug("CertProcessor: request " + req.getRequestId());
+            logger.debug("CertProcessor: - request: " + req.getRequestId());
 
-            logger.debug("CertProcessor: populating request inputs");
+            logger.debug("CertProcessor: Populating request inputs");
             // give authenticator a chance to populate the request
             if (authenticator != null) {
                 authenticator.populate(authToken, req);
             }
             profile.populateInput(ctx, req);
             profile.populate(req);
+
+            logger.debug("CertProcessor: Request #" + i + ":");
+            for (Enumeration<String> e = req.getExtDataKeys(); e.hasMoreElements(); ) {
+                String name = e.nextElement();
+                String value = req.getExtDataInString(name);
+                logger.debug("CertProcessor: - " + name + ": " + value);
+            }
+
+            i++;
         }
     }
 

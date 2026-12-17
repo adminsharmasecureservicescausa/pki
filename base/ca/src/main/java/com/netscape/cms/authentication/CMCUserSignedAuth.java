@@ -41,8 +41,11 @@ import java.util.Vector;
 import org.dogtagpki.server.authentication.AuthManager;
 import org.dogtagpki.server.authentication.AuthManagerConfig;
 import org.dogtagpki.server.authentication.AuthToken;
+import org.dogtagpki.server.authentication.AuthenticationConfig;
 import org.dogtagpki.server.ca.CAEngine;
 import org.dogtagpki.server.ca.CAEngineConfig;
+import org.dogtagpki.util.cert.CRMFUtil;
+import org.dogtagpki.util.cert.CertUtil;
 import org.mozilla.jss.CryptoManager;
 import org.mozilla.jss.asn1.ANY;
 import org.mozilla.jss.asn1.ASN1Util;
@@ -98,11 +101,9 @@ import com.netscape.certsrv.logging.event.CMCUserSignedRequestSigVerifyEvent;
 import com.netscape.certsrv.profile.EProfileException;
 import com.netscape.certsrv.property.Descriptor;
 import com.netscape.certsrv.property.IDescriptor;
-import com.netscape.cms.logging.Logger;
-import com.netscape.cms.logging.SignedAuditLogger;
-import com.netscape.cms.profile.ProfileAuthenticator;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ConfigStore;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.request.Request;
 import com.netscape.cmsutil.crypto.CryptoUtil;
 
@@ -126,10 +127,9 @@ import com.netscape.cmsutil.crypto.CryptoUtil;
  *
  * @version $Revision$, $Date$
  */
-public class CMCUserSignedAuth implements IExtendedPluginInfo, ProfileAuthenticator {
+public class CMCUserSignedAuth extends AuthManager implements IExtendedPluginInfo {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CMCUserSignedAuth.class);
-    private static Logger signedAuditLogger = SignedAuditLogger.getLogger();
 
     ////////////////////////
     // default parameters //
@@ -145,26 +145,10 @@ public class CMCUserSignedAuth implements IExtendedPluginInfo, ProfileAuthentica
     // IAuthManager parameters //
     /////////////////////////////
 
-    /* authentication plug-in configuration store */
-    private AuthManagerConfig mConfig;
-    private static final String HEADER = "-----BEGIN NEW CERTIFICATE REQUEST-----";
-    private static final String TRAILER = "-----END NEW CERTIFICATE REQUEST-----";
     public static final String TOKEN_CERT_SERIAL = "certSerialToRevoke";
     public static final String REASON_CODE = "reasonCode";
-    /* authentication plug-in name */
-    private String mImplName = null;
-
-    /* authentication plug-in instance name */
-    private String mName = null;
 
     /* authentication plug-in fields */
-
-    /* Holds authentication plug-in fields accepted by this implementation.
-     * This list is passed to the configuration console so configuration
-     * for instances of this implementation can be configured through the
-     * console.
-     */
-    protected static String[] mConfigParams = new String[] {};
 
     /* authentication plug-in values */
 
@@ -226,8 +210,11 @@ public class CMCUserSignedAuth implements IExtendedPluginInfo, ProfileAuthentica
      * @exception EBaseException If an error occurs during initialization.
      */
     @Override
-    public void init(String name, String implName, AuthManagerConfig config)
+    public void init(
+            AuthenticationConfig authenticationConfig,
+            String name, String implName, AuthManagerConfig config)
             throws EBaseException {
+        this.authenticationConfig = authenticationConfig;
         mName = name;
         mImplName = implName;
         mConfig = config;
@@ -261,9 +248,10 @@ public class CMCUserSignedAuth implements IExtendedPluginInfo, ProfileAuthentica
         String msg = "";
         logger.debug(method + "begins");
 
-        CAEngine engine = CAEngine.getInstance();
-        CAEngineConfig cs = engine.getConfig();
+        CAEngine caEngine = (CAEngine) engine;
+        CAEngineConfig cs = caEngine.getConfig();
 
+        Auditor auditor = engine.getAuditor();
         String auditSubjectID = getAuditSubjectID();
         String auditReqType = ILogger.UNIDENTIFIED;
         String requestCertSubject = ILogger.UNIDENTIFIED;
@@ -328,17 +316,7 @@ public class CMCUserSignedAuth implements IExtendedPluginInfo, ProfileAuthentica
             AuthToken authToken = new AuthToken(this);
 
             try {
-                String asciiBASE64Blob;
-
-                int startIndex = cmc.indexOf(HEADER);
-                int endIndex = cmc.indexOf(TRAILER);
-                if (startIndex != -1 && endIndex != -1) {
-                    startIndex = startIndex + HEADER.length();
-                    asciiBASE64Blob = cmc.substring(startIndex, endIndex);
-                } else
-                    asciiBASE64Blob = cmc;
-
-                byte[] cmcBlob = Utils.base64decode(asciiBASE64Blob);
+                byte[] cmcBlob = CertUtil.parseCSR(cmc);
                 ByteArrayInputStream cmcBlobIn = new ByteArrayInputStream(cmcBlob);
 
                 org.mozilla.jss.pkix.cms.ContentInfo cmcReq = (org.mozilla.jss.pkix.cms.ContentInfo) org.mozilla.jss.pkix.cms.ContentInfo
@@ -365,32 +343,31 @@ public class CMCUserSignedAuth implements IExtendedPluginInfo, ProfileAuthentica
                             msg = "userToken null; verifySignerInfo failure";
                             logger.error(method + msg);
                             throw new EBaseException(msg);
+                        }
+                        if (selfSigned) {
+                            logger.debug(method
+                                    + " self-signed cmc request will not have user identification info at this point.");
+                            auditSignerInfo = "selfSigned";
                         } else {
-                            if (selfSigned) {
-                                logger.debug(method
-                                        + " self-signed cmc request will not have user identification info at this point.");
-                                auditSignerInfo = "selfSigned";
-                            } else {
-                                logger.debug(method + "signed with user cert");
-                                userid = userToken.getInString("userid");
-                                uid = userToken.getInString("id");
-                                if (userid == null && uid == null) {
-                                    msg = " verifySignerInfo failure... missing id";
-                                    logger.error(method + msg);
-                                    throw new EBaseException(msg);
-                                }
-                                // reset value of auditSignerInfo
-                                if (uid != null && !uid.equals(ILogger.UNIDENTIFIED)) {
-                                    //logger.debug(method + "setting auditSignerInfo to uid:" + uid.trim());
-                                    //auditSignerInfo = uid.trim();
-                                    auditSubjectID = uid.trim();
-                                    authToken.set(AuthToken.USER_ID, auditSubjectID);
-                                } else if (userid != null && !userid.equals(ILogger.UNIDENTIFIED)) {
-                                    //logger.debug(method + "setting auditSignerInfo to userid:" + userid);
-                                    //auditSignerInfo = userid.trim();
-                                    auditSubjectID = userid.trim();
-                                    authToken.set(AuthToken.USER_ID, auditSubjectID);
-                                }
+                            logger.debug(method + "signed with user cert");
+                            userid = userToken.getInString("userid");
+                            uid = userToken.getInString("id");
+                            if (userid == null && uid == null) {
+                                msg = " verifySignerInfo failure... missing id";
+                                logger.error(method + msg);
+                                throw new EBaseException(msg);
+                            }
+                            // reset value of auditSignerInfo
+                            if (uid != null && !uid.equals(ILogger.UNIDENTIFIED)) {
+                                //logger.debug(method + "setting auditSignerInfo to uid:" + uid.trim());
+                                //auditSignerInfo = uid.trim();
+                                auditSubjectID = uid.trim();
+                                authToken.set(AuthToken.USER_ID, auditSubjectID);
+                            } else if (userid != null && !userid.equals(ILogger.UNIDENTIFIED)) {
+                                //logger.debug(method + "setting auditSignerInfo to userid:" + userid);
+                                //auditSignerInfo = userid.trim();
+                                auditSubjectID = userid.trim();
+                                authToken.set(AuthToken.USER_ID, auditSubjectID);
                             }
                         }
                     } else {
@@ -500,7 +477,7 @@ public class CMCUserSignedAuth implements IExtendedPluginInfo, ProfileAuthentica
                                     // have a chance to capture user identification info
                                     if (issuerANY != null) {
                                         // get CA signing cert
-                                        CertificateAuthority ca = engine.getCA();
+                                        CertificateAuthority ca = caEngine.getCA();
                                         X500Name caName = ca.getX500Name();
 
                                         try {
@@ -696,7 +673,7 @@ public class CMCUserSignedAuth implements IExtendedPluginInfo, ProfileAuthentica
                                 certInfoArray[i] = certInfo;
 
                                 if (selfSigned) {
-                                    selfsign_skiExtn = (SubjectKeyIdentifierExtension) CryptoUtil
+                                    selfsign_skiExtn = (SubjectKeyIdentifierExtension) CRMFUtil
                                             .getExtensionFromCertTemplate(template, PKIXExtensions.SubjectKey_Id);
                                     if (selfsign_skiExtn != null) {
                                         logger.debug(method +
@@ -721,7 +698,7 @@ public class CMCUserSignedAuth implements IExtendedPluginInfo, ProfileAuthentica
                                     } else if (alg.equals("EC")) {
                                         logger.debug(method + "signing key alg=EC");
                                         keyType = PrivateKey.EC;
-                                        X509Key pubKey = CryptoUtil.getX509KeyFromCRMFMsg(crm);
+                                        X509Key pubKey = CRMFUtil.getX509KeyFromCRMFMsg(crm);
                                         logger.debug(method + "got X509Key ");
                                         publicKeyData = (pubKey).getEncoded();
                                         selfsign_pubK = PK11ECPublicKey.fromSPKI(/*keyType,*/ publicKeyData);
@@ -763,7 +740,7 @@ public class CMCUserSignedAuth implements IExtendedPluginInfo, ProfileAuthentica
             if (authToken.get(AuthManager.CRED_CMC_SIGNING_CERT) != null ||
                     authToken.get(AuthManager.CRED_CMC_SELF_SIGNED) != null) {
 
-                signedAuditLogger.log(
+                auditor.log(
                         CMCUserSignedRequestSigVerifyEvent.createSuccessEvent(
                         getAuditSubjectID(),
                         auditReqType,
@@ -785,7 +762,7 @@ public class CMCUserSignedAuth implements IExtendedPluginInfo, ProfileAuthentica
         } catch (EInvalidCredentials eAudit2) {
             logger.error(method + eAudit2.getMessage(), eAudit2);
 
-            signedAuditLogger.log(
+            auditor.log(
                     CMCUserSignedRequestSigVerifyEvent.createFailureEvent(
                     getAuditSubjectID(),
                     auditReqType,
@@ -798,7 +775,7 @@ public class CMCUserSignedAuth implements IExtendedPluginInfo, ProfileAuthentica
         } catch (EBaseException eAudit3) {
             logger.error(method + eAudit3.getMessage(), eAudit3);
 
-            signedAuditLogger.log(
+            auditor.log(
                     CMCUserSignedRequestSigVerifyEvent.createFailureEvent(
                     getAuditSubjectID(),
                     auditReqType,
@@ -811,7 +788,7 @@ public class CMCUserSignedAuth implements IExtendedPluginInfo, ProfileAuthentica
         } catch (Exception eAudit4) {
             logger.error(method + eAudit4.getMessage(), eAudit4);
 
-            signedAuditLogger.log(
+            auditor.log(
                     CMCUserSignedRequestSigVerifyEvent.createFailureEvent(
                     getAuditSubjectID(),
                     auditReqType,
@@ -858,47 +835,6 @@ public class CMCUserSignedAuth implements IExtendedPluginInfo, ProfileAuthentica
             logger.error(method + e.getMessage(), e);
             throw new EBaseException(method + e.toString());
         }
-    }
-
-    /**
-     * Returns a list of configuration parameter names.
-     * The list is passed to the configuration console so instances of
-     * this implementation can be configured through the console.
-     * <p>
-     *
-     * @return String array of configuration parameter names.
-     */
-    @Override
-    public String[] getConfigParams() {
-        return (mConfigParams);
-    }
-
-    /**
-     * gets the configuration substore used by this authentication
-     * plug-in
-     * <p>
-     *
-     * @return configuration store
-     */
-    @Override
-    public AuthManagerConfig getConfigStore() {
-        return mConfig;
-    }
-
-    /**
-     * gets the plug-in name of this authentication plug-in.
-     */
-    @Override
-    public String getImplName() {
-        return mImplName;
-    }
-
-    /**
-     * gets the name of this authentication plug-in instance
-     */
-    @Override
-    public String getName() {
-        return mName;
     }
 
     /**
@@ -962,8 +898,8 @@ public class CMCUserSignedAuth implements IExtendedPluginInfo, ProfileAuthentica
         String msg = "";
         logger.debug(method + "begins");
 
-        CAEngine engine = CAEngine.getInstance();
-        CAEngineConfig cs = engine.getConfig();
+        CAEngine caEngine = (CAEngine) engine;
+        CAEngineConfig cs = caEngine.getConfig();
 
         EncapsulatedContentInfo ci = cmcFullReq.getContentInfo();
         OBJECT_IDENTIFIER id = ci.getContentType();
@@ -1074,9 +1010,6 @@ public class CMCUserSignedAuth implements IExtendedPluginInfo, ProfileAuthentica
                                 throw new EMissingCredential(
                                         CMS.getUserMessage("CMS_AUTHENTICATION_NO_CERT"));
                             }
-                            org.mozilla.jss.netscape.security.x509.X500Name clientPrincipal =
-                                    (X500Name) clientCert.getSubjectDN();
-
                             org.mozilla.jss.netscape.security.x509.X500Name cmcPrincipal =
                                     (X500Name) x509Certs[0].getSubjectDN();
 
@@ -1087,15 +1020,39 @@ public class CMCUserSignedAuth implements IExtendedPluginInfo, ProfileAuthentica
                             auditContext.put(SessionContext.CMC_SIGNER_INFO,
                                 cmcPrincipal.toString());
 
+                            // Bind the CMC signer to the authenticated TLS client
+                            // certificate by comparing the full encoded certificates.
+                            byte[] clientCertDER;
+                            try {
+                                clientCertDER = clientCert.getEncoded();
+                            } catch (java.security.cert.CertificateEncodingException e) {
+                                msg = "unable to encode SSL client certificate for comparison: " + e.getMessage();
+                                logger.error(method + msg, e);
+                                s.close();
+                                throw new EInvalidCredentials(
+                                        CMS.getUserMessage("CMS_AUTHENTICATION_INVALID_CREDENTIAL") + ":" + msg);
+                            }
+
+                            byte[] signerCertDER;
+                            try {
+                                signerCertDER = x509Certs[0].getEncoded();
+                            } catch (java.security.cert.CertificateEncodingException e) {
+                                msg = "unable to encode CMC signer certificate for comparison: " + e.getMessage();
+                                logger.error(method + msg, e);
+                                s.close();
+                                throw new EInvalidCredentials(
+                                        CMS.getUserMessage("CMS_AUTHENTICATION_INVALID_CREDENTIAL") + ":" + msg);
+                            }
+
                             // check ssl client cert against cmc signer
-                            if (!clientPrincipal.equals(cmcPrincipal)) {
-                                msg = "SSL client authentication certificate and CMC signer do not match";
+                            if (java.util.Arrays.equals(clientCertDER, signerCertDER)) {
+                                logger.debug(method + "ssl client cert and cmc signer cert match");
+                            } else {
+                                msg = "SSL client authentication certificate and CMC signer certificate do not match";
                                 logger.error(method + msg);
                                 s.close();
                                 throw new EInvalidCredentials(
                                         CMS.getUserMessage("CMS_AUTHENTICATION_INVALID_CREDENTIAL") + ":" + msg);
-                            } else {
-                                logger.debug(method + "ssl client cert principal and cmc signer principal match");
                             }
 
                             PublicKey signKey = cert.getPublicKey();
@@ -1175,11 +1132,10 @@ public class CMCUserSignedAuth implements IExtendedPluginInfo, ProfileAuthentica
                         s.close();
                         return tempToken;
 
-                    } else {
-                        msg = "no certificate found in cmcFullReq";
-                        logger.error(method + msg);
-                        throw new EMissingCredential(msg);
                     }
+                    msg = "no certificate found in cmcFullReq";
+                    logger.error(method + msg);
+                    throw new EMissingCredential(msg);
                 } else if (sid.getType().equals(SignerIdentifier.SUBJECT_KEY_IDENTIFIER)) {
                     logger.debug(method + "SignerIdentifier type: SUBJECT_KEY_IDENTIFIER");
                     logger.debug(method + "selfSigned is true");
@@ -1285,7 +1241,7 @@ public class CMCUserSignedAuth implements IExtendedPluginInfo, ProfileAuthentica
         String method = "CMCUserSignedAuth: populate: ";
         String authenticatedDN = token.getInString(AuthToken.TOKEN_AUTHENTICATED_CERT_SUBJECT);
         if (authenticatedDN != null) {
-            request.setExtData(ProfileAuthenticator.AUTHENTICATED_NAME,
+            request.setExtData(AuthManager.AUTHENTICATED_NAME,
                     authenticatedDN);
             logger.debug(method + "AuthToken.TOKEN_AUTHENTICATED_CERT_SUBJECT is: "+
                     authenticatedDN);

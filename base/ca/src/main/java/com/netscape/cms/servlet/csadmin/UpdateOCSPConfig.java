@@ -23,6 +23,8 @@ import java.util.Locale;
 
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
@@ -44,12 +46,26 @@ import com.netscape.cms.servlet.base.UserInfo;
 import com.netscape.cms.servlet.common.CMSRequest;
 import com.netscape.cms.servlet.common.ICMSTemplateFiller;
 import com.netscape.cmscore.apps.CMS;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.usrgrp.Group;
 import com.netscape.cmscore.usrgrp.UGSubsystem;
 import com.netscape.cmscore.usrgrp.User;
 import com.netscape.cmsutil.crypto.CryptoUtil;
 import com.netscape.cmsutil.json.JSONObject;
 
+@WebServlet(
+        name = "caUpdateOCSPConfig",
+        urlPatterns = "/ee/ca/updateOCSPConfig",
+        initParams = {
+                @WebInitParam(name="GetClientCert", value="false"),
+                @WebInitParam(name="authority",     value="ca"),
+                @WebInitParam(name="ID",            value="caUpdateOCSPConfig"),
+                @WebInitParam(name="interface",     value="ee"),
+                @WebInitParam(name="AuthMgr",       value="TokenAuth"),
+                @WebInitParam(name="AuthzMgr",      value="BasicAclAuthz"),
+                @WebInitParam(name="resourceID",    value="certServer.admin.ocsp"),
+        }
+)
 public class UpdateOCSPConfig extends CMSServlet {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(UpdateOCSPConfig.class);
@@ -163,6 +179,7 @@ public class UpdateOCSPConfig extends CMSServlet {
         String fullName = "OCSP " + ocsphost + " " + ocspport;
         logger.info("UpdateOCSPConfig: Adding " + uid + " user");
 
+        Auditor auditor = engine.getAuditor();
         String auditSubjectID = auditSubjectID();
         String auditParams = "Scope;;users+Operation;;OP_ADD+source;;UpdateOCSPConfig" +
                 "+Resource;;" + uid +
@@ -181,7 +198,7 @@ public class UpdateOCSPConfig extends CMSServlet {
 
             ugSubsystem.addUser(user);
 
-            signedAuditLogger.log(new ConfigRoleEvent(
+            auditor.log(new ConfigRoleEvent(
                                auditSubjectID,
                                ILogger.SUCCESS,
                                auditParams));
@@ -193,7 +210,7 @@ public class UpdateOCSPConfig extends CMSServlet {
             String message = "Unable to add " + uid + " user: " + e.getMessage();
             logger.error("UpdateOCSPConfig: " + message, e);
 
-            signedAuditLogger.log(new ConfigRoleEvent(
+            auditor.log(new ConfigRoleEvent(
                                auditSubjectID,
                                ILogger.FAILURE,
                                auditParams));
@@ -214,7 +231,7 @@ public class UpdateOCSPConfig extends CMSServlet {
             X509CertImpl certImpl = new X509CertImpl(binCert);
             ugSubsystem.addUserCert(uid, certImpl);
 
-            signedAuditLogger.log(new ConfigRoleEvent(
+            auditor.log(new ConfigRoleEvent(
                                auditSubjectID,
                                ILogger.SUCCESS,
                                auditParams));
@@ -226,7 +243,7 @@ public class UpdateOCSPConfig extends CMSServlet {
             String message = "Unable to add cert for " + uid + " user: " + e.getMessage();
             logger.error("UpdateOCSPConfig: " + message, e);
 
-            signedAuditLogger.log(new ConfigRoleEvent(
+            auditor.log(new ConfigRoleEvent(
                                auditSubjectID,
                                ILogger.FAILURE,
                                auditParams));
@@ -259,7 +276,7 @@ public class UpdateOCSPConfig extends CMSServlet {
                 group.addMemberName(uid);
                 ugSubsystem.modifyGroup(group);
 
-                signedAuditLogger.log(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                                auditSubjectID,
                                ILogger.SUCCESS,
                                auditParams));
@@ -272,7 +289,7 @@ public class UpdateOCSPConfig extends CMSServlet {
             String message = "Unable to add " + uid + " user into " + groupName + ": " + e.getMessage();
             logger.error("UpdateOCSPConfig: " + message, e);
 
-            signedAuditLogger.log(new ConfigRoleEvent(
+            auditor.log(new ConfigRoleEvent(
                                auditSubjectID,
                                ILogger.FAILURE,
                                auditParams));

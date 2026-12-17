@@ -69,15 +69,14 @@ import com.netscape.certsrv.profile.EProfileException;
 import com.netscape.certsrv.profile.ERejectException;
 import com.netscape.certsrv.request.RequestId;
 import com.netscape.certsrv.request.RequestStatus;
-import com.netscape.cms.logging.Logger;
-import com.netscape.cms.logging.SignedAuditLogger;
-import com.netscape.cms.profile.ProfileAuthenticator;
 import com.netscape.cms.profile.common.Profile;
 import com.netscape.cms.profile.common.ProfileInput;
 import com.netscape.cms.servlet.common.CMCOutputTemplate;
 import com.netscape.cms.servlet.common.CMSRequest;
 import com.netscape.cms.servlet.common.CMSTemplate;
 import com.netscape.cmscore.apps.CMS;
+import com.netscape.cmscore.apps.CMSEngine;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.profile.ProfileSubsystem;
 import com.netscape.cmscore.request.Request;
 import com.netscape.cmscore.request.RequestNotifier;
@@ -90,7 +89,7 @@ import com.netscape.cmscore.request.RequestNotifier;
 public class ProfileSubmitCMCServlet extends ProfileServlet {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(ProfileSubmitCMCServlet.class);
-    private static Logger signedAuditLogger = SignedAuditLogger.getLogger();
+
     private static final long serialVersionUID = -8017841111435988197L;
     private static final String PROP_PROFILE_ID = "profileId";
 
@@ -142,7 +141,7 @@ public class ProfileSubmitCMCServlet extends ProfileServlet {
 
     }
 
-    private void setCredentialsIntoContext(HttpServletRequest request, ProfileAuthenticator authenticator,
+    private void setCredentialsIntoContext(HttpServletRequest request, AuthManager authenticator,
             Map<String, String> ctx) {
         Enumeration<String> authIds = authenticator.getValueNames();
 
@@ -157,9 +156,32 @@ public class ProfileSubmitCMCServlet extends ProfileServlet {
         }
     }
 
-    public AuthToken authenticate(ProfileAuthenticator authenticator,
+    public AuthToken authenticate(AuthManager authenticator,
             HttpServletRequest request) throws EBaseException {
         String method = "ProfileSubmitCMCServlet: authenticate: ";
+
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
+
+        // For EST-forwarded CMC requests, capture EST headers and store in session context
+        String estRequestHeader = request.getHeader("pki-est-request");
+        if (estRequestHeader != null && !estRequestHeader.isEmpty()) {
+            logger.debug(method + "Found pki-est-request header, this is an EST request");
+            SessionContext sc = SessionContext.getExistingContext();
+            if (sc != null) {
+                sc.put("pki-est-request", estRequestHeader);
+            }
+        }
+
+        String estClientCertHeader = request.getHeader("pki-est-client-cert");
+        if (estClientCertHeader != null && !estClientCertHeader.isEmpty()) {
+            logger.debug(method + "Found pki-est-client-cert header, storing in session context");
+            SessionContext sc = SessionContext.getExistingContext();
+            if (sc != null) {
+                sc.put("pki-est-client-cert", estClientCertHeader);
+            }
+        }
+
         AuthCredentials credentials = new AuthCredentials();
 
         // build credential
@@ -203,7 +225,7 @@ public class ProfileSubmitCMCServlet extends ProfileServlet {
 
             if (!auditSubjectID.equals(ILogger.UNIDENTIFIED) &&
                     !auditSubjectID.equals(ILogger.NONROLEUSER)) {
-                audit(AuthEvent.createSuccessEvent(
+                auditor.log(AuthEvent.createSuccessEvent(
                         auditSubjectID,
                         authMgrID));
             }
@@ -215,7 +237,7 @@ public class ProfileSubmitCMCServlet extends ProfileServlet {
                 attempted_auditSubjectID =
                         (String) sc.get(SessionContext.USER_ID);
             }
-            audit(AuthEvent.createFailureEvent(
+            auditor.log(AuthEvent.createFailureEvent(
                     auditSubjectID,
                     authMgrID,
                     attempted_auditSubjectID));
@@ -270,10 +292,23 @@ public class ProfileSubmitCMCServlet extends ProfileServlet {
         HttpServletRequest request = cmsReq.getHttpReq();
         HttpServletResponse response = cmsReq.getHttpResp();
 
+        // For EST-forwarded CMC requests, capture EST headers and store in session context
+        // Do this early so it's available for all error responses
+        String estRequestHeader = request.getHeader("pki-est-request");
+        if (estRequestHeader != null && !estRequestHeader.isEmpty()) {
+            SessionContext sc = SessionContext.getContext();
+            sc.put("pki-est-request", estRequestHeader);
+        }
+
+        String estClientCertHeader = request.getHeader("pki-est-client-cert");
+        if (estClientCertHeader != null && !estClientCertHeader.isEmpty()) {
+            SessionContext sc = SessionContext.getContext();
+            sc.put("pki-est-client-cert", estClientCertHeader);
+        }
+
         Locale locale = getLocale(request);
-        String cert_request_type =
-                mServletConfig.getInitParameter("cert_request_type");
-        String outputFormat = mServletConfig.getInitParameter("outputFormat");
+        String cert_request_type = servletConfig.getInitParameter("cert_request_type");
+        String outputFormat = servletConfig.getInitParameter("outputFormat");
 
         int reqlen = request.getContentLength();
         InputStream is = null;
@@ -332,6 +367,7 @@ public class ProfileSubmitCMCServlet extends ProfileServlet {
 
         CAEngine engine = CAEngine.getInstance();
         ProfileSubsystem ps = engine.getProfileSubsystem();
+        Auditor auditor = engine.getAuditor();
 
         if (ps == null) {
             logger.warn("ProfileSubmitCMCServlet: ProfileSubsystem not found");
@@ -365,6 +401,7 @@ public class ProfileSubmitCMCServlet extends ProfileServlet {
                     profileId + " " + e.getMessage(), e);
         }
         if (profile == null) {
+            logger.warn("ProfileSubmitCMCServlet: profile not found profileId " + profileId);
             CMCOutputTemplate template = new CMCOutputTemplate();
             SEQUENCE seq = new SEQUENCE();
             seq.addElement(new INTEGER(0));
@@ -400,7 +437,7 @@ public class ProfileSubmitCMCServlet extends ProfileServlet {
             ctx.put("cert_request", Utils.normalizeString(requestB64));
         }
         // passing auths into context
-        ProfileAuthenticator authenticator = null;
+        AuthManager authenticator = null;
 
         try {
             authenticator = ps.getProfileAuthenticator(profile);
@@ -468,12 +505,12 @@ public class ProfileSubmitCMCServlet extends ProfileServlet {
                     logger.warn("ProfileSubmitCMCServlet authorization failure: " + e.getMessage(), e);
                 }
 
-                // CMCAuth should pair with additional authz check as it counts
-                // as pre-approved
+                // CMCAuth should pair with additional authz check as it counts as pre-approved.
+                // CMCAuthForEST uses constraint-based authorization instead (see RAHeaderClientCertSubjectNameConstraint).
                 String authMgrID = authenticator.getName();
                 if (authMgrID.equals("CMCAuth")) {
                     authzToken = null; // reset authzToken
-                    logger.debug("ProfileSubmitCMCServlet CMCAuth requires additional authz check");
+                    logger.debug("ProfileSubmitCMCServlet " + authMgrID + " requires additional authz check");
                     try {
                         authzToken = authorize(mAclMethod, authToken,
                                 "certServer.ca.certrequests", "execute");
@@ -504,7 +541,7 @@ public class ProfileSubmitCMCServlet extends ProfileServlet {
                 auditSubjectID,
                 ILogger.SUCCESS,
                 Utils.normalizeString(requestB64));
-        signedAuditLogger.log(auditMessage);
+        auditor.log(auditMessage);
 
         Request[] reqs = null;
 
@@ -623,7 +660,7 @@ public class ProfileSubmitCMCServlet extends ProfileServlet {
         }
 
         if (errorReason != null) {
-            audit(CertRequestProcessedEvent.createFailureEvent(
+            auditor.log(CertRequestProcessedEvent.createFailureEvent(
                         auditSubjectID,
                         auditRequesterID,
                         ILogger.SIGNED_AUDIT_REJECTION,
@@ -674,27 +711,26 @@ public class ProfileSubmitCMCServlet extends ProfileServlet {
                 logger.debug("ProfileSubmitCMCServlet: revocation request");
                 isRevoke = true;
             } else {
-            provedReq = requestRepository.readRequest(new RequestId(reqID.toString()));
-            if (provedReq == null) {
+                provedReq = requestRepository.readRequest(new RequestId(reqID.toString()));
+                if (provedReq == null) {
 
-                Integer nums = (Integer) (context.get("numOfControls"));
-                CMCOutputTemplate template = new CMCOutputTemplate();
-                // if there is only one control GetCert, then simple response
-                // must be returned.
-                if (nums != null && nums.intValue() == 1) {
-                    TaggedAttribute attr1 = (TaggedAttribute) (context.get(OBJECT_IDENTIFIER.id_cmc_getCert));
-                    if (attr1 != null) {
-                        template.createSimpleResponse(response, reqs);
+                    Integer nums = (Integer) (context.get("numOfControls"));
+                    CMCOutputTemplate template = new CMCOutputTemplate();
+                    // if there is only one control GetCert, then simple response
+                    // must be returned.
+                    if (nums != null && nums.intValue() == 1) {
+                        TaggedAttribute attr1 = (TaggedAttribute) (context.get(OBJECT_IDENTIFIER.id_cmc_getCert));
+                        if (attr1 != null) {
+                            template.createSimpleResponse(response, reqs);
+                        } else
+                            template.createFullResponse(response, reqs,
+                                    cert_request_type, null);
                     } else
                         template.createFullResponse(response, reqs,
                                 cert_request_type, null);
-                } else
-                    template.createFullResponse(response, reqs,
-                            cert_request_type, null);
-                return;
-            } else {
+                    return;
+                }
                 logger.debug("ProfileSubmitCMCServlet: provedReq not null");
-            }
             }
         }
 
@@ -842,7 +878,7 @@ public class ProfileSubmitCMCServlet extends ProfileServlet {
             }
 
             if (errorReason != null) {
-                audit(CertRequestProcessedEvent.createFailureEvent(
+                auditor.log(CertRequestProcessedEvent.createFailureEvent(
                         auditSubjectID,
                         auditRequesterID,
                         ILogger.SIGNED_AUDIT_REJECTION,
@@ -883,7 +919,7 @@ public class ProfileSubmitCMCServlet extends ProfileServlet {
 
                     if (x509cert != null) {
 
-                        audit(CertRequestProcessedEvent.createSuccessEvent(
+                        auditor.log(CertRequestProcessedEvent.createSuccessEvent(
                                     auditSubjectID,
                                     auditRequesterID,
                                     ILogger.SIGNED_AUDIT_ACCEPTANCE,
@@ -950,7 +986,7 @@ public class ProfileSubmitCMCServlet extends ProfileServlet {
                 if (errorCode != null) {
                     if (errorCode.equals("1")) {
 
-                        audit(CertRequestProcessedEvent.createFailureEvent(
+                        auditor.log(CertRequestProcessedEvent.createFailureEvent(
                                     auditSubjectID,
                                     auditRequesterID,
                                     ILogger.SIGNED_AUDIT_REJECTION,
@@ -962,7 +998,7 @@ public class ProfileSubmitCMCServlet extends ProfileServlet {
                         // deferred for manual acceptance/cancellation/rejection
                     } else if (errorCode.equals("3")) {
 
-                        audit(CertRequestProcessedEvent.createFailureEvent(
+                        auditor.log(CertRequestProcessedEvent.createFailureEvent(
                                     auditSubjectID,
                                     auditRequesterID,
                                     ILogger.SIGNED_AUDIT_REJECTION,
@@ -991,7 +1027,7 @@ public class ProfileSubmitCMCServlet extends ProfileServlet {
 
                     if (x509cert != null) {
 
-                        audit(CertRequestProcessedEvent.createSuccessEvent(
+                        auditor.log(CertRequestProcessedEvent.createSuccessEvent(
                                 auditSubjectID,
                                 auditRequesterID,
                                 ILogger.SIGNED_AUDIT_ACCEPTANCE,
@@ -1022,7 +1058,7 @@ public class ProfileSubmitCMCServlet extends ProfileServlet {
                     error_codes[0] = Integer.parseInt(errorCode);
                     engine.getRequestRepository().updateRequest(provedReq);
                     logger.warn("ProfileSubmitCMCServlet: provedReq updateRequest");
-                    audit(CertRequestProcessedEvent.createFailureEvent(
+                    auditor.log(CertRequestProcessedEvent.createFailureEvent(
                                 auditSubjectID,
                                 auditRequesterID,
                                 ILogger.SIGNED_AUDIT_REJECTION,
@@ -1093,8 +1129,30 @@ public class ProfileSubmitCMCServlet extends ProfileServlet {
                         return;
                     }
                 }
-                template.createFullResponse(response, reqs, cert_request_type,
-                        error_codes);
+
+                // Check if simple response is allowed for successful enrollments
+                // Per RFC 5272, Simple PKI Response can be used "if the enrollment
+                // was successful and only certificates are returned"
+                boolean simpleResponseOnSuccess = engine.getConfig().getBoolean("cmc.response.useSimpleOnSuccess", false);
+
+                // Check if all requests succeeded (error_codes all 0)
+                boolean allSuccess = true;
+                if (error_codes != null) {
+                    for (int i = 0; i < error_codes.length; i++) {
+                        if (error_codes[i] != 0) {
+                            allSuccess = false;
+                            break;
+                        }
+                    }
+                }
+
+                if (simpleResponseOnSuccess && allSuccess) {
+                    logger.debug("ProfileSubmitCMCServlet: Using Simple PKI Response for successful enrollment (cmc.response.useSimpleOnSuccess=true)");
+                    template.createSimpleResponse(response, reqs);
+                } else {
+                    template.createFullResponse(response, reqs, cert_request_type,
+                            error_codes);
+                }
             }
 
         } catch (Exception e) {

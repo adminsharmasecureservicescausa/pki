@@ -43,6 +43,7 @@ import com.netscape.certsrv.profile.EProfileException;
 import com.netscape.certsrv.property.Descriptor;
 import com.netscape.certsrv.property.EPropertyException;
 import com.netscape.certsrv.property.IDescriptor;
+import com.netscape.cms.profile.common.PolicyDefaultConfig;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.request.Request;
@@ -120,7 +121,7 @@ public class CertificatePoliciesExtDefault extends EnrollExtDefault {
     }
 
     @Override
-    public void init(CAEngineConfig engineConfig, ConfigStore config) throws EProfileException {
+    public void init(CAEngineConfig engineConfig, PolicyDefaultConfig config) throws EProfileException {
         super.init(engineConfig, config);
         refreshConfigAndValueNames();
     }
@@ -342,7 +343,7 @@ public class CertificatePoliciesExtDefault extends EnrollExtDefault {
                                         + i + SEPARATOR + CONFIG_PREFIX1 + j + SEPARATOR
                                         + CONFIG_USERNOTICE_TEXT);
                                 org.mozilla.jss.netscape.security.x509.PolicyQualifierInfo qualifierInfo = createUserNotice(orgName,
-                                        explicitText, noticenumbers);
+                                        noticenumbers, explicitText);
                                 if (qualifierInfo != null)
                                     policyQualifiers.add(qualifierInfo);
                             }
@@ -399,11 +400,7 @@ public class CertificatePoliciesExtDefault extends EnrollExtDefault {
             if (ext == null) {
                 return null;
             }
-            if (ext.isCritical()) {
-                return "true";
-            } else {
-                return "false";
-            }
+            return ext.isCritical() ? "true" : "false";
         } else if (name.equals(VAL_POLICY_QUALIFIERS)) {
             ext = (CertificatePoliciesExtension)
                     getExtension(PKIXExtensions.CertificatePolicies_Id.toString(),
@@ -650,7 +647,7 @@ public class CertificatePoliciesExtDefault extends EnrollExtDefault {
             int num = getNumPolicies();
             logger.info("CertificatePoliciesExtension: policies: " + num);
 
-            ConfigStore config = getConfigStore();
+            PolicyDefaultConfig config = getConfigStore();
 
             for (int i = 0; i < num; i++) {
 
@@ -706,7 +703,7 @@ public class CertificatePoliciesExtDefault extends EnrollExtDefault {
                             String explicitText = substore1.getString(CONFIG_USERNOTICE_TEXT);
 
                             PolicyQualifierInfo qualifierInfo = createUserNotice(orgName,
-                                    explicitText, noticenumbers);
+                                    noticenumbers, explicitText);
 
                             if (qualifierInfo != null) {
                                 policyQualifiers.add(qualifierInfo);

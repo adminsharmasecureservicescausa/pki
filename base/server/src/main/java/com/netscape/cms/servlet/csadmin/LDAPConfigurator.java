@@ -47,11 +47,13 @@ import netscape.ldap.LDAPModification;
 import netscape.ldap.LDAPSearchConstraints;
 import netscape.ldap.LDAPSearchResults;
 import netscape.ldap.LDAPv3;
+import netscape.ldap.util.DN;
 import netscape.ldap.util.LDIF;
 import netscape.ldap.util.LDIFAttributeContent;
 import netscape.ldap.util.LDIFContent;
 import netscape.ldap.util.LDIFModifyContent;
 import netscape.ldap.util.LDIFRecord;
+import netscape.ldap.util.RDN;
 
 public class LDAPConfigurator {
 
@@ -68,10 +70,14 @@ public class LDAPConfigurator {
         this.config = config;
 
         String baseDN = config.getBaseDN();
-        params.put("rootSuffix", baseDN);
+        if (baseDN != null) {
+            params.put("rootSuffix", baseDN);
+        }
 
         String database = config.getDatabase();
-        params.put("database", database);
+        if (database != null) {
+            params.put("database", database);
+        }
     }
 
     public LDAPConfigurator(LDAPConnection connection, LDAPConfig config, String instanceID) throws Exception {
@@ -89,8 +95,12 @@ public class LDAPConfigurator {
         return params;
     }
 
-    public void initDatabase() throws Exception {
-        logger.info("Initialize database");
+    public void setParam(String name, String value) {
+        params.put(name, value);
+    }
+
+    public void configureServer() throws Exception {
+        logger.info("Configuring DS server");
         importLDIF("/usr/share/pki/server/database/ds/config.ldif", true);
     }
 
@@ -225,13 +235,23 @@ public class LDAPConfigurator {
             if (e.getLDAPResultCode() == LDAPException.NO_SUCH_OBJECT) {
                 logger.info("Entry not found: " + dn);
                 return null;
-
-            } else {
-                String message = "Unable to get " + dn + ": " + e;
-                logger.error(message);
-                throw new Exception(message, e);
             }
+            String message = "Unable to get " + dn + ": " + e;
+            logger.error(message);
+            throw new Exception(message, e);
         }
+    }
+
+    public void createEntry(String dn, String[] objectClasses) throws Exception {
+
+        logger.info("Adding " + dn);
+
+        LDAPAttributeSet attrs = new LDAPAttributeSet();
+        attrs.add(new LDAPAttribute("objectClass", objectClasses));
+
+        LDAPEntry entry = new LDAPEntry(dn, attrs);
+
+        connection.add(entry);
     }
 
     public void validateDatabaseOwnership(String database, String baseDN) throws Exception {
@@ -292,6 +312,44 @@ public class LDAPConfigurator {
             }
         }
     }
+    
+    public void deleteAttribute(String dn, String attribute, String value) throws Exception {
+        try {
+            logger.info("Deleting attribute {} from {} with value: {}",attribute, dn, value);
+            LDAPAttribute attr = new LDAPAttribute(attribute, value);
+            LDAPModification mod = new LDAPModification(LDAPModification.DELETE, attr);
+            connection.modify(dn, mod);
+        } catch (LDAPException e) {
+
+            if (e.getLDAPResultCode() == LDAPException.NO_SUCH_OBJECT) {
+                logger.info("Entry not found: " + dn);
+
+            } else {
+                String message = "Unable to delete " + dn + ": " + e;
+                logger.error(message);
+                throw new Exception(message, e);
+            }
+        }
+    }
+
+    public void addAttribute(String dn, String attribute, String value) throws Exception {
+        try {
+            logger.info("Adding attribute {} in {} with value: {}",attribute, dn, value);
+            LDAPAttribute attr = new LDAPAttribute(attribute, value);
+            LDAPModification mod = new LDAPModification(LDAPModification.ADD, attr);
+            connection.modify(dn, mod);
+        } catch (LDAPException e) {
+
+            if (e.getLDAPResultCode() == LDAPException.NO_SUCH_OBJECT) {
+                logger.info("Entry not found: " + dn);
+
+            } else {
+                String message = "Unable to delete " + dn + ": " + e;
+                logger.error(message);
+                throw new Exception(message, e);
+            }
+        }
+    }
 
     public void waitForTask(String dn) throws Exception {
 
@@ -335,7 +393,7 @@ public class LDAPConfigurator {
         logger.info("Task " + dn + " complete");
     }
 
-    public void createDatabaseEntry(String databaseDN, String database, String baseDN) throws Exception {
+    public void createBackendEntry(String databaseDN, String database, String baseDN) throws Exception {
 
         logger.info("Adding " + databaseDN);
 
@@ -674,10 +732,13 @@ public class LDAPConfigurator {
         }
     }
 
-    public void createReplicationManager(String bindUser, String pwd) throws Exception {
+    public void createReplicationManager(String bindDN, String pwd) throws Exception {
 
-        String dn = "cn=" + LDAPUtil.escapeRDNValue(bindUser) + ",ou=csusers,cn=config";
-        logger.info("Adding " + dn);
+        logger.info("Adding " + bindDN);
+        DN dn = new DN(bindDN);
+        List<RDN> rdns = dn.getRDNs();
+        RDN cn = rdns.get(0);
+        String bindUser = cn.getValues()[0];
 
         LDAPAttributeSet attrs = new LDAPAttributeSet();
         attrs.add(new LDAPAttribute("objectclass", "top"));
@@ -686,7 +747,7 @@ public class LDAPConfigurator {
         attrs.add(new LDAPAttribute("cn", bindUser));
         attrs.add(new LDAPAttribute("sn", "manager"));
 
-        LDAPEntry entry = new LDAPEntry(dn, attrs);
+        LDAPEntry entry = new LDAPEntry(bindDN, attrs);
 
         try {
             connection.add(entry);
@@ -695,29 +756,29 @@ public class LDAPConfigurator {
 
         } catch (LDAPException e) {
             if (e.getLDAPResultCode() != LDAPException.ENTRY_ALREADY_EXISTS) {
-                logger.error("Unable to add " + dn + ": " + e.getMessage(), e);
+                logger.error("Unable to add " + bindDN + ": " + e.getMessage(), e);
                 throw e;
             }
-            logger.warn("Replication manager already exists: " + dn);
+            logger.warn("Replication manager already exists: " + bindDN);
         }
 
-        logger.warn("Deleting existing replication manager: " + dn);
+        logger.warn("Deleting existing replication manager: " + bindDN);
 
         try {
-            connection.delete(dn);
+            connection.delete(bindDN);
 
         } catch (LDAPException e) {
-            logger.error("Unable to delete " + dn + ": " + e.getMessage());
+            logger.error("Unable to delete " + bindDN + ": " + e.getMessage());
             throw e;
         }
 
-        logger.warn("Adding new replication manager: " + dn);
+        logger.warn("Adding new replication manager: " + bindDN);
 
         try {
             connection.add(entry);
 
         } catch (LDAPException e) {
-            logger.error("Unable to add " + dn + ": " + e.getMessage());
+            logger.error("Unable to add " + bindDN + ": " + e.getMessage());
             throw e;
         }
     }
@@ -811,11 +872,10 @@ public class LDAPConfigurator {
      * existed previously, it will add a new replica bind DN and return false. If
      * any of these operation fails, it will throw the exception.
      */
-    public boolean createReplicaObject(String bindUser, int id) throws Exception {
+    public boolean createReplicaObject(String bindDN, int id) throws Exception {
 
         String baseDN = config.getBaseDN();
         String replicaDN = "cn=replica,cn=\"" + baseDN + "\",cn=mapping tree,cn=config";
-        String bindDN = "cn=" + LDAPUtil.escapeRDNValue(bindUser) + ",ou=csusers,cn=config";
 
         logger.info("Adding " + replicaDN);
         logger.debug("- nsDS5ReplicaRoot: " + baseDN);
@@ -878,22 +938,20 @@ public class LDAPConfigurator {
             String name,
             String replicaHostname,
             int replicaPort,
-            String bindUser,
+            String replicaBindDN,
             String replicaPassword,
             String replicationSecurity) throws Exception {
 
         String baseDN = config.getBaseDN();
         String replicaDN = "cn=replica,cn=\"" + baseDN + "\",cn=mapping tree,cn=config";
         String dn = "cn=" + LDAPUtil.escapeRDNValue(name) + "," + replicaDN;
-        String bindDN = "cn=" + LDAPUtil.escapeRDNValue(bindUser) + ",ou=csusers,cn=config";
 
         logger.info("Adding " + dn);
         logger.debug("- description: " + name);
         logger.debug("- nsDS5ReplicaRoot: " + baseDN);
         logger.debug("- nsDS5ReplicaHost: " + replicaHostname);
         logger.debug("- nsDS5ReplicaPort: " + replicaPort);
-        logger.debug("- nsDS5ReplicaBindDN: " + bindDN);
-        logger.debug("- nsDS5ReplicaTransportInfo: " + replicationSecurity);
+        logger.debug("- nsDS5ReplicaBindDN: " + replicaBindDN);
 
         LDAPAttributeSet attrs = new LDAPAttributeSet();
         attrs.add(new LDAPAttribute("objectclass", "top"));
@@ -903,11 +961,12 @@ public class LDAPConfigurator {
         attrs.add(new LDAPAttribute("nsDS5ReplicaRoot", baseDN));
         attrs.add(new LDAPAttribute("nsDS5ReplicaHost", replicaHostname));
         attrs.add(new LDAPAttribute("nsDS5ReplicaPort", "" + replicaPort));
-        attrs.add(new LDAPAttribute("nsDS5ReplicaBindDN", bindDN));
+        attrs.add(new LDAPAttribute("nsDS5ReplicaBindDN", replicaBindDN));
         attrs.add(new LDAPAttribute("nsDS5ReplicaBindMethod", "Simple"));
-        attrs.add(new LDAPAttribute("nsds5replicacredentials", replicaPassword));
+        attrs.add(new LDAPAttribute("nsDS5ReplicaCredentials", replicaPassword));
 
         if (replicationSecurity != null && !replicationSecurity.equalsIgnoreCase("None")) {
+            logger.debug("- nsDS5ReplicaTransportInfo: " + replicationSecurity);
             attrs.add(new LDAPAttribute("nsDS5ReplicaTransportInfo", replicationSecurity));
         }
 
@@ -945,36 +1004,20 @@ public class LDAPConfigurator {
         }
     }
 
-    public boolean setupReplicationAgreement(
-            String agreementName,
-            String bindUser,
+    public boolean enableReplication(
+            String bindDN,
             String bindPassword,
-            String peerHostname,
-            int peerPort,
-            String peerBindUser,
-            String peerBindPassword,
-            String security,
             int replicaID)
             throws Exception {
 
         createSystemContainer();
-        createReplicationManager(bindUser, bindPassword);
+        createReplicationManager(bindDN, bindPassword);
         createChangeLog();
 
-        boolean created = createReplicaObject(bindUser, replicaID);
-
-        createReplicationAgreement(
-                agreementName,
-                peerHostname,
-                peerPort,
-                peerBindUser,
-                peerBindPassword,
-                security);
-
-        return created;
+        return createReplicaObject(bindDN, replicaID);
     }
 
-    public void initializeConsumer(String agreementName) throws Exception {
+    public void initializeReplicationAgreement(String agreementName) throws Exception {
 
         String baseDN = config.getBaseDN();
         String replicaDN = "cn=replica,cn=\"" + baseDN + "\",cn=mapping tree,cn=config";
@@ -991,7 +1034,7 @@ public class LDAPConfigurator {
 
         String status = getReplicationStatus(replicaDN, agreementName);
         if (!status.startsWith("Error (0) ") && !status.startsWith("0 ")) {
-            String message = "Replication consumer initialization failed " +
+            String message = "Replication agreement initialization failed " +
                 "(against " + connection.getHost() + ":" + connection.getPort() + "): " + status;
             logger.error(message);
             throw new Exception(message);

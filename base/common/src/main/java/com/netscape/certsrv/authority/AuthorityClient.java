@@ -17,11 +17,18 @@
 //--- END COPYRIGHT BLOCK ---
 package com.netscape.certsrv.authority;
 
-import java.util.List;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.Map;
 
-import javax.ws.rs.core.GenericType;
-import javax.ws.rs.core.Response;
+import org.apache.http.HttpEntity;
+import org.apache.http.HttpHeaders;
+import org.apache.http.client.methods.CloseableHttpResponse;
+import org.apache.http.client.methods.HttpGet;
+import org.apache.http.client.utils.URIBuilder;
 
+import com.netscape.certsrv.base.ClientConnectionException;
+import com.netscape.certsrv.base.MimeType;
 import com.netscape.certsrv.client.Client;
 import com.netscape.certsrv.client.PKIClient;
 import com.netscape.certsrv.client.SubsystemClient;
@@ -31,50 +38,56 @@ import com.netscape.certsrv.client.SubsystemClient;
  */
 public class AuthorityClient extends Client {
 
-    public AuthorityResource proxy;
-
     public AuthorityClient(SubsystemClient subsystemClient) throws Exception {
         this(subsystemClient.client, subsystemClient.getName());
     }
 
     public AuthorityClient(PKIClient client, String subsystem) throws Exception {
-        super(client, subsystem, "authority");
-        proxy = createProxy(AuthorityResource.class);
+        super(client, subsystem, "authorities");
     }
 
-    public List<AuthorityData> listCAs() throws Exception {
+    public Collection<AuthorityData> listCAs() throws Exception {
         return findCAs(null, null, null, null);
     }
 
-    public List<AuthorityData> findCAs(String id, String parentID, String dn, String issuerDN) throws Exception {
-        Response response = proxy.findCAs(id, parentID, dn, issuerDN);
-        GenericType<List<AuthorityData>> type = new GenericType<>() {};
-        return client.getEntity(response, type);
+    public Collection<AuthorityData> findCAs(String id, String parentID, String dn, String issuerDN) throws Exception {
+        Map<String, Object> params = new HashMap<>();
+        if (id != null) params.put("id", id);
+        if (parentID != null) params.put("parentID", parentID);
+        if (dn != null) params.put("dn", dn);
+        if (issuerDN != null) params.put("issuerDN", issuerDN);
+        return getCollection(null, params, AuthorityData.class);
     }
 
     public AuthorityData getCA(String caIDString) throws Exception {
-        Response response = proxy.getCA(caIDString);
-        return client.getEntity(response, AuthorityData.class);
+        return get(caIDString, AuthorityData.class);
     }
 
     public String getChainPEM(String caIDString) throws Exception {
-        Response response = proxy.getChainPEM(caIDString);
-        return client.getEntity(response, String.class);
+        URIBuilder target = target(caIDString + "/chain", null);
+        HttpGet httpGET = new HttpGet(target.build());
+        httpGET.addHeader(HttpHeaders.ACCEPT, MimeType.APPLICATION_X_PEM_FILE);
+        CloseableHttpResponse httpResp = null;
+        try {
+            httpResp = client.getConnection().getHttpClient().execute(httpGET);
+        } catch (Exception ex) {
+            throw new ClientConnectionException(ex);
+        }
+        return client.getEntity(httpResp, String.class);
     }
 
     public AuthorityData createCA(AuthorityData data) throws Exception {
-        Response response = proxy.createCA(data);
-        return client.getEntity(response, AuthorityData.class);
+        HttpEntity entity = client.entity(data);
+        return post(null, null, entity, AuthorityData.class);
     }
 
     public AuthorityData modifyCA(AuthorityData data) throws Exception {
-        Response response = proxy.modifyCA(data.getID(), data);
-        return client.getEntity(response, AuthorityData.class);
+        HttpEntity entity = client.entity(data);
+        return put(data.getID(), null, entity, AuthorityData.class);
     }
 
     public void deleteCA(String aidString) throws Exception {
-        Response response = proxy.deleteCA(aidString);
-        client.getEntity(response, Void.class);
+        delete(aidString, Void.class);
     }
 
 }

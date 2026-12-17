@@ -1,9 +1,11 @@
 package com.netscape.certsrv.cert;
 
-import static org.junit.Assert.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.netscape.certsrv.dbs.certdb.CertId;
 import com.netscape.certsrv.profile.ProfileAttribute;
@@ -14,13 +16,15 @@ import com.netscape.certsrv.util.JSONSerializer;
 
 public class CertReviewResponseTest {
 
+    public static Logger logger = LoggerFactory.getLogger(CertReviewResponseTest.class);
+
     private static CertReviewResponse before = new CertReviewResponse();
     private static ProfileInput certReq = before.createInput("KeyGenInput");
     private static ProfileInput subjectName = before.createInput("SubjectNameInput");
     private static ProfileInput submitter = before.createInput("SubmitterInfoInput");
 
-    @Before
-    public void setUpBefore() {
+    @BeforeAll
+    public static void setUpBefore() {
         before.setNonce("nonce");
         before.setRequestId(new RequestId(0x5));
         before.setRequestType("requestType");
@@ -76,10 +80,10 @@ public class CertReviewResponseTest {
     public void testJSON() throws Exception {
         // Act
         String json = before.toJSON();
-        System.out.println("JSON (before): " + json);
+        logger.debug("JSON (before): " + json);
 
         CertReviewResponse afterJSON = JSONSerializer.fromJSON(json, CertReviewResponse.class);
-        System.out.println("JSON (after): " + afterJSON.toJSON());
+        logger.debug("JSON (after): " + afterJSON.toJSON());
 
         // Assert
         assertEquals(before, afterJSON);

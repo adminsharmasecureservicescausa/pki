@@ -25,6 +25,8 @@ import java.util.Map;
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
 import javax.servlet.ServletResponse;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
@@ -56,9 +58,22 @@ import com.netscape.cmscore.security.JssSubsystem;
 
 /**
  * This servlet allows reviewing of profile-based request.
- *
- * @version $Revision$, $Date$
  */
+@WebServlet(
+        name = "caProfileReview",
+        urlPatterns = "/agent/ca/profileReview",
+        initParams = {
+                @WebInitParam(name="GetClientCert",        value="true"),
+                @WebInitParam(name="AuthzMgr",             value="BasicAclAuthz"),
+                @WebInitParam(name="authorityId",          value="ca"),
+                @WebInitParam(name="interface",            value="agent"),
+                @WebInitParam(name="ID",                   value="caProfileReview"),
+                @WebInitParam(name="unauthorizedTemplate", value="/agent/GenUnauthorized.template"),
+                @WebInitParam(name="templatePath",         value="/agent/ca/ProfileReview.template"),
+                @WebInitParam(name="AuthMgr",              value="certUserDBAuthMgr"),
+                @WebInitParam(name="resourceID",           value="certServer.ca.request.profile")
+        }
+)
 public class ProfileReviewServlet extends ProfileServlet {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(ProfileReviewServlet.class);
@@ -90,7 +105,7 @@ public class ProfileReviewServlet extends ProfileServlet {
         mAuthorityId = sc.getInitParameter(PROP_AUTHORITY_ID);
 
         if (mAuthorityId != null)
-            authority = (CertificateAuthority) engine.getSubsystem(mAuthorityId);
+            authority = engine.getCA();
 
         if (authority != null && engine.getEnableNonces()) {
             mRandom = jssSubsystem.getRandomNumberGenerator();
@@ -252,7 +267,7 @@ public class ProfileReviewServlet extends ProfileServlet {
 
         if (authority != null && engine.getEnableNonces()) {
             long n = mRandom.nextLong();
-            Map<Object, Long> nonces = authority.getNonces(request, "cert-request");
+            Map<Object, Long> nonces = engine.getNonces(request, "cert-request");
             nonces.put(req.getRequestId().toBigInteger(), n);
             args.set(ARG_REQUEST_NONCE, Long.toString(n));
         }
@@ -373,7 +388,7 @@ public class ProfileReviewServlet extends ProfileServlet {
                             outputValue = profileOutput.getValue(outputName,
                                         locale, req);
                         } catch (EProfileException e) {
-                            logger.warn("ProfileSubmitServlet: " + e.getMessage(), e);
+                            logger.warn("ProfileReviewServlet: " + e.getMessage(), e);
                         }
 
                         outputset.set(ARG_OUTPUT_ID, outputName);

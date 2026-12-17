@@ -21,7 +21,7 @@ import org.dogtagpki.server.authentication.AuthToken;
 import org.mozilla.jss.netscape.security.util.Utils;
 
 import com.netscape.certsrv.base.SessionContext;
-import com.netscape.certsrv.evaluators.IAccessEvaluator;
+import com.netscape.certsrv.evaluators.AccessEvaluator;
 import com.netscape.cmscore.usrgrp.User;
 
 /**
@@ -29,17 +29,12 @@ import com.netscape.cmscore.usrgrp.User;
  * This is primarily used for renewal. During renewal, the orig_req
  * uid is placed in the SessionContext of the renewal session context
  * to be evaluated by this evaluator
- * <P>
  *
  * @author Christina Fu
- * @version $Revision$, $Date$
  */
-public class UserOrigReqAccessEvaluator implements IAccessEvaluator {
+public class UserOrigReqAccessEvaluator extends AccessEvaluator {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(UserOrigReqAccessEvaluator.class);
-
-    private String mType = "user_origreq";
-    private String mDescription = "user origreq matching evaluator";
 
     private final static String ANYBODY = "anybody";
     private final static String EVERYBODY = "everybody";
@@ -48,6 +43,8 @@ public class UserOrigReqAccessEvaluator implements IAccessEvaluator {
      * Class constructor.
      */
     public UserOrigReqAccessEvaluator() {
+        this.type = "user_origreq";
+        this.description = "user origreq matching evaluator";
     }
 
     /**
@@ -56,26 +53,6 @@ public class UserOrigReqAccessEvaluator implements IAccessEvaluator {
     @Override
     public void init() {
         logger.debug("UserOrigReqAccessEvaluator: init");
-    }
-
-    /**
-     * gets the type name for this acl evaluator
-     *
-     * @return type for this acl evaluator: "user_origreq" or "at_user_origreq"
-     */
-    @Override
-    public String getType() {
-        return mType;
-    }
-
-    /**
-     * gets the description for this acl evaluator
-     *
-     * @return description for this acl evaluator
-     */
-    @Override
-    public String getDescription() {
-        return mDescription;
     }
 
     @Override
@@ -99,7 +76,7 @@ public class UserOrigReqAccessEvaluator implements IAccessEvaluator {
     @Override
     public boolean evaluate(AuthToken authToken, String type, String op, String value) {
         logger.debug("UserOrigReqAccessEvaluator: evaluate() begins");
-        if (type.equals(mType)) {
+        if (type.equals(this.type)) {
             String s = Utils.stripQuotes(value);
 
             if ((s.equals(ANYBODY) || s.equals(EVERYBODY)) && op.equals("="))
@@ -113,8 +90,8 @@ public class UserOrigReqAccessEvaluator implements IAccessEvaluator {
             if (userid == null) {
                 logger.warn("UserOrigReqAccessEvaluator: evaluate() userid in authtoken null");
                 return false;
-            } else
-                logger.debug("UserOrigReqAccessEvaluator: evaluate() userid in authtoken =" + userid);
+            }
+            logger.debug("UserOrigReqAccessEvaluator: evaluate() userid in authtoken =" + userid);
 
             // find value of param in request
             SessionContext mSC = SessionContext.getContext();
@@ -149,7 +126,7 @@ public class UserOrigReqAccessEvaluator implements IAccessEvaluator {
 
         SessionContext mSC = SessionContext.getContext();
 
-        if (type.equals(mType)) {
+        if (type.equals(this.type)) {
             // what do I do with s here?
             String s = Utils.stripQuotes(value);
 

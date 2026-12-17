@@ -28,6 +28,7 @@ import java.util.Hashtable;
 import java.util.Locale;
 import java.util.Vector;
 
+import org.dogtagpki.server.ocsp.OCSPEngine;
 import org.mozilla.jss.asn1.GeneralizedTime;
 import org.mozilla.jss.asn1.INTEGER;
 import org.mozilla.jss.netscape.security.x509.RevokedCertificate;
@@ -82,6 +83,11 @@ public class LDAPStore implements IDefStore, IExtendedPluginInfo {
     private static final String PROP_HOST = "host";
     private static final String PROP_PORT = "port";
 
+    // This option enables the revocation verification of peer certificates using the CRL stored in the LDAP.
+    // Peer certificate of all the outcome connections from the OCSP subsystem are verified with the CRL.
+    // If also auths.revocationChecking.is set to true the peer certificate og all the income connections to the OCSP subsystem are verified with the CRL.
+    private static final String PROP_VALIDATE_CONNECTION_WITH_CRL = "validateConnCertWithCRL";
+
     private final static String PROP_NOT_FOUND_GOOD = "notFoundAsGood";
     private final static String PROP_INCLUDE_NEXT_UPDATE =
             "includeNextUpdate";
@@ -89,10 +95,12 @@ public class LDAPStore implements IDefStore, IExtendedPluginInfo {
     private ConfigStore mConfig;
     private String mId = null;
     private String mCRLAttr = null;
-    private boolean mByName = true;
+    private boolean mByName = false;
     private String mCACertAttr = null;
     protected Hashtable<String, Long> mReqCounts = new Hashtable<>();
     private Hashtable<X509CertImpl, X509CRLImpl> mCRLs = new Hashtable<>();
+    private boolean mValidateConnection = true;
+
 
     /**
      * Constructs the default store.
@@ -138,8 +146,9 @@ public class LDAPStore implements IDefStore, IExtendedPluginInfo {
         mCRLAttr = mConfig.getString(PROP_CRL_ATTR, DEF_CRL_ATTR);
         mCACertAttr = mConfig.getString(PROP_CA_CERT_ATTR,
                     DEF_CA_CERT_ATTR);
-        mByName = mConfig.getBoolean(PROP_BY_NAME, true);
+        mByName = mConfig.getBoolean(PROP_BY_NAME, false);
 
+        mValidateConnection = mConfig.getBoolean(PROP_VALIDATE_CONNECTION_WITH_CRL, true);
     }
 
     /**
@@ -246,12 +255,13 @@ public class LDAPStore implements IDefStore, IExtendedPluginInfo {
 
         if (oldCRL != null) {
             if (oldCRL.getThisUpdate().getTime() >= crl.getThisUpdate().getTime()) {
-                logger.info("LDAPStore: no update, received CRL is older than current CRL");
+                logger.info("LDAPStore: no update, received CRL is not newer than current CRL");
                 return; // no update
             }
         }
-        logger.debug("Added '" + caCert.getSubjectName() + "' into CRL hash");
+        logger.debug("LDAPStore: updateCRLHash: Added '" + caCert.getSubjectName() + "' into CRL hash");
         mCRLs.put(caCert, crl);
+        logger.debug("LDAPStore: updateCRLHash: mCRLs size= "+ mCRLs.size());
     }
 
     @Override
@@ -275,6 +285,9 @@ public class LDAPStore implements IDefStore, IExtendedPluginInfo {
                             DEF_REFRESH_IN_SEC));
 
             updater.start();
+        }
+        if(mValidateConnection && OCSPEngine.getInstance() != null) {
+            OCSPEngine.getInstance().setApprovalCallback(new CRLLdapValidator(this));
         }
     }
 
@@ -303,11 +316,7 @@ public class LDAPStore implements IDefStore, IExtendedPluginInfo {
     @Override
     public long getReqCount(String id) {
         Long c = mReqCounts.get(id);
-
-        if (c == null)
-            return 0;
-        else
-            return c.longValue();
+        return c == null ? 0 : c.longValue();
     }
 
     @Override
@@ -417,36 +426,43 @@ public class LDAPStore implements IDefStore, IExtendedPluginInfo {
         logger.info("LDAPStore: Checking against " + mCRLs.size() + " CA cert(s)");
         Enumeration<X509CertImpl> caCerts = mCRLs.keys();
 
+        MessageDigest md = MessageDigest.getInstance(cid.getDigestName());
         while (caCerts.hasMoreElements()) {
             X509CertImpl caCert = caCerts.nextElement();
-            logger.info("LDAPStore: Checking against " + caCert.getSubjectName());
-
-            MessageDigest md = MessageDigest.getInstance(cid.getDigestName());
+	    logger.debug("LDAPStore: processRequest: cert digest name=" +
+                    cid.getDigestName());
             X509Key key = (X509Key) caCert.getPublicKey();
 
             if (key == null) {
+                logger.debug("LDAPStore: processRequest: mCRLs caCert.getPublicKey() returns null");
                 throw new Exception("Missing issuer key");
             }
 
-            byte digest[] = md.digest(key.getKey());
-            byte keyhsh[] = cid.getIssuerKeyHash().toByteArray();
+            byte[] digest = md.digest(key.getKey());
+            byte[] keyhsh = cid.getIssuerKeyHash().toByteArray();
 
-            if (!Arrays.equals(digest, keyhsh)) {
-                continue;
+
+            byte[] name = md.digest(caCert.getSubjectObj().getX500Name().getEncoded());
+            byte[] namehash = cid.getIssuerNameHash().toByteArray();
+
+            if (Arrays.equals(digest, keyhsh) && Arrays.equals(name, namehash)) {
+                theCert = caCert;
+                incReqCount(caCert.getSubjectX500Principal().getName());
+                theCRL = mCRLs.get(caCert);
+                break;
             }
-
-            theCert = caCert;
-            incReqCount(caCert.getSubjectName().toString());
-            theCRL = mCRLs.get(caCert);
-            break;
+            logger.debug("LDAPStore: processRequest: CA key digest and cert issuer key hash do not match; continue to look at next CA in mCRLs...");
         }
 
         if (theCert == null) {
-            throw new Exception("Missing issuer certificate");
+            logger.warn("Missing issuer certificate");
+            // Unknown cert so respond with unknown state
+            return new SingleResponse(cid, new UnknownInfo(), new GeneralizedTime(new Date()), null);
         }
 
         if (theCRL == null) {
-            throw new Exception("Missing CRL data");
+            throw new Exception("Missing CRL data for issuing CA:" +
+                    theCert.getSubjectDN());
         }
 
         GeneralizedTime thisUpdate = new GeneralizedTime(
@@ -527,6 +543,11 @@ public class LDAPStore implements IDefStore, IExtendedPluginInfo {
             mConfig.put(key, pairs.get(key));
         }
     }
+
+    public boolean isCRLCheckAvailable() {
+        return mValidateConnection;
+    }
+
 }
 
 class CRLUpdater extends Thread {

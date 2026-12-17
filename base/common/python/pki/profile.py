@@ -17,20 +17,20 @@
 #
 # @author: Abhishek Koneru <akoneru@redhat.com>
 
-from __future__ import absolute_import
-from __future__ import print_function
+import inspect
 import json
+import logging
 import os
-
-from six import iteritems
 
 import pki
 import pki.client as client
 import pki.account as account
 import pki.encoder as encoder
 
+logger = logging.getLogger(__name__)
 
-class ProfileDataInfo(object):
+
+class ProfileDataInfo:
     """Stores information about a profile"""
 
     json_attribute_names = {
@@ -61,7 +61,7 @@ class ProfileDataInfo(object):
             return None
 
         profile_data_info = cls()
-        for k, v in iteritems(attr_list):
+        for k, v in attr_list.items():
             if k in ProfileDataInfo.json_attribute_names:
                 setattr(profile_data_info,
                         ProfileDataInfo.json_attribute_names[k], v)
@@ -71,7 +71,7 @@ class ProfileDataInfo(object):
         return profile_data_info
 
 
-class ProfileDataInfoCollection(object):
+class ProfileDataInfoCollection:
     """
     Represents a collection of ProfileDataInfo objects.
     Also encapsulates the links for the list of the objects stored.
@@ -99,7 +99,7 @@ class ProfileDataInfoCollection(object):
         return ret
 
 
-class Descriptor(object):
+class Descriptor:
     """
     This class represents the description of a ProfileAttribute.
     It stores information such as the syntax, constraint and default value of
@@ -124,7 +124,7 @@ class Descriptor(object):
             return None
 
         descriptor = cls()
-        for k, v in iteritems(attr_list):
+        for k, v in attr_list.items():
             if k in Descriptor.json_attribute_names:
                 setattr(descriptor,
                         Descriptor.json_attribute_names[k], v)
@@ -134,7 +134,7 @@ class Descriptor(object):
         return descriptor
 
 
-class ProfileAttribute(object):
+class ProfileAttribute:
     """
     Represents a profile attribute of a ProfileInput.
     """
@@ -163,7 +163,7 @@ class ProfileAttribute(object):
         return attribute
 
 
-class ProfileInput(object):
+class ProfileInput:
     """
     This class encapsulates all the attributes of a profile to generate a
     specific property of a certificate.
@@ -256,7 +256,7 @@ class ProfileInput(object):
             return None
         profile_input = cls()
 
-        for k, v in iteritems(attr_list):
+        for k, v in attr_list.items():
             if k not in ['Attribute', 'ConfigAttribute']:
                 if k in ProfileInput.json_attribute_names:
                     setattr(profile_input,
@@ -285,7 +285,7 @@ class ProfileInput(object):
         return profile_input
 
 
-class ProfileOutput(object):
+class ProfileOutput:
     """
     This class defines the output of a certificate enrollment request
     using a profile.
@@ -341,7 +341,7 @@ class ProfileOutput(object):
             return None
 
         profile_output = cls()
-        for k, v in iteritems(attr_list):
+        for k, v in attr_list.items():
             if k not in ['attributes']:
                 if k in ProfileOutput.json_attribute_names:
                     setattr(profile_output,
@@ -360,7 +360,7 @@ class ProfileOutput(object):
         return profile_output
 
 
-class ProfileParameter(object):
+class ProfileParameter:
     def __init__(self, name=None, value=None):
         self.name = name
         self.value = value
@@ -376,7 +376,7 @@ class ProfileParameter(object):
         return param
 
 
-class PolicyDefault(object):
+class PolicyDefault:
     """
     An object of this class contains information of the default usage of a
     specific ProfileInput.
@@ -463,7 +463,7 @@ class PolicyDefault(object):
             return None
 
         policy_def = cls()
-        for k, v in iteritems(attr_list):
+        for k, v in attr_list.items():
             if k not in ['policyAttribute', 'params']:
                 if k in PolicyDefault.json_attribute_names:
                     setattr(policy_def,
@@ -494,7 +494,7 @@ class PolicyDefault(object):
         return policy_def
 
 
-class PolicyConstraintValue(object):
+class PolicyConstraintValue:
     """
     Represents a PolicyConstraintValue
     """
@@ -526,7 +526,7 @@ class PolicyConstraintValue(object):
         return ret
 
 
-class PolicyConstraint(object):
+class PolicyConstraint:
     """
     An object of this class contains the policy constraints applied to a
     ProfileInput used by a certificate enrollment request.
@@ -582,7 +582,7 @@ class PolicyConstraint(object):
             return None
 
         policy_constraint = cls()
-        for k, v in iteritems(attr_list):
+        for k, v in attr_list.items():
             if k not in ['constraint']:
                 if k in PolicyConstraint.json_attribute_names:
                     setattr(policy_constraint,
@@ -603,7 +603,7 @@ class PolicyConstraint(object):
         return policy_constraint
 
 
-class ProfilePolicy(object):
+class ProfilePolicy:
     """
     This class represents the policy a profile adheres to.
     An object of this class stores the default values for profile and the
@@ -638,7 +638,7 @@ class ProfilePolicy(object):
         return policy
 
 
-class ProfilePolicySet(object):
+class ProfilePolicySet:
     """
     Stores a list of ProfilePolicy objects.
     """
@@ -663,7 +663,7 @@ class ProfilePolicySet(object):
         return policy_set
 
 
-class PolicySet(object):
+class PolicySet:
     """
     An object of this class contains a name value pair of the
     policy name and the ProfilePolicy object.
@@ -724,7 +724,7 @@ class PolicySet(object):
         return policy_set
 
 
-class PolicySetList(object):
+class PolicySetList:
     """
     An object of this class stores a list of ProfileSet objects.
     """
@@ -791,7 +791,7 @@ class PolicySetList(object):
         return policy_set_list
 
 
-class Profile(object):
+class Profile:
     """
     This class represents an enrollment profile.
     """
@@ -915,7 +915,7 @@ class Profile(object):
     @classmethod
     def from_json(cls, attr_list):
         profile_data = cls()
-        for k, v in iteritems(attr_list):
+        for k, v in attr_list.items():
             if k not in ['Input', 'Output', 'PolicySets']:
                 if k in Profile.json_attribute_names:
                     setattr(profile_data,
@@ -972,24 +972,35 @@ class Profile(object):
         return None
 
 
-class ProfileClient(object):
+class ProfileClient:
     """
     This class consists of methods for accessing the ProfileResource.
     """
 
-    def __init__(self, connection):
+    def __init__(self, parent):
 
-        self.connection = connection
+        if isinstance(parent, pki.client.PKIConnection):
 
-        self.profiles_url = '/rest/profiles'
+            logger.warning(
+                '%s:%s: The PKIConnection parameter in ProfileClient.__init__() '
+                'has been deprecated. Provide SubsystemClient instead.',
+                inspect.stack()[1].filename, inspect.stack()[1].lineno)
 
-        if connection.subsystem is None:
-            self.profiles_url = '/ca' + self.profiles_url
+            self.ca_client = None
+            self.pki_client = None
+            self.connection = parent
+
+            self.account_client = account.AccountClient(self.connection, subsystem='ca')
+
+        else:
+            self.ca_client = parent
+            self.pki_client = self.ca_client.parent
+            self.connection = self.pki_client.connection
+
+            self.account_client = account.AccountClient(parent)
 
         self.headers = {'Content-type': 'application/json',
                         'Accept': 'application/json'}
-
-        self.account_client = account.AccountClient(connection, subsystem='ca')
 
     def _get(self, url, query_params=None, payload=None):
         self.account_client.login()
@@ -1022,24 +1033,58 @@ class ProfileClient(object):
         The start and size arguments provide pagination support.
         Returns a ProfileDataInfoCollection object.
         """
+
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/%s/profiles' % api_path
+
+        if not self.connection.subsystem:
+            path = '/ca' + path
+
         query_params = {
             'start': start,
             'size': size
         }
-        r = self._get(self.profiles_url, query_params)
-        return ProfileDataInfoCollection.from_json(r.json())
+        response = self._get(path, query_params)
+
+        json_response = response.json()
+        logger.debug('Response:\n%s', json.dumps(json_response, indent=4))
+
+        return ProfileDataInfoCollection.from_json(json_response)
 
     @pki.handle_exceptions()
-    def get_profile(self, profile_id):
+    def get_profile(self, profile_id, raw=False):
         """
         Fetches information for the profile for the given profile id.
-        Returns a ProfileData object.
+        Returns a ProfileData object, or text when using raw mode.
         """
         if profile_id is None:
             raise ValueError("Profile ID must be specified.")
-        url = self.profiles_url + '/' + str(profile_id)
-        r = self._get(url)
-        return Profile.from_json(r.json())
+
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/{}/profiles/{}'.format(api_path, profile_id)
+        if raw:
+            path += '/raw'
+
+        if not self.connection.subsystem:
+            path = '/ca' + path
+
+        response = self._get(path)
+
+        if raw:
+            logger.debug('Response:\n%s', response.text)
+            return response.text
+        else:
+            json_response = response.json()
+            logger.debug('Response:\n%s', json.dumps(json_response, indent=4))
+            return Profile.from_json(json_response)
 
     def _modify_profile_state(self, profile_id, action):
         """
@@ -1051,9 +1096,18 @@ class ProfileClient(object):
             raise ValueError("A valid action(enable/disable) must be "
                              "specified.")
 
-        url = self.profiles_url + '/' + str(profile_id)
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/{}/profiles/{}'.format(api_path, profile_id)
+
+        if not self.connection.subsystem:
+            path = '/ca' + path
+
         params = {'action': action}
-        self._post(url, query_params=params)
+        self._post(path, query_params=params)
 
     @pki.handle_exceptions()
     def enable_profile(self, profile_id):
@@ -1069,43 +1123,93 @@ class ProfileClient(object):
         """
         return self._modify_profile_state(profile_id, 'disable')
 
-    def _send_profile_create(self, profile_data):
+    def _send_profile_create(self, profile_data, raw=False):
 
         if profile_data is None:
             raise ValueError("No ProfileData specified")
 
-        profile_object = json.dumps(profile_data, cls=encoder.CustomTypeEncoder,
-                                    sort_keys=True)
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
 
-        r = self._post(self.profiles_url, profile_object)
+        path = '/%s/profiles' % api_path
 
-        return Profile.from_json(r.json())
+        if not self.connection.subsystem:
+            path = '/ca' + path
 
-    def _send_profile_modify(self, profile_data):
+        if raw:
+            response = self._post(path + '/raw', profile_data)
+            logger.debug('Response:\n%s', response.text)
+            return response.text
+        else:
+            profile_object = json.dumps(
+                profile_data, cls=encoder.CustomTypeEncoder, sort_keys=True)
+            response = self._post(path, profile_object)
+            json_response = response.json()
+            logger.debug('Response:\n%s', json.dumps(json_response, indent=4))
+            return Profile.from_json(json_response)
+
+    def _send_profile_modify(self, profile_data, profile_id=None, raw=False):
+        """
+        Internal method.
+
+        If `raw` is False (the default), `profile_data` must be a `Profile`
+        object and `profile_id` is ignored.
+
+        When `raw` is True, `profile_data` must be a string containing the
+        profile configuration, and `profile_id` must be specified.
+        """
         if profile_data is None:
             raise ValueError("No ProfileData specified")
-        if profile_data.profile_id is None:
+        if raw and profile_id is None:
             raise ValueError("Profile Id is not specified.")
+        elif not raw:
+            if profile_data.profile_id is None:
+                raise ValueError("Profile Id is not specified.")
+            profile_id = profile_data.profile_id
+
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/{}/profiles/{}'.format(api_path, profile_id)
+
+        if not self.connection.subsystem:
+            path = '/ca' + path
+
+        if raw:
+            response = self._put(path + '/raw', profile_data)
+            logger.debug('Response:\n%s', response.text)
+            return response.text
+
         profile_object = json.dumps(profile_data, cls=encoder.CustomTypeEncoder,
                                     sort_keys=True)
-        url = self.profiles_url + '/' + str(profile_data.profile_id)
-        r = self._put(url, profile_object)
 
-        return Profile.from_json(r.json())
+        response = self._put(path, profile_object)
+
+        json_response = response.json()
+        logger.debug('Response:\n%s', json.dumps(json_response, indent=4))
+
+        return Profile.from_json(json_response)
 
     @pki.handle_exceptions()
-    def create_profile(self, profile_data):
+    def create_profile(self, profile_data, raw=False):
         """
         Create a new profile for the given Profile object.
+        In raw mode, pass the raw profile config properties as a string.
         """
-        return self._send_profile_create(profile_data)
+        return self._send_profile_create(profile_data, raw=raw)
 
     @pki.handle_exceptions()
-    def modify_profile(self, profile_data):
+    def modify_profile(self, profile_data, profile_id=None, raw=False):
         """
-        Modify an existing profile with the given Profile object.
+        Modify an existing profile with the given Profile object.  In raw
+        mode, the `profile_id` argument must be given.
         """
-        return self._send_profile_modify(profile_data)
+        return self._send_profile_modify(profile_data, profile_id=profile_id,
+                                         raw=raw)
 
     def create_profile_from_file(self, path_to_file):
         """
@@ -1133,8 +1237,17 @@ class ProfileClient(object):
         if profile_id is None:
             raise ValueError("Profile Id must be specified.")
 
-        url = self.profiles_url + '/' + str(profile_id)
-        r = self._delete(url)
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/{}/profiles/{}'.format(api_path, profile_id)
+
+        if not self.connection.subsystem:
+            path = '/ca' + path
+
+        r = self._delete(path)
         return r
 
     encoder.NOTYPES['Profile'] = Profile

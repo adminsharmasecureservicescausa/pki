@@ -43,7 +43,7 @@ public class CRMFParser {
      *
      * @param crmfBlob CRMF request
      * @return PKIArchiveOptions
-     * @exception failed to extrace option
+     * @exception IOException if failed to extract option
      */
     public static PKIArchiveOptionsContainer[]
             getPKIArchiveOptions(String crmfBlob) throws IOException {
@@ -110,12 +110,11 @@ public class CRMFParser {
         }
         if (options.size() == 0) {
             throw new IOException("no PKIArchiveOptions found");
-        } else {
-            PKIArchiveOptionsContainer p[] = new PKIArchiveOptionsContainer[options.size()];
-
-            options.copyInto(p);
-            //  options.clear();
-            return p;
         }
+        PKIArchiveOptionsContainer p[] = new PKIArchiveOptionsContainer[options.size()];
+
+        options.copyInto(p);
+        //  options.clear();
+        return p;
     }
 }

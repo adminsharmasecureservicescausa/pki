@@ -29,7 +29,6 @@ import org.mozilla.jss.asn1.InvalidBERException;
 import org.mozilla.jss.asn1.SEQUENCE;
 import org.mozilla.jss.netscape.security.extensions.CertInfo;
 import org.mozilla.jss.netscape.security.util.ObjectIdentifier;
-import org.mozilla.jss.netscape.security.util.Utils;
 import org.mozilla.jss.netscape.security.x509.CertificateExtensions;
 import org.mozilla.jss.netscape.security.x509.CertificateSubjectName;
 import org.mozilla.jss.netscape.security.x509.CertificateValidity;
@@ -47,13 +46,14 @@ import org.mozilla.jss.pkix.primitive.Name;
 import org.mozilla.jss.pkix.primitive.SubjectPublicKeyInfo;
 
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
 import com.netscape.certsrv.logging.AuditEvent;
 import com.netscape.certsrv.logging.ILogger;
 import com.netscape.cms.servlet.base.CMSServlet;
 import com.netscape.cms.servlet.common.CMSRequest;
 import com.netscape.cms.servlet.common.ECMSGWException;
 import com.netscape.cmscore.apps.CMS;
+import com.netscape.cmscore.base.ArgBlock;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.request.Request;
 
 /**
@@ -101,7 +101,10 @@ public class CRMFProcessor extends PKIProcessor {
      */
     private void verifyPOP(CertReqMsg certReqMsg)
             throws EBaseException {
+
         String method = "CRMFProcessor: verifyPOP: ";
+
+        Auditor auditor = engine.getAuditor();
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
 
@@ -125,7 +128,7 @@ public class CRMFProcessor extends PKIProcessor {
                                 ILogger.SUCCESS,
                                 "method=" + method);
 
-                        audit(auditMessage);
+                        auditor.log(auditMessage);
                     } catch (Exception e) {
                         logger.error("CRMFProcessor: Failed POP verify: " + e.getMessage(), e);
 
@@ -138,7 +141,7 @@ public class CRMFProcessor extends PKIProcessor {
                                 ILogger.FAILURE,
                                 method + e.toString());
 
-                        audit(auditMessage);
+                        auditor.log(auditMessage);
 
                         throw new ECMSGWException(
                                 CMS.getLogMessage("CMSGW_ERROR_POP_VERIFY"));
@@ -155,7 +158,7 @@ public class CRMFProcessor extends PKIProcessor {
                             ILogger.FAILURE,
                             method + "required POP missing");
 
-                    audit(auditMessage);
+                    auditor.log(auditMessage);
 
                     throw new ECMSGWException(
                             CMS.getLogMessage("CMSGW_ERROR_NO_POP"));
@@ -169,11 +172,11 @@ public class CRMFProcessor extends PKIProcessor {
                     ILogger.FAILURE,
                     method + eAudit1.toString());
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
         }
     }
 
-    public X509CertInfo processIndividualRequest(CertReqMsg certReqMsg, AuthToken authToken, IArgBlock httpParams)
+    public X509CertInfo processIndividualRequest(CertReqMsg certReqMsg, AuthToken authToken, ArgBlock httpParams)
             throws EBaseException {
         logger.debug("CRMFProcessor::processIndividualRequest!");
 
@@ -319,17 +322,16 @@ public class CRMFProcessor extends PKIProcessor {
 
     @Override
     public X509CertInfo[] fillCertInfoArray(
-            String protocolString, AuthToken authToken, IArgBlock httpParams, Request req)
+            byte[] bytes,
+            AuthToken authToken,
+            ArgBlock httpParams,
+            Request req)
             throws EBaseException {
 
         logger.debug("CRMFProcessor.fillCertInfoArray!");
 
-        String crmf = protocolString;
-
         try {
-            byte[] crmfBlob = Utils.base64decode(crmf);
-            ByteArrayInputStream crmfBlobIn =
-                    new ByteArrayInputStream(crmfBlob);
+            ByteArrayInputStream crmfBlobIn = new ByteArrayInputStream(bytes);
 
             SEQUENCE crmfMsgs = (SEQUENCE)
                     new SEQUENCE.OF_Template(new CertReqMsg.Template()).decode(crmfBlobIn);

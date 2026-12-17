@@ -18,6 +18,7 @@
 package com.netscape.cms.servlet.admin;
 
 import java.io.IOException;
+import java.util.Collection;
 import java.util.Enumeration;
 import java.util.Hashtable;
 
@@ -26,7 +27,7 @@ import javax.servlet.ServletException;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
-import org.dogtagpki.server.authorization.IAuthzManager;
+import org.dogtagpki.server.authorization.AuthzManager;
 
 import com.netscape.certsrv.acls.ACLEntry;
 import com.netscape.certsrv.base.EBaseException;
@@ -34,12 +35,14 @@ import com.netscape.certsrv.common.Constants;
 import com.netscape.certsrv.common.NameValuePairs;
 import com.netscape.certsrv.common.OpDef;
 import com.netscape.certsrv.common.ScopeDef;
-import com.netscape.certsrv.evaluators.IAccessEvaluator;
+import com.netscape.certsrv.evaluators.AccessEvaluator;
 import com.netscape.certsrv.logging.AuditEvent;
 import com.netscape.certsrv.logging.ILogger;
 import com.netscape.cms.authorization.ACL;
 import com.netscape.cmscore.apps.CMS;
+import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.base.ConfigStore;
+import com.netscape.cmscore.logging.Auditor;
 
 /**
  * Manage Access Control List configuration
@@ -53,7 +56,7 @@ public class ACLAdminServlet extends AdminServlet {
     private static final long serialVersionUID = -322237202045924779L;
     private static final String PROP_EVAL = "accessEvaluator";
     private final static String INFO = "ACLAdminServlet";
-    private IAuthzManager mAuthzMgr = null;
+    private AuthzManager mAuthzMgr;
 
     /**
      * initialize the servlet.
@@ -224,10 +227,9 @@ public class ACLAdminServlet extends AdminServlet {
 
         NameValuePairs params = new NameValuePairs();
 
-        Enumeration<ACL> res = mAuthzMgr.getACLs();
+        Collection<ACL> res = mAuthzMgr.getACLs();
 
-        while (res.hasMoreElements()) {
-            ACL acl = res.nextElement();
+        for (ACL acl : res) {
             String desc = acl.getDescription();
 
             if (desc == null)
@@ -260,52 +262,50 @@ public class ACLAdminServlet extends AdminServlet {
 
         ACL acl = mAuthzMgr.getACL(resourceId);
 
-        if (acl != null) {
-            Enumeration<String> rightsEnum = acl.rights();
-
-            StringBuffer rights = new StringBuffer();
-
-            if (rightsEnum.hasMoreElements()) {
-                while (rightsEnum.hasMoreElements()) {
-                    if (rights.length() != 0) {
-                        rights.append(",");
-                    }
-                    String right = rightsEnum.nextElement();
-
-                    rights.append(right);
-                }
-            }
-
-            params.put(Constants.PR_ACL_OPS, rights.toString());
-
-            Enumeration<ACLEntry> aclEntryEnum;
-            aclEntryEnum = acl.entries();
-            String acis = "";
-
-            if (aclEntryEnum.hasMoreElements()) {
-                while (aclEntryEnum.hasMoreElements()) {
-                    if (acis != "") {
-                        acis += ";";
-                    }
-                    ACLEntry aclEntry = aclEntryEnum.nextElement();
-                    String aci = aclEntry.getACLEntryString();
-
-                    acis += aci;
-                }
-            }
-
-            params.put(Constants.PR_ACI, acis);
-
-            sendResponse(SUCCESS, null, params, resp);
-            return;
-
-        } else {
+        if (acl == null) {
             logger.error(CMS.getLogMessage("ACLS_SRVLT_RESOURCE_NOT_FOUND"));
             sendResponse(ERROR,
                     CMS.getUserMessage(getLocale(req), "CMS_ACL_RESOURCE_NOT_FOUND"),
                     null, resp);
             return;
         }
+        Enumeration<String> rightsEnum = acl.rights();
+
+        StringBuffer rights = new StringBuffer();
+
+        if (rightsEnum.hasMoreElements()) {
+            while (rightsEnum.hasMoreElements()) {
+                if (rights.length() != 0) {
+                    rights.append(",");
+                }
+                String right = rightsEnum.nextElement();
+
+                rights.append(right);
+            }
+        }
+
+        params.put(Constants.PR_ACL_OPS, rights.toString());
+
+        Enumeration<ACLEntry> aclEntryEnum;
+        aclEntryEnum = acl.entries();
+        String acis = "";
+
+        if (aclEntryEnum.hasMoreElements()) {
+            while (aclEntryEnum.hasMoreElements()) {
+                if (acis != "") {
+                    acis += ";";
+                }
+                ACLEntry aclEntry = aclEntryEnum.nextElement();
+                String aci = aclEntry.getACLEntryString();
+
+                acis += aci;
+            }
+        }
+
+        params.put(Constants.PR_ACI, acis);
+
+        sendResponse(SUCCESS, null, params, resp);
+        return;
     }
 
     /**
@@ -326,6 +326,9 @@ public class ACLAdminServlet extends AdminServlet {
             HttpServletResponse resp) throws ServletException, IOException,
             EBaseException {
 
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
+
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
 
@@ -345,7 +348,7 @@ public class ACLAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR,
                         CMS.getUserMessage(getLocale(req), "CMS_ADMIN_SRVLT_NULL_RS_ID"),
@@ -370,7 +373,7 @@ public class ACLAdminServlet extends AdminServlet {
                             ILogger.SUCCESS,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(SUCCESS, null, params, resp);
                 return;
@@ -385,7 +388,7 @@ public class ACLAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR,
                         CMS.getUserMessage(getLocale(req), "CMS_ACL_UPDATE_FAIL"),
@@ -400,7 +403,7 @@ public class ACLAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit1;
@@ -412,7 +415,7 @@ public class ACLAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit2;
@@ -424,7 +427,7 @@ public class ACLAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit3;
@@ -438,10 +441,10 @@ public class ACLAdminServlet extends AdminServlet {
             HttpServletResponse resp) throws ServletException, IOException,
             EBaseException {
         NameValuePairs params = new NameValuePairs();
-        Enumeration<IAccessEvaluator> res = mAuthzMgr.aclEvaluatorElements();
+        Enumeration<AccessEvaluator> res = mAuthzMgr.aclEvaluatorElements();
 
         while (res.hasMoreElements()) {
-            IAccessEvaluator evaluator = res.nextElement();
+            AccessEvaluator evaluator = res.nextElement();
 
             // params.add(evaluator.getType(), evaluator.getDescription());
             params.put(evaluator.getType(), evaluator.getClass().getName());
@@ -454,10 +457,10 @@ public class ACLAdminServlet extends AdminServlet {
             HttpServletResponse resp) throws ServletException, IOException,
             EBaseException {
         NameValuePairs params = new NameValuePairs();
-        Enumeration<IAccessEvaluator> res = mAuthzMgr.aclEvaluatorElements();
+        Enumeration<AccessEvaluator> res = mAuthzMgr.aclEvaluatorElements();
 
         while (res.hasMoreElements()) {
-            IAccessEvaluator evaluator = res.nextElement();
+            AccessEvaluator evaluator = res.nextElement();
             String[] operators = evaluator.getSupportedOperators();
             StringBuffer str = new StringBuffer();
 
@@ -493,6 +496,9 @@ public class ACLAdminServlet extends AdminServlet {
             HttpServletResponse resp, String scope)
             throws ServletException, IOException, EBaseException {
 
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
+
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
 
@@ -510,7 +516,7 @@ public class ACLAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 logger.error(CMS.getLogMessage("ADMIN_SRVLT_NULL_RS_ID"));
                 sendResponse(ERROR,
@@ -549,7 +555,7 @@ public class ACLAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR,
                         CMS.getUserMessage(getLocale(req), "CMS_ACL_CLASS_LOAD_FAIL"),
@@ -572,7 +578,7 @@ public class ACLAdminServlet extends AdminServlet {
                                 ILogger.FAILURE,
                                 auditParams(req));
 
-                    audit(auditMessage);
+                    auditor.log(auditMessage);
 
                     sendResponse(ERROR,
                             CMS.getUserMessage(getLocale(req), "CMS_ACL_ILL_CLASS"),
@@ -591,7 +597,7 @@ public class ACLAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR,
                         CMS.getUserMessage(getLocale(req), "CMS_ACL_ILL_CLASS"),
@@ -616,7 +622,7 @@ public class ACLAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR,
                         CMS.getUserMessage(getLocale(req), "CMS_ACL_COMMIT_FAIL"),
@@ -625,10 +631,10 @@ public class ACLAdminServlet extends AdminServlet {
             }
 
             // Instantiate an object for this implementation
-            IAccessEvaluator evaluator = null;
+            AccessEvaluator evaluator = null;
 
             try {
-                evaluator = (IAccessEvaluator) Class.forName(classPath).getDeclaredConstructor().newInstance();
+                evaluator = (AccessEvaluator) Class.forName(classPath).getDeclaredConstructor().newInstance();
             } catch (Exception e) {
                 logger.error("ACLAdminServlet: " + e.getMessage(), e);
 
@@ -639,7 +645,7 @@ public class ACLAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR,
                         CMS.getUserMessage(getLocale(req), "CMS_ACL_INST_CLASS_FAIL"),
@@ -649,6 +655,7 @@ public class ACLAdminServlet extends AdminServlet {
 
             // initialize the access evaluator
             if (evaluator != null) {
+                evaluator.setCMSEngine(engine);
                 evaluator.init();
                 // add evaluator to list
                 mAuthzMgr.registerEvaluator(type, evaluator);
@@ -664,7 +671,7 @@ public class ACLAdminServlet extends AdminServlet {
                         ILogger.SUCCESS,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             sendResponse(SUCCESS, null, params, resp);
             // } catch( EBaseException eAudit1 ) {
@@ -675,7 +682,7 @@ public class ACLAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit1;
@@ -687,7 +694,7 @@ public class ACLAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit2;
@@ -699,7 +706,7 @@ public class ACLAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit3;
@@ -726,6 +733,9 @@ public class ACLAdminServlet extends AdminServlet {
             HttpServletResponse resp, String scope) throws ServletException,
             IOException, EBaseException {
 
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
+
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
 
@@ -745,7 +755,7 @@ public class ACLAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR,
                         CMS.getUserMessage(getLocale(req), "CMS_ADMIN_SRVLT_NULL_RS_ID"),
@@ -754,7 +764,7 @@ public class ACLAdminServlet extends AdminServlet {
             }
 
             // does the evaluator exist?
-            Hashtable<String, IAccessEvaluator> mEvaluators = mAuthzMgr.getAccessEvaluators();
+            Hashtable<String, AccessEvaluator> mEvaluators = mAuthzMgr.getAccessEvaluators();
 
             if (mEvaluators.containsKey(id) == false) {
                 logger.error("evaluator attempted to be removed not found");
@@ -766,7 +776,7 @@ public class ACLAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR,
                         CMS.getUserMessage(getLocale(req), "CMS_ACL_EVAL_NOT_FOUND"),
@@ -799,7 +809,7 @@ public class ACLAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR,
                         CMS.getUserMessage(getLocale(req), "CMS_ACL_COMMIT_FAIL"),
@@ -814,7 +824,7 @@ public class ACLAdminServlet extends AdminServlet {
                         ILogger.SUCCESS,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             sendResponse(SUCCESS, null, params, resp);
             return;
@@ -826,7 +836,7 @@ public class ACLAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit1;
@@ -838,7 +848,7 @@ public class ACLAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit2;
@@ -850,7 +860,7 @@ public class ACLAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit3;

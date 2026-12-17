@@ -26,10 +26,14 @@ import javax.swing.JLabel;
 import javax.swing.JRadioButton;
 import javax.swing.JTextArea;
 
+import org.dogtagpki.util.cert.CertUtil;
+import org.mozilla.jss.netscape.security.util.Cert;
+
 import com.netscape.admin.certsrv.CMSAdminUtil;
 import com.netscape.admin.certsrv.wizard.IWizardPanel;
 import com.netscape.admin.certsrv.wizard.WizardBasePanel;
 import com.netscape.admin.certsrv.wizard.WizardInfo;
+import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.common.ConfigConstants;
 import com.netscape.certsrv.common.Constants;
 import com.netscape.certsrv.common.NameValuePairs;
@@ -48,10 +52,6 @@ import com.netscape.certsrv.common.TaskId;
 class WIGenKeyCertReqPage extends WizardBasePanel implements IWizardPanel {
     private JTextArea desc;
     private String mPanelName;
-    private static final String CERTREQ_BEGIN_HEADING =
-      "-----BEGIN NEW CERTIFICATE REQUEST-----";
-    private static final String CERTREQ_END_HEADING =
-      "-----END NEW CERTIFICATE REQUEST-----";
     private static final int LINE_COUNT = 76;
     protected String mHelpIndex;
     protected String mTokenName;
@@ -227,21 +227,22 @@ class WIGenKeyCertReqPage extends WizardBasePanel implements IWizardPanel {
     }
 
     private String reformat(String pkcs) {
-        int beginIndex = CERTREQ_BEGIN_HEADING.length();
-        int endIndex = CERTREQ_END_HEADING.length();
-        int totalLen = pkcs.length();
-        String content = pkcs.substring(beginIndex, totalLen-endIndex);
-        String result = CERTREQ_BEGIN_HEADING+"\n";
-        int index = 0;
+        String content;
+        try {
+            content = CertUtil.unwrapCSR(pkcs, false);
+        } catch (EBaseException e) {
+            throw new RuntimeException(e);
+        }
+
+        String result = Cert.REQUEST_HEADER + "\n";
         while (content.length() >= LINE_COUNT) {
             result = result+content.substring(0, LINE_COUNT)+"\n";
             content = content.substring(LINE_COUNT);
         }
         if (content.length() > 0) {
-            result = result+content+"\n"+CERTREQ_END_HEADING;
-        } else {
-            result = result+CERTREQ_END_HEADING;
+            result = result + content + "\n";
         }
+        result = result + Cert.REQUEST_FOOTER;
 
         return result;
     }

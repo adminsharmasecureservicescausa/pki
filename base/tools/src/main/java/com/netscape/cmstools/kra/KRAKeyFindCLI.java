@@ -22,17 +22,18 @@ import java.util.Collection;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
-import org.dogtagpki.cli.CommandCLI;
 
+import com.netscape.certsrv.client.PKIClient;
 import com.netscape.certsrv.key.KeyClient;
 import com.netscape.certsrv.key.KeyInfo;
 import com.netscape.certsrv.key.KeyInfoCollection;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
 /**
  * @author Endi S. Dewata
  */
-public class KRAKeyFindCLI extends CommandCLI {
+public class KRAKeyFindCLI extends SubsystemCommandCLI {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(KRAKeyFindCLI.class);
 
@@ -50,6 +51,9 @@ public class KRAKeyFindCLI extends CommandCLI {
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
+
         Option option = new Option(null, "clientKeyID", true, "Unique client key identifier");
         option.setArgName("client key ID");
         options.addOption(option);
@@ -78,6 +82,10 @@ public class KRAKeyFindCLI extends CommandCLI {
         option.setArgName("realm");
         options.addOption(option);
 
+        option = new Option(null, "owner", true, "Owner name");
+        option.setArgName("owner");
+        options.addOption(option);
+
         option = new Option(null, "output-format", true, "Output format: text (default), json");
         option.setArgName("format");
         options.addOption(option);
@@ -95,6 +103,7 @@ public class KRAKeyFindCLI extends CommandCLI {
         String clientKeyID = cmd.getOptionValue("clientKeyID");
         String status = cmd.getOptionValue("status");
         String realm = cmd.getOptionValue("realm");
+        String ownerName = cmd.getOptionValue("owner");
         String outputFormat = cmd.getOptionValue("output-format", "text");
 
         String s = cmd.getOptionValue("maxResults");
@@ -112,8 +121,9 @@ public class KRAKeyFindCLI extends CommandCLI {
         MainCLI mainCLI = (MainCLI) getRoot();
         mainCLI.init();
 
-        KeyClient keyClient = keyCLI.getKeyClient();
-        KeyInfoCollection keys = keyClient.listKeys(clientKeyID, status, maxResults, maxTime, start, size, realm);
+        PKIClient client = getPKIClient();
+        KeyClient keyClient = keyCLI.getKeyClient(client);
+        KeyInfoCollection keys = keyClient.listKeys(clientKeyID, status, maxResults, maxTime, start, size, realm, ownerName);
 
         if ("json".equalsIgnoreCase(outputFormat)) {
             System.out.println(keys.toJSON());
@@ -133,7 +143,7 @@ public class KRAKeyFindCLI extends CommandCLI {
                     System.out.println();
                 }
 
-                KRAKeyCLI.printKeyInfo(info);
+                KRAKeyCLI.printKeyInfo(info, false);
             }
 
             MainCLI.printMessage("Number of entries returned " + entries.size());

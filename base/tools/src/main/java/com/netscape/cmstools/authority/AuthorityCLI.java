@@ -4,16 +4,14 @@ import java.math.BigInteger;
 
 import org.dogtagpki.cli.CLI;
 
-import com.netscape.certsrv.authority.AuthorityClient;
 import com.netscape.certsrv.authority.AuthorityData;
-import com.netscape.certsrv.client.PKIClient;
+import com.netscape.certsrv.dbs.certdb.CertId;
 import com.netscape.cmstools.ca.CACLI;
 import com.netscape.cmstools.cli.MainCLI;
 
 public class AuthorityCLI extends CLI {
 
     public CACLI caCLI;
-    public AuthorityClient authorityClient;
 
     public AuthorityCLI(CACLI caCLI) {
         super("authority", "CA management commands", caCLI);
@@ -30,22 +28,8 @@ public class AuthorityCLI extends CLI {
 
     @Override
     public String getFullName() {
-        if (parent instanceof MainCLI) {
-            // do not include MainCLI's name
-            return name;
-        } else {
-            return parent.getFullName() + "-" + name;
-        }
-    }
-
-    public AuthorityClient getAuthorityClient() throws Exception {
-
-        if (authorityClient != null) return authorityClient;
-
-        PKIClient client = getClient();
-        authorityClient = new AuthorityClient(client, "ca");
-
-        return authorityClient;
+        // do not include MainCLI's name
+        return parent instanceof MainCLI ? name : parent.getFullName() + "-" + name;
     }
 
     protected static void printAuthorityData(AuthorityData data) {
@@ -64,8 +48,10 @@ public class AuthorityCLI extends CLI {
             System.out.println("  Issuer DN:      " + issuerDN);
 
         BigInteger serial = data.getSerial();
-        if (serial != null)
-            System.out.println("  Serial no:      " + serial);
+        if (serial != null) {
+            CertId certID = new CertId(serial);
+            System.out.println("  Serial no:      " + certID.toHexString());
+        }
 
         System.out.println("  Enabled:        " + data.getEnabled());
         System.out.println("  Ready to sign:  " + data.getReady());

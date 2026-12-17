@@ -40,8 +40,8 @@ import com.netscape.certsrv.profile.EProfileException;
 import com.netscape.certsrv.property.Descriptor;
 import com.netscape.certsrv.property.EPropertyException;
 import com.netscape.certsrv.property.IDescriptor;
+import com.netscape.cms.profile.common.PolicyDefaultConfig;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.request.Request;
 
 /**
@@ -84,7 +84,7 @@ public class CRLDistributionPointsExtDefault extends EnrollExtDefault {
     }
 
     @Override
-    public void init(CAEngineConfig engineConfig, ConfigStore config) throws EProfileException {
+    public void init(CAEngineConfig engineConfig, PolicyDefaultConfig config) throws EProfileException {
         super.init(engineConfig, config);
         refreshConfigAndValueNames();
     }
@@ -374,9 +374,8 @@ public class CRLDistributionPointsExtDefault extends EnrollExtDefault {
                         logger.error("CRLDistributeionPointsExtDefault: addReasons Unknown reason: " + s);
                         throw new EPropertyException(CMS.getUserMessage(
                                     locale, "CMS_INVALID_PROPERTY", s));
-                    } else {
-                        reasonBits |= r.getBitMask();
                     }
+                    reasonBits |= r.getBitMask();
                 }
 
                 if (reasonBits != 0) {
@@ -425,11 +424,7 @@ public class CRLDistributionPointsExtDefault extends EnrollExtDefault {
             if (ext == null) {
                 return null;
             }
-            if (ext.isCritical()) {
-                return "true";
-            } else {
-                return "false";
-            }
+            return ext.isCritical() ? "true" : "false";
         } else if (name.equals(VAL_CRL_DISTRIBUTION_POINTS)) {
             ext = (CRLDistributionPointsExtension)
                     getExtension(PKIXExtensions.CRLDistributionPoints_Id.toString(),

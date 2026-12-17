@@ -24,10 +24,12 @@ from __future__ import print_function
 
 import functools
 import inspect
+import json
 import logging
 import os
 import ssl
 import warnings
+import urllib
 
 import requests
 from requests import adapters
@@ -36,6 +38,9 @@ try:
     from requests.packages.urllib3.exceptions import InsecureRequestWarning
 except ImportError:
     from urllib3.exceptions import InsecureRequestWarning
+
+import pki.info
+import pki.util
 
 logger = logging.getLogger(__name__)
 
@@ -94,9 +99,12 @@ class SSLContextAdapter(adapters.HTTPAdapter):
 
     def init_poolmanager(self, connections, maxsize,
                          block=adapters.DEFAULT_POOLBLOCK, **pool_kwargs):
-        context = ssl.SSLContext(
-            ssl.PROTOCOL_TLS  # pylint: disable=no-member
-        )
+
+        if hasattr(ssl, "PROTOCOL_TLS_CLIENT"):
+            tls_version = ssl.PROTOCOL_TLS_CLIENT
+        else:
+            tls_version = ssl.PROTOCOL_TLS
+        context = ssl.SSLContext(tls_version)
 
         # Enable post handshake authentication for TLS 1.3
         if getattr(context, "post_handshake_auth", None) is not None:
@@ -115,9 +123,11 @@ class SSLContextAdapter(adapters.HTTPAdapter):
         for capath in self.capaths:
             context.load_verify_locations(capath=capath)
 
-        if self.verify:
-            # Enable certificate verification
-            context.verify_mode = ssl.VerifyMode.CERT_REQUIRED  # pylint: disable=no-member
+        if not self.verify:
+            # Disable certificate verification
+            context.verify_mode = ssl.VerifyMode.CERT_OPTIONAL  # pylint: disable=no-member
+            # Disable check_hostname
+            context.check_hostname = False
 
         pool_kwargs['ssl_context'] = context
         return super().init_poolmanager(
@@ -163,7 +173,10 @@ class PKIConnection:
 
         self.protocol = protocol
         self.hostname = hostname
-        self.port = port
+        self.port = str(port)
+
+        # TODO: remove subsystem name from PKIConnection once all supported code
+        # has been changed to use PKIClient.
         self.subsystem = subsystem
 
         self.rootURI = self.protocol + '://' + self.hostname
@@ -360,6 +373,106 @@ class PKIConnection:
         return r
 
 
+class PKIClient:
+
+    def __init__(
+            self,
+            url,
+            trust_env=None,
+            verify=True,
+            ca_bundle=None,
+            api_version=None):
+
+        self.url = urllib.parse.urlparse(url)
+
+        if self.url.port:
+            port = self.url.port
+        elif self.url.scheme == 'http':
+            port = 80
+        elif self.url.scheme == 'https':
+            port = 443
+        else:
+            raise Exception('Unsupported URL scheme: %s' % self.url.scheme)
+
+        self.info = None
+        self.server_version = None
+        self.api_version = api_version
+
+        if api_version == 'v1':
+            self.api_path = 'rest'
+        else:
+            self.api_path = api_version
+
+        # TODO: do not hard-code message format
+        self.connection = PKIConnection(
+            protocol=self.url.scheme,
+            hostname=self.url.hostname,
+            port=port,
+            accept='application/json',
+            trust_env=trust_env,
+            verify=verify,
+            cert_paths=ca_bundle
+        )
+
+        self.info_client = pki.info.InfoClient(self)
+
+    def authenticate(self, username=None, password=None):
+        self.connection.authenticate(username, password)
+
+    def set_client_auth(self, client_cert, client_key=None):
+        self.connection.set_authentication_cert(client_cert, client_key)
+
+    def connect(self):
+
+        logger.info('Connecting to %s', urllib.parse.urlunparse(self.url))
+
+        self.info = self.info_client.get_info()
+
+        self.server_version = pki.util.Version(self.info.version)
+        logger.debug('- server version: %s', self.server_version)
+
+        # if not specified, set REST API version and path based on server version
+        if not self.api_version:
+            if self.server_version >= pki.util.Version('11.6.0'):
+                # use REST API v2 for PKI 11.6.0 or later
+                self.api_version = 'v2'
+                self.api_path = 'v2'
+            else:
+                self.api_version = 'v1'
+                self.api_path = 'rest'
+
+        logger.debug('- API version: %s', self.api_version)
+        logger.debug('- API path: %s', self.api_path)
+
+    def get_info(self):
+
+        if not self.info:
+            self.connect()
+
+        return self.info
+
+    def get_server_version(self):
+
+        if not self.server_version:
+            self.connect()
+
+        return self.server_version
+
+    def get_api_version(self):
+
+        if not self.api_version:
+            self.connect()
+
+        return self.api_version
+
+    def get_api_path(self):
+
+        if not self.api_path:
+            self.connect()
+
+        return self.api_path
+
+
 def main():
     """
     Test code for the PKIConnection class.
@@ -369,7 +482,12 @@ def main():
     headers = {'Content-type': 'application/json',
                'Accept': 'application/json'}
     conn.set_authentication_cert('/root/temp4.pem')
-    print(conn.get("", headers).json())
+    response = conn.get("", headers)
+
+    json_response = response.json()
+    logger.debug('Response:\n%s', json.dumps(json_response, indent=4))
+
+    print(json_response)
 
 
 if __name__ == "__main__":

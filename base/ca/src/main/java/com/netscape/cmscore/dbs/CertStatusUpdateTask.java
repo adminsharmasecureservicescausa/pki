@@ -17,9 +17,8 @@
 // --- END COPYRIGHT BLOCK ---
 package com.netscape.cmscore.dbs;
 
-import java.math.BigInteger;
 import java.util.Date;
-import java.util.Vector;
+import java.util.Iterator;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadFactory;
@@ -28,12 +27,14 @@ import java.util.concurrent.TimeUnit;
 import org.dogtagpki.server.ca.CAEngine;
 
 import com.netscape.ca.CRLIssuingPoint;
+import com.netscape.ca.CertRecordProcessor;
 import com.netscape.certsrv.base.EBaseException;
+import com.netscape.certsrv.dbs.certdb.CertId;
 import com.netscape.cmscore.apps.CMS;
 
 public class CertStatusUpdateTask implements Runnable {
 
-    public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CertStatusUpdateTask.class);
+    public static final org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CertStatusUpdateTask.class);
 
     CertificateRepository repository;
 
@@ -75,41 +76,19 @@ public class CertStatusUpdateTask implements Runnable {
         logger.info("CertStatusUpdateTask: Updating invalid certs to valid");
         Date now = new Date();
 
-        CertRecordList recordList = repository.getInvalidCertsByNotBeforeDate(now, -1 * pageSize);
+        RecordPagedList<CertRecord> recordList = repository.getInvalidCertsByNotBeforeDate(now);
+        Iterator<CertRecord> certRecIterator = recordList.iterator();
 
-        int totalSize = recordList.getSize();
-        logger.debug("CertStatusUpdateTask: - total size: " + totalSize);
+        int recs = 0;
+        while (certRecIterator.hasNext() && recs < maxRecords) {
+            CertRecord certRecord = certRecIterator.next();
+            CertId certID = new CertId(certRecord.getSerialNumber());
 
-        if (totalSize <= 0) {
-            logger.debug("CertStatusUpdateTask: No invalid certs");
-            return;
+            logger.debug("CertStatusUpdateTask: Cert {} has become valid", certID.toHexString());
+            repository.updateStatus(certID, CertRecord.STATUS_VALID);
+            recs++;
         }
-
-        int listSize = recordList.getSizeBeforeJumpTo();
-        listSize = Math.min(listSize, maxRecords);
-        logger.debug("CertStatusUpdateTask: - list size: " + listSize);
-
-        Vector<BigInteger> list = new Vector<>(listSize);
-
-        for (int i = 0; i < listSize; i++) {
-            CertRecord certRecord = recordList.getCertRecord(i);
-
-            if (certRecord == null) {
-                logger.warn("CertStatusUpdateTask: Cert record #" + i + " missing");
-                continue;
-            }
-
-            Date notBefore = certRecord.getNotBefore();
-            if (notBefore.after(now)) {
-                logger.debug("CertStatusUpdateTask: Cert record #" + i + " not yet valid");
-                continue;
-            }
-
-            logger.debug("CertStatusUpdateTask: Updating cert record #" + i + " to valid");
-            list.add(certRecord.getSerialNumber());
-        }
-
-        repository.updateStatus(list, CertRecord.STATUS_VALID);
+        logger.debug("CertStatusUpdateTask: - invalid list size: {}", recs);
     }
 
     /**
@@ -121,42 +100,21 @@ public class CertStatusUpdateTask implements Runnable {
         logger.info("CertStatusUpdateTask: Updating valid certs to expired");
         Date now = new Date();
 
-        CertRecordList recordList = repository.getValidCertsByNotAfterDate(now, -1 * pageSize);
+        RecordPagedList<CertRecord> recordList = repository.getValidCertsByNotAfterDate(now);
+        Iterator<CertRecord> certRecIterator = recordList.iterator();
 
-        int totalSize = recordList.getSize();
-        logger.debug("CertStatusUpdateTask: - total size: " + totalSize);
+        int recs = 0;
+        while (certRecIterator.hasNext() && recs < maxRecords) {
+            CertRecord certRecord = certRecIterator.next();
+            CertId certID = new CertId(certRecord.getSerialNumber());
 
-        if (totalSize <= 0) {
-            logger.debug("CertStatusUpdateTask: No invalid certs");
-            return;
+            logger.debug("CertStatusUpdateTask: Cert {} has become expired", certID.toHexString());
+            repository.updateStatus(certID, CertRecord.STATUS_EXPIRED);
+            recs++;
         }
-
-        int listSize = recordList.getSizeBeforeJumpTo();
-        listSize = Math.min(listSize, maxRecords);
-        logger.debug("CertStatusUpdateTask: - list size: " + listSize);
-
-        Vector<BigInteger> list = new Vector<>(listSize);
-
-        for (int i = 0; i < listSize; i++) {
-            CertRecord certRecord = recordList.getCertRecord(i);
-
-            if (certRecord == null) {
-                logger.warn("CertStatusUpdateTask: Cert record #" + i + " missing");
-                continue;
-            }
-
-            Date notAfter = certRecord.getNotAfter();
-            if (notAfter.after(now)) {
-                logger.debug("CertStatusUpdateTask: Cert record #" + i + " not yet expired");
-                continue;
-            }
-
-            logger.debug("CertStatusUpdateTask: Updating cert record #" + i + " to expired");
-            list.add(certRecord.getSerialNumber());
-        }
-
-        repository.updateStatus(list, CertRecord.STATUS_EXPIRED);
+        logger.debug("CertStatusUpdateTask: - valid list size: {}", recs);
     }
+
     /**
      * Updates a certificate status from REVOKED to REVOKED_EXPIRED
      * if a revoked certificate becomes expired.
@@ -167,62 +125,35 @@ public class CertStatusUpdateTask implements Runnable {
         CAEngine engine = CAEngine.getInstance();
         Date now = new Date();
 
-        CertRecordList recordList = repository.getRevokedCertsByNotAfterDate(now, -1 * pageSize);
+        RecordPagedList<CertRecord> recordList = repository.getRevokedCertsByNotAfterDate(now);
+        Iterator<CertRecord> certRecIterator = recordList.iterator();
 
-        int totalSize = recordList.getSize();
-        logger.debug("CertStatusUpdateTask: - total size: " + totalSize);
+        int recs = 0;
+        while (certRecIterator.hasNext() && recs < maxRecords) {
+            CertRecord certRecord = certRecIterator.next();
+            CertId certID = new CertId(certRecord.getSerialNumber());
 
-        if (totalSize <= 0) {
-            logger.debug("CertStatusUpdateTask: No invalid certs");
-            return;
-        }
-
-        int listSize = recordList.getSizeBeforeJumpTo();
-        listSize = Math.min(listSize, maxRecords);
-        logger.debug("CertStatusUpdateTask: - list size: " + listSize);
-
-        Vector<BigInteger> list = new Vector<>(listSize);
-
-        for (int i = 0; i < listSize; i++) {
-            CertRecord certRecord = recordList.getCertRecord(i);
-
-            if (certRecord == null) {
-                logger.warn("CertStatusUpdateTask: Cert record #" + i + " missing");
-                continue;
-            }
-
-            Date notAfter = certRecord.getNotAfter();
-            if (notAfter.after(now)) {
-                logger.debug("CertStatusUpdateTask: Cert record #" + i + " not yet expired");
-                continue;
-            }
-
-            logger.debug("CertStatusUpdateTask: Updating cert record #" + i + " to expired");
-            list.add(certRecord.getSerialNumber());
-        }
-
-        repository.updateStatus(list, CertRecord.STATUS_REVOKED_EXPIRED);
-
-        // notify all CRL issuing points about revoked and expired certificates
-
-        for (int i = 0; i < list.size(); i++) {
-            BigInteger serialNumber = list.elementAt(i);
-
+            logger.debug("CertStatusUpdateTask: Cert {} has become expired", certID.toHexString());
+            repository.updateStatus(certID, CertRecord.STATUS_REVOKED_EXPIRED);
+            // notify all CRL issuing points about revoked and expired certificate
             for (CRLIssuingPoint issuingPoint : engine.getCRLIssuingPoints()) {
-                issuingPoint.addExpiredCert(serialNumber);
+                issuingPoint.addExpiredCert(certID.toBigInteger());
             }
+            recs++;
         }
+        logger.debug("CertStatusUpdateTask: - valid list size: {}", recs);
     }
 
     /**
      * Updates certificate status.
+     *
+     * This code and processRevokedCerts() are mutually exclusive.
      *
      * @exception EBaseException failed to update
      */
     public synchronized void updateCertStatus() throws Exception {
 
         logger.info("CertStatusUpdateTask: Updating cert status");
-        // this code and CRLIssuingPoint.processRevokedCerts() are mutually exclusive
 
         logger.debug(CMS.getLogMessage("CMSCORE_DBS_START_VALID_SEARCH"));
         updateInvalidCertificates();
@@ -235,6 +166,30 @@ public class CertStatusUpdateTask implements Runnable {
         logger.debug(CMS.getLogMessage("CMSCORE_DBS_START_REVOKED_EXPIRED_SEARCH"));
         updateRevokedExpiredCertificates();
         logger.debug(CMS.getLogMessage("CMSCORE_DBS_FINISH_REVOKED_EXPIRED_SEARCH"));
+    }
+
+    /**
+     * Processes revoked certificates.
+     *
+     * This code and updateCertStatus() are mutually exclusive.
+     */
+    public synchronized void processRevokedCerts(
+            CertRecordProcessor cp,
+            String filter,
+            int pageSize) throws EBaseException {
+
+        logger.info("CertStatusUpdateTask: Processing revoked certs");
+
+        RecordPagedList<CertRecord> list = repository.findPagedCertRecords(
+                filter,
+                new String[] {
+                        CertRecord.ATTR_ID, CertRecord.ATTR_REVO_INFO, "objectclass"
+                },
+                null);
+        for (CertRecord certRecord: list) {
+            cp.process(certRecord);
+        }
+        logger.info("CertStatusUpdateTask: Done processing revoked certs");
     }
 
     @Override

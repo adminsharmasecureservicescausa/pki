@@ -23,14 +23,14 @@ import java.util.Hashtable;
 import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.ISubsystem;
 import com.netscape.certsrv.notification.ENotificationException;
-import com.netscape.certsrv.notification.IEmailFormProcessor;
-import com.netscape.certsrv.notification.IMailNotification;
+import com.netscape.cms.notification.MailNotification;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.apps.CMSEngine;
-import com.netscape.cmscore.base.ConfigStore;
+import com.netscape.cmscore.jobs.JobConfig;
 import com.netscape.cmscore.jobs.JobCron;
+import com.netscape.cmscore.jobs.JobsScheduler;
+import com.netscape.cmscore.notification.EmailFormProcessor;
 import com.netscape.cmscore.notification.EmailTemplate;
 import com.netscape.cmscore.request.Request;
 
@@ -42,7 +42,7 @@ import com.netscape.cmscore.request.Request;
  */
 public abstract class Job implements Runnable {
 
-    public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(Job.class);
+    public static final org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(Job.class);
 
     // config parameters...
     protected static final String PROP_SUMMARY = "summary";
@@ -56,9 +56,11 @@ public abstract class Job implements Runnable {
     protected static final String STATUS_FAILURE = "failed";
     protected static final String STATUS_SUCCESS = "succeeded";
 
+    protected CMSEngine engine;
+
     // variables used by the Job Scheduler Daemon
     protected String mImplName = null;
-    protected ConfigStore mConfig;
+    protected JobConfig mConfig;
     protected String mId = null;
     protected String mCron = null;
     protected JobCron mJobCron;
@@ -76,7 +78,14 @@ public abstract class Job implements Runnable {
 
     boolean stopped;
 
-    public Job() {
+    protected Job() {/* Prevent instantiation */}
+
+    public CMSEngine getCMSEngine() {
+        return engine;
+    }
+
+    public void setCMSEngine(CMSEngine engine) {
+        this.engine = engine;
     }
 
     /**
@@ -98,8 +107,9 @@ public abstract class Job implements Runnable {
         boolean enabled = false;
 
         try {
-            enabled = mConfig.getBoolean(PROP_ENABLED, false);
+            enabled = mConfig.isEnabled();
         } catch (EBaseException e) {
+            // Swallow exceptions?
         }
         return enabled;
     }
@@ -112,10 +122,24 @@ public abstract class Job implements Runnable {
      * @param config configuration store for this instance
      * @exception EBaseException any initialization failure
      */
-    public abstract void init(ISubsystem owner, String id, String implName, ConfigStore config) throws EBaseException;
+    public void init(JobsScheduler scheduler, String id, String implName, JobConfig config) throws EBaseException {
 
-    @Override
-    public abstract void run();
+        logger.info("Job: Initializing job {}", id);
+
+        mId = id;
+
+        mImplName = implName;
+        logger.info("Job: - plugin: {}", implName);
+
+        mConfig = config;
+
+        mCron = config.getCron();
+        logger.info("Job: - cron: {}", mCron);
+
+        if (mCron != null) {
+            mJobCron = scheduler.createJobCron(mCron);
+        }
+    }
 
     /***********************
      * public methods
@@ -162,7 +186,7 @@ public abstract class Job implements Runnable {
      *
      * @return configuration store
      */
-    public ConfigStore getConfigStore() {
+    public JobConfig getConfigStore() {
         return mConfig;
     }
 
@@ -178,7 +202,7 @@ public abstract class Job implements Runnable {
         EmailTemplate template = new EmailTemplate(templatePath);
 
         if (!template.init()) {
-            logger.warn("Job: " + CMS.getLogMessage("JOBS_TEMPLATE_INIT_ERROR"));
+            logger.warn("Job: {}", CMS.getLogMessage("JOBS_TEMPLATE_INIT_ERROR"));
             return null;
         }
 
@@ -193,39 +217,39 @@ public abstract class Job implements Runnable {
     }
 
     protected void mailSummary(String content) {
+
+        logger.info("Job: Sending email to {}", mSummaryReceiverEmail);
+
         // no need for email resolver here...
-        CMSEngine engine = CMS.getCMSEngine();
-        IMailNotification mn = engine.getMailNotification();
+        MailNotification mn = engine.getMailNotification();
 
         mn.setFrom(mSummarySenderEmail);
         mn.setTo(mSummaryReceiverEmail);
         mn.setSubject(mSummaryMailSubject);
-        if (mMailHTML == true) {
+        if (mMailHTML) {
             mn.setContentType("text/html");
         }
 
         mn.setContent(content);
         try {
             mn.sendNotification();
-        } catch (ENotificationException e) {
-            logger.warn("Job: " + CMS.getLogMessage("JOBS_SEND_NOTIFICATION", e.toString()), e);
-        } catch (IOException e) {
-            logger.warn("Job: " + CMS.getLogMessage("JOBS_SEND_NOTIFICATION", e.toString()), e);
+        } catch (ENotificationException | IOException e) {
+            logger.warn("Job: {}", CMS.getLogMessage("JOBS_SEND_NOTIFICATION", e.toString()), e);
         }
     }
 
     protected void buildItemParams(X509CertImpl cert) {
-        mItemParams.put(IEmailFormProcessor.TOKEN_SERIAL_NUM,
+        mItemParams.put(EmailFormProcessor.TOKEN_SERIAL_NUM,
                 cert.getSerialNumber().toString());
-        mItemParams.put(IEmailFormProcessor.TOKEN_HEX_SERIAL_NUM,
+        mItemParams.put(EmailFormProcessor.TOKEN_HEX_SERIAL_NUM,
                 cert.getSerialNumber().toString(16));
-        mItemParams.put(IEmailFormProcessor.TOKEN_ISSUER_DN,
+        mItemParams.put(EmailFormProcessor.TOKEN_ISSUER_DN,
                 cert.getIssuerName().toString());
-        mItemParams.put(IEmailFormProcessor.TOKEN_SUBJECT_DN,
+        mItemParams.put(EmailFormProcessor.TOKEN_SUBJECT_DN,
                 cert.getSubjectName().toString());
-        mItemParams.put(IEmailFormProcessor.TOKEN_NOT_AFTER,
+        mItemParams.put(EmailFormProcessor.TOKEN_NOT_AFTER,
                 cert.getNotAfter().toString());
-        mItemParams.put(IEmailFormProcessor.TOKEN_NOT_BEFORE,
+        mItemParams.put(EmailFormProcessor.TOKEN_NOT_BEFORE,
                 cert.getNotBefore().toString());
         // ... and more
     }
@@ -234,38 +258,36 @@ public abstract class Job implements Runnable {
         String re = r.getExtDataInString(Request.HTTP_PARAMS, "csrRequestorEmail");
 
         if (re != null) {
-            mItemParams.put(IEmailFormProcessor.TOKEN_REQUESTOR_EMAIL, re);
+            mItemParams.put(EmailFormProcessor.TOKEN_REQUESTOR_EMAIL, re);
         }
 
         String ct = r.getExtDataInString(Request.HTTP_PARAMS, Request.CERT_TYPE);
 
         if (ct != null) {
-            mItemParams.put(IEmailFormProcessor.TOKEN_CERT_TYPE, ct);
+            mItemParams.put(EmailFormProcessor.TOKEN_CERT_TYPE, ct);
         }
 
         String rt = r.getExtDataInString(Request.REQ_TYPE);
 
         if (rt != null) {
-            mItemParams.put(IEmailFormProcessor.TOKEN_REQUEST_TYPE, rt);
+            mItemParams.put(EmailFormProcessor.TOKEN_REQUEST_TYPE, rt);
         }
     }
 
     protected void buildItemParams(String name, String val) {
-        if (val != null)
-            mItemParams.put(name, val);
-        else {
-            logger.debug("Job: buildItemParams: null value for name= " + name);
-            mItemParams.put(name, "");
+        if (val == null) {
+            logger.debug("Job: buildItemParams: null value for name={}", name);
+            val = "";
         }
+        mContentParams.put(name, val);
     }
 
     protected void buildContentParams(String name, String val) {
-        if (val != null)
-            mContentParams.put(name, val);
-        else {
-            logger.debug("Job: buildContentParams: null value for name= " + name);
-            mContentParams.put(name, "");
+        if (val == null) {
+            logger.debug("Job: buildContentParams: null value for name={}", name);
+            val = "";
         }
+        mContentParams.put(name, val);
     }
 
     /**

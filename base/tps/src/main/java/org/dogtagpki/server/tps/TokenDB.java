@@ -34,11 +34,12 @@ import org.dogtagpki.server.tps.dbs.TokenCertStatus;
 import org.dogtagpki.server.tps.dbs.TokenRecord;
 import org.dogtagpki.server.tps.main.ExternalRegCertToRecover;
 import org.dogtagpki.tps.main.TPSException;
+import org.dogtagpki.tps.msg.EndOpMsg.TPSStatus;
 import org.mozilla.jss.netscape.security.x509.RevocationReason;
 import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.dbs.EDBRecordNotFoundException;
+import com.netscape.certsrv.dbs.DBRecordNotFoundException;
 import com.netscape.certsrv.tps.token.TokenStatus;
 
 /*
@@ -214,7 +215,7 @@ public class TokenDB {
         TokenRecord existingTokenRecord;
         try {
             existingTokenRecord = tps.tokenDatabase.getRecord(id);
-        } catch (EDBRecordNotFoundException e) {
+        } catch (DBRecordNotFoundException e) {
             String logMsg = method + e.getMessage();
             logger.error(logMsg, e);
             throw new TPSException(logMsg);
@@ -270,7 +271,7 @@ public class TokenDB {
 
         boolean testAddCertsFailure = false;
 	//Contrive a very difficult to reproduce testing scenario
-        org.dogtagpki.server.tps.TPSEngine engine = org.dogtagpki.server.tps.TPSEngine.getInstance();
+        TPSEngine engine = TPSEngine.getInstance();
 	try {
 	    TPSEngineConfig configStore = engine.getConfig();
             // get conn ID
@@ -605,9 +606,8 @@ public class TokenDB {
                 logger.warn(method + "token " + cert.getTokenID() + " contains the cert and has status: "
                         + tokenRecord.getTokenStatus() + "... returning false");
                 return false;
-            } else {
-                logger.debug(method + "token " + cert.getTokenID() + " status: " + tokenRecord.getTokenStatus());
             }
+            logger.debug(method + "token " + cert.getTokenID() + " status: " + tokenRecord.getTokenStatus());
 
         }
 
@@ -623,7 +623,7 @@ public class TokenDB {
 
         logger.debug(method + "begins: tokenReason=" + tokenReason);
 
-        org.dogtagpki.server.tps.TPSEngine engine = org.dogtagpki.server.tps.TPSEngine.getInstance();
+        TPSEngine engine = TPSEngine.getInstance();
         try {
 
             TPSEngineConfig configStore = engine.getConfig();
@@ -672,9 +672,14 @@ public class TokenDB {
             tdbActivity(ActivityDatabase.OP_CERT_REVOCATION, tokenRecord,
                     ipAddress, logMsg, "success", remoteUser);
 
-        } catch (Exception e) {
-            logMsg = "certificate not revoked: " + cert.getSerialNumber() + ": " + e.getMessage();
-            logger.warn(method + ": " + logMsg, e);
+        } catch (TPSException e) {
+            logMsg = "certificate not revoked: " + cert.getSerialNumber() + ": " + e;
+            logger.debug(method + ": " + logMsg);
+            if (e.getStatus() == TPSStatus.STATUS_NO_ERROR) {
+                tdbActivity(ActivityDatabase.OP_TOKEN_MODIFY, tokenRecord,
+                        ipAddress, e.getMessage(), "success", remoteUser);
+                return;
+            }
 
             tdbActivity(ActivityDatabase.OP_CERT_REVOCATION, tokenRecord,
                     ipAddress, e.getMessage(), "failure", remoteUser);
@@ -692,7 +697,7 @@ public class TokenDB {
         String method = "TokenDB.unrevokeCert";
         String logMsg;
 
-        org.dogtagpki.server.tps.TPSEngine engine = org.dogtagpki.server.tps.TPSEngine.getInstance();
+        TPSEngine engine = TPSEngine.getInstance();
         try {
             TPSEngineConfig configStore = engine.getConfig();
 
@@ -750,7 +755,7 @@ public class TokenDB {
 
         String method = "TokenDB.checkShouldRevoke:";
         String msg = "";
-        org.dogtagpki.server.tps.TPSEngine engine = org.dogtagpki.server.tps.TPSEngine.getInstance();
+        TPSEngine engine = TPSEngine.getInstance();
         TPSEngineConfig configStore = engine.getConfig();
 
         if (cert == null) {
@@ -765,14 +770,12 @@ public class TokenDB {
                         method + "certificate " + cert.getSerialNumber() +
                                 " already revoked and reason has not changed.");
             }
-            else {
-                logger.debug(method + "Cert " + cert.getSerialNumber() +
-                        " already revoked, but reason has changed, so revoking again.");
-                logger.debug(method + "Previous reason was: " +
-                        ((existingTokenReason == null) ? "(null)" : existingTokenReason));
-                logger.debug(method + "New reason is: " +
-                        ((tokenReason == null) ? "(null)" : tokenReason));
-            }
+            logger.debug(method + "Cert " + cert.getSerialNumber() +
+                    " already revoked, but reason has changed, so revoking again.");
+            logger.debug(method + "Previous reason was: " +
+                    ((existingTokenReason == null) ? "(null)" : existingTokenReason));
+            logger.debug(method + "New reason is: " +
+                    ((tokenReason == null) ? "(null)" : tokenReason));
         }
         logger.debug(method + "begins: ");
 
@@ -790,7 +793,8 @@ public class TokenDB {
                     "certificate revocation (serial " + cert.getSerialNumber() +
                     ") not enabled for tokenType: " + tokenType +
                     ", keyType: " + keyType +
-                    ", state: " + tokenReason);
+                    ", state: " + tokenReason,
+                    TPSStatus.STATUS_NO_ERROR);
         }
 
         // check if expired certificates should be revoked.
@@ -804,11 +808,11 @@ public class TokenDB {
             Date now = new Date();
             if (now.after(notAfter)) {
                 throw new TPSException(
-                        "revocation not enabled for expired cert: " + cert.getSerialNumber());
+                        "revocation not enabled for expired cert: " + cert.getSerialNumber(), TPSStatus.STATUS_NO_ERROR);
             }
             if (now.before(notBefore)) {
                 throw new TPSException(
-                        "revocation not enabled for cert that is not yet valid: " + cert.getSerialNumber());
+                        "revocation not enabled for cert that is not yet valid: " + cert.getSerialNumber(), TPSStatus.STATUS_NO_ERROR);
             }
         }
 
@@ -821,8 +825,9 @@ public class TokenDB {
             if (!isLastActiveSharedCert(cert.getSerialNumber(), cert.getIssuedBy(), tokenRecord.getId())) {
                 msg = "revocation not permitted as certificate " + cert.getSerialNumber() +
                         " is shared by another active token";
-                logger.error(method + " holdRevocation true; " + msg);
-                throw new TPSException(msg);
+                logger.error(method + " holdRevocationUntilLastCredential true; " + msg);
+                throw new TPSException(msg,
+                    TPSStatus.STATUS_NO_ERROR);
             }
         }
         logger.debug(method + "revocation allowed.");

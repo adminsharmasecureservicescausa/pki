@@ -17,34 +17,30 @@
 //--- END COPYRIGHT BLOCK ---
 package com.netscape.certsrv.system;
 
-import java.util.List;
-
-import javax.ws.rs.core.GenericType;
-import javax.ws.rs.core.Response;
+import java.util.Collection;
 
 import com.netscape.certsrv.client.Client;
 import com.netscape.certsrv.client.PKIClient;
+import com.netscape.certsrv.client.SubsystemClient;
 
 /**
 * @author Ade Lee &lt;alee@redhat.com&gt;
 */
 public class FeatureClient extends Client {
 
-  public FeatureResource featureClient;
+    public FeatureClient(SubsystemClient subsystemClient) throws Exception {
+        this(subsystemClient.client, subsystemClient.getName());
+    }
 
-  public FeatureClient(PKIClient client, String subsystem) throws Exception {
-      super(client, subsystem, "feature");
-      featureClient = createProxy(FeatureResource.class);
-  }
+    public FeatureClient(PKIClient client, String subsystem) throws Exception {
+        super(client, subsystem, "config/features");
+    }
 
-  public List<Feature> listFeatures() throws Exception {
-      Response response = featureClient.listFeatures();
-      GenericType<List<Feature>> type = new GenericType<>() {};
-      return client.getEntity(response, type);
-  }
+    public Collection<Feature> listFeatures() throws Exception {
+        return getCollection(null, null, Feature.class);
+    }
 
-  public Feature getFeature(String featureID) throws Exception {
-      Response response = featureClient.getFeature(featureID);
-      return client.getEntity(response, Feature.class);
-  }
+    public Feature getFeature(String featureID) throws Exception {
+        return get(featureID, null, Feature.class);
+    }
 }

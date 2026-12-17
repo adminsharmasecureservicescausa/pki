@@ -17,12 +17,12 @@
 // --- END COPYRIGHT BLOCK ---
 package org.dogtagpki.server.tps.processor;
 
+import org.dogtagpki.server.tps.TPSEngine;
 import org.dogtagpki.server.tps.channel.SecureChannel.TokenKeyType;
 import org.dogtagpki.server.tps.cms.CARenewCertResponse;
 import org.dogtagpki.server.tps.cms.CARetrieveCertResponse;
 import org.dogtagpki.server.tps.cms.KRARecoverKeyResponse;
 import org.dogtagpki.server.tps.dbs.TokenRecord;
-import org.dogtagpki.server.tps.engine.TPSEngine;
 import org.dogtagpki.server.tps.main.ObjectSpec;
 
 public class CertEnrollInfo {
@@ -36,6 +36,8 @@ public class CertEnrollInfo {
     private String publisherId;
     private String keyType;
     private String keyTypePrefix;
+    private String aesKeyWrapAlg;
+
 
     private CARetrieveCertResponse recoveredCertData;
     private KRARecoverKeyResponse  recoveredKeyData;
@@ -198,6 +200,15 @@ public class CertEnrollInfo {
     public int getPublicKeyNumber() {
         return publicKeyNumber;
     }
+
+    public void setAesKeyWrapAlg(String alg) {
+        aesKeyWrapAlg = alg;
+    }
+    
+    public String getAesKeyWrapAlg() {
+        return aesKeyWrapAlg;
+    }
+
 
     public void setKeyType(String keyType) {
         this.keyType = keyType;

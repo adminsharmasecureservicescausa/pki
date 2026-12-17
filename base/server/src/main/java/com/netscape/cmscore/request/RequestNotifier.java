@@ -20,14 +20,14 @@ package com.netscape.cmscore.request;
 import java.math.BigInteger;
 import java.util.Enumeration;
 import java.util.Hashtable;
+import java.util.Iterator;
 import java.util.Vector;
 
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.request.IRequestListener;
-import com.netscape.certsrv.request.IRequestVirtualList;
 import com.netscape.certsrv.request.RequestId;
-import com.netscape.cmscore.apps.CMS;
+import com.netscape.certsrv.request.RequestListener;
 import com.netscape.cmscore.apps.CMSEngine;
+import com.netscape.cmscore.dbs.RecordPagedList;
 
 /**
  * The RequestNotifier can be registered with a RequestQueue,
@@ -39,7 +39,9 @@ public class RequestNotifier {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(RequestNotifier.class);
 
-    private Hashtable<String, IRequestListener> mListeners = new Hashtable<>();
+    protected CMSEngine engine;
+
+    private Hashtable<String, RequestListener> mListeners = new Hashtable<>();
     private Vector<Thread> mNotifierThreads = new Vector<>();
     private Vector<String> mRequests = new Vector<>();
     private int mMaxRequests = 100;
@@ -55,6 +57,14 @@ public class RequestNotifier {
 
     public RequestNotifier() {
         mPublishingQueuePriority = Thread.currentThread().getPriority();
+    }
+
+    public CMSEngine getCMSEngine() {
+        return engine;
+    }
+
+    public void setCMSEngine(CMSEngine engine) {
+        this.engine = engine;
     }
 
     /**
@@ -92,7 +102,6 @@ public class RequestNotifier {
             mPublishingQueuePriority = Thread.currentThread().getPriority();
         }
 
-        CMSEngine engine = CMS.getCMSEngine();
         RequestRepository requestRepository = engine.getRequestRepository();
 
         if (mIsPublishingQueueEnabled && mSavePublishingStatus > 0 && requestRepository != null) {
@@ -114,7 +123,7 @@ public class RequestNotifier {
      *
      * @param listener listener to be registered
      */
-    public void registerListener(IRequestListener listener) {
+    public void registerListener(RequestListener listener) {
         // XXX should check for duplicates here or allow listeners
         // to register twice and call twice ?
         mListeners.put(listener.getClass().getName(), listener);
@@ -126,7 +135,7 @@ public class RequestNotifier {
      * @param name listener name
      * @param listener listener to be registered
      */
-    public void registerListener(String name, IRequestListener listener) {
+    public void registerListener(String name, RequestListener listener) {
         mListeners.put(name, listener);
     }
 
@@ -135,7 +144,7 @@ public class RequestNotifier {
      *
      * @param listener listener to be removed from the list
      */
-    public void removeListener(IRequestListener listener) {
+    public void removeListener(RequestListener listener) {
         // XXX should check for duplicates here or allow listeners
         // to register twice and call twice ?
         mListeners.remove(listener.getClass().getName());
@@ -165,7 +174,7 @@ public class RequestNotifier {
      * @param name listener name
      * @return listener
      */
-    public IRequestListener getListener(String name) {
+    public RequestListener getListener(String name) {
         return mListeners.get(name);
     }
 
@@ -174,7 +183,7 @@ public class RequestNotifier {
      *
      * @return enumeration of listeners
      */
-    public Enumeration<IRequestListener> getListeners() {
+    public Enumeration<RequestListener> getListeners() {
         return mListeners.elements();
     }
 
@@ -182,7 +191,6 @@ public class RequestNotifier {
 
     public void updatePublishingStatus(String id) {
 
-        CMSEngine engine = CMS.getCMSEngine();
         RequestRepository requestRepository = engine.getRequestRepository();
 
         if (requestRepository != null) {
@@ -212,8 +220,6 @@ public class RequestNotifier {
         Request r = null;
         String id = null;
 
-        CMSEngine engine = CMS.getCMSEngine();
-
         logger.debug("getRequest  mRequests=" + mRequests.size() + "  mSearchForRequests=" + mSearchForRequests);
         if (mSearchForRequests && mRequests.size() == 1) {
 
@@ -222,31 +228,25 @@ public class RequestNotifier {
 
             if (id != null && requestRepository != null) {
                 logger.debug("getRequest  request id=" + id);
-
-                IRequestVirtualList list;
+                String filter = "(& (requestID >= " + new RequestId(id) + ")(requeststate=complete))";
+                RecordPagedList<RequestRecord> list;
                 try {
                     list = requestRepository.getPagedRequestsByFilter(
-                            new RequestId(id),
-                            false,
-                            "(requeststate=complete)",
+                            filter,
                             mMaxRequests,
                             "requestId");
 
                 } catch (EBaseException e) {
                     throw new RuntimeException(e);
                 }
+                Iterator<RequestRecord> itReqRecs = list.iterator();
 
-                int s = list.getSize() - list.getCurrentIndex();
-                logger.debug("getRequest  list size: " + s);
-                for (int i = 0; i < s; i++) {
-                    r = null;
+                while (itReqRecs.hasNext() && mRequests.size() < mMaxRequests) {
+                    RequestRecord reqRec = itReqRecs.next();
                     try {
-                        r = list.getElementAt(i);
+                        r = reqRec.toRequest();
                     } catch (Exception e) {
                         // handled below
-                    }
-                    if (r == null) {
-                        continue;
                     }
                     String requestType = r.getRequestType();
                     if (requestType == null) {
@@ -259,23 +259,11 @@ public class RequestNotifier {
                             requestType.equals(Request.UNREVOCATION_REQUEST))) {
                         continue;
                     }
-                    if (i == 0 && id.equals(r.getRequestId().toString())) {
-                        if (s == 1) {
-                            break;
-                        } else {
-                            continue;
-                        }
-                    }
-                    if (mRequests.size() < mMaxRequests) {
-                        mRequests.addElement(r.getRequestId().toString());
-                        logger.debug("getRequest  added "
-                                + r.getRequestType() + " request " + r.getRequestId().toString() +
-                                  " to mRequests: " + mRequests.size() + " (" + mMaxRequests + ")");
-                    } else {
-                        break;
-                    }
+                    mRequests.addElement(r.getRequestId().toString());
+                    logger.debug("getRequest  added {}  request {} to mRequests: {}  ({})",
+                              r.getRequestType(), r.getRequestId().toString(), mRequests.size(), mMaxRequests);
                 }
-                logger.debug("getRequest  done with adding requests to mRequests: " + mRequests.size());
+                logger.debug("getRequest  done with adding requests to mRequests: {}", mRequests.size());
             } else {
                 logger.warn("getRequest  has no access to the request queue");
             }
@@ -335,7 +323,6 @@ public class RequestNotifier {
         if (mNotifierThreads.size() > 0) {
             mNotifierThreads.remove(notifierThread);
             if (mNotifierThreads.size() == 0) {
-                CMSEngine engine = CMS.getCMSEngine();
                 RequestRepository requestRepository = engine.getRequestRepository();
                 if (requestRepository != null) {
                     requestRepository.setPublishingStatus("-1");
@@ -354,25 +341,31 @@ public class RequestNotifier {
      * @param r the request that is completed.
      */
     public void notify(Request r) {
-        logger.debug("ARequestNotifier  notify mIsPublishingQueueEnabled=" + mIsPublishingQueueEnabled +
-                  " mMaxThreads=" + mMaxThreads);
+        logger.info("RequestNotifier: Request " + r.getRequestId().toHexString() + " " + r.getRequestStatus());
+        logger.info("RequestNotifier: - publishing queue enabled: " + mIsPublishingQueueEnabled);
+        logger.info("RequestNotifier: - max threads: " + mMaxThreads);
+
         if (mIsPublishingQueueEnabled) {
+            logger.info("RequestNotifier: Notifying " + mListeners.size() + " listener(s) through a queue");
             addToNotify(r);
+
         } else if (mMaxThreads == 0) {
-            Enumeration<IRequestListener> listeners = mListeners.elements();
+            logger.info("RequestNotifier: Notifying " + mListeners.size() + " listener(s) synchronously");
+            Enumeration<RequestListener> listeners = mListeners.elements();
             if (listeners != null && r != null) {
                 while (listeners.hasMoreElements()) {
-                    IRequestListener l = listeners.nextElement();
-                    logger.debug("RunListeners: IRequestListener = " + l.getClass().getName());
+                    RequestListener l = listeners.nextElement();
+                    logger.info("RequestNotifier: Processing request " + r.getRequestId().toHexString() + " with " + l.getClass().getSimpleName());
                     l.accept(r);
                 }
             }
+
         } else {
-            // spawn a seperate thread to call the listeners and return.
+            logger.info("RequestNotifier: Notifying " + mListeners.size() + " listener(s) asynchronously");
             try {
-                new Thread(new RunListeners(r, mListeners.elements())).start();
+                new Thread(new RunListeners(r, mListeners.elements()), "RequestNotifier-notify").start();
             } catch (Throwable e) {
-                logger.warn("Could not run listeners for request " + r.getRequestId() + ": " + e.getMessage(), e);
+                logger.warn("Could not run listeners for request " + r.getRequestId().toHexString() + ": " + e.getMessage(), e);
             }
         }
     }
@@ -419,26 +412,35 @@ public class RequestNotifier {
      * @param r request
      */
     public synchronized void addToNotify(Request r) {
+
+        logger.info("RequestNotifier: Notifying all listeners for request " + r.getRequestId().toHexString());
+
         if (!mSearchForRequests) {
+
+            logger.info("RequestNotifier: - max requests: " + mMaxRequests);
+            logger.info("RequestNotifier: - buffer size: " + mRequests.size());
+
             if (mRequests.size() < mMaxRequests) {
+                logger.info("RequestNotifier: Extending buffer");
                 mRequests.addElement(r.getRequestId().toString());
-                logger.debug("addToNotify  extended buffer to " + mRequests.size() + "(" + mMaxRequests + ")" +
-                          " requests by adding request " + r.getRequestId().toString());
+
                 if (morePublishingThreads()) {
                     try {
-                        Thread notifierThread = new Thread(new RunListeners(this));
+                        Thread notifierThread = new Thread(new RunListeners(this), "RequestNotifier-addToNotify");
                         if (notifierThread != null) {
                             mNotifierThreads.addElement(notifierThread);
-                            logger.debug("Number of publishing threads: " + mNotifierThreads.size());
+                            logger.info("RequestNotifier: - publishing threads: " + mNotifierThreads.size());
                             if (mPublishingQueuePriority > 0) {
                                 notifierThread.setPriority(mPublishingQueuePriority);
                             }
                             notifierThread.start();
                         }
+
                     } catch (Throwable e) {
-                        logger.warn("addToNotify  Exception: " + e.getMessage(), e);
+                        logger.warn("Unable to notify listeners: " + e.getMessage(), e);
                     }
                 }
+
             } else {
                 mSearchForRequests = true;
             }
@@ -451,28 +453,33 @@ public class RequestNotifier {
      * @param id request request
      */
     public void recoverPublishingQueue(String id) {
-        logger.debug("recoverPublishingQueue  mRequests.size()=" + mRequests.size() + "(" + mMaxRequests + ")" +
-                      " requests by adding request " + id);
+
+        logger.info("RequestNotifier: Recovering publishing queue for request " + id);
+        logger.info("RequestNotifier: - requests: " + mRequests.size());
+        logger.info("RequestNotifier: - max requests: " + mMaxRequests);
+
         if (mRequests.size() == 0) {
+            logger.info("RequestNotifier: Extending buffer");
             mRequests.addElement(id);
-            logger.debug("recoverPublishingQueue  extended buffer to " + mRequests.size() + "(" + mMaxRequests + ")" +
-                      " requests by adding request " + id);
+
             if (morePublishingThreads()) {
                 synchronized (this) {
                     mSearchForRequests = true;
                 }
+
                 try {
-                    Thread notifierThread = new Thread(new RunListeners(this));
+                    Thread notifierThread = new Thread(new RunListeners(this), "RequestNotifier-recoverPublishingQueue");
                     if (notifierThread != null) {
                         mNotifierThreads.addElement(notifierThread);
-                        logger.debug("Number of publishing threads: " + mNotifierThreads.size());
+                        logger.info("RequestNotifier: - publishing threads: " + mNotifierThreads.size());
                         if (mPublishingQueuePriority > 0) {
                             notifierThread.setPriority(mPublishingQueuePriority);
                         }
                         notifierThread.start();
                     }
+
                 } catch (Throwable e) {
-                    logger.warn("recoverPublishingQueue  Exception: " + e.getMessage(), e);
+                    logger.warn("Unable to recover publishing queue: " + e.getMessage(), e);
                 }
             }
         }

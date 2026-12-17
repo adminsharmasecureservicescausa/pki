@@ -18,9 +18,7 @@
 # All rights reserved.
 #
 
-from __future__ import absolute_import
-from __future__ import print_function
-import getopt
+import argparse
 import inspect
 import logging
 import sys
@@ -30,7 +28,6 @@ import pki.cli
 import pki.nssdb
 import pki.server
 import pki.server.cli.nuxwdog
-import pki.server.instance
 import pki.util
 
 logger = logging.getLogger(__name__)
@@ -75,17 +72,12 @@ class HTTPConnectorCLI(pki.cli.CLI):
         HTTPConnectorCLI.print_param(connector, 'name', 'Connector ID')
         HTTPConnectorCLI.print_param(connector, 'port', 'Port')
         HTTPConnectorCLI.print_param(connector, 'protocol', 'Protocol')
+        HTTPConnectorCLI.print_param(connector, 'redirectPort', 'Redirect Port')
+        HTTPConnectorCLI.print_param(connector, 'address', 'Address')
         HTTPConnectorCLI.print_param(connector, 'scheme', 'Scheme')
         HTTPConnectorCLI.print_param(connector, 'secure', 'Secure')
         HTTPConnectorCLI.print_param(connector, 'SSLEnabled', 'SSL Enabled')
-
         HTTPConnectorCLI.print_param(connector, 'sslImplementationName', 'SSL Implementation')
-
-        HTTPConnectorCLI.print_param(connector, 'sslVersionRangeStream',
-                                     'SSL Version Range Stream')
-        HTTPConnectorCLI.print_param(connector, 'sslVersionRangeDatagram',
-                                     'SSL Version Range Datagram')
-        HTTPConnectorCLI.print_param(connector, 'sslRangeCiphers', 'SSL Range Ciphers')
 
         HTTPConnectorCLI.print_param(connector, 'certdbDir', 'NSS Database Directory')
         HTTPConnectorCLI.print_param(connector, 'passwordClass', 'NSS Password Class')
@@ -102,6 +94,38 @@ class HTTPConnectorAddCLI(pki.cli.CLI):
 
     def __init__(self):
         super().__init__('add', 'Add connector')
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument('--port')
+        self.parser.add_argument('--protocol')
+        self.parser.add_argument('--scheme')
+        self.parser.add_argument('--secure')
+        self.parser.add_argument('--sslEnabled')
+        self.parser.add_argument('--sslImpl')
+        self.parser.add_argument('--sslProtocol')
+        self.parser.add_argument('--certVerification')
+        self.parser.add_argument('--trustManager')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'name',
+            nargs='?')
 
     def print_help(self):
         print('Usage: pki-server http-connector-add [OPTIONS] <connector ID>')
@@ -121,87 +145,40 @@ class HTTPConnectorAddCLI(pki.cli.CLI):
         print('      --help                                Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'port=', 'protocol=', 'scheme=',
-                'secure=', 'sslEnabled=', 'sslImpl=',
-                'sslProtocol=', 'certVerification=', 'trustManager=',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            print('ERROR: %s' % e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
-        port = None
-        protocol = None
-        scheme = None
-        secure = None
-        sslEnabled = None
-        sslImpl = None
-        sslProtocol = None
-        certVerification = None
-        trustManager = None
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--port':
-                port = a
+        instance_name = args.instance
+        port = args.port
+        protocol = args.protocol
+        scheme = args.scheme
+        secure = args.secure
+        sslEnabled = args.sslEnabled
+        sslImpl = args.sslImpl
+        sslProtocol = args.sslProtocol
+        certVerification = args.certVerification
+        trustManager = args.trustManager
+        name = args.name
 
-            elif o == '--protocol':
-                protocol = a
-
-            elif o == '--scheme':
-                scheme = a
-
-            elif o == '--secure':
-                secure = a
-
-            elif o == '--sslEnabled':
-                sslEnabled = a
-
-            elif o == '--sslImpl':
-                sslImpl = a
-
-            elif o == '--sslProtocol':
-                sslProtocol = a
-
-            elif o == '--certVerification':
-                certVerification = a
-
-            elif o == '--trustManager':
-                trustManager = a
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                print('ERROR: Unknown option: %s' % o)
-                self.print_help()
-                sys.exit(1)
-
-        if len(args) != 1:
-            raise Exception('Missing connector ID')
+        if name is None:
+            raise pki.cli.CLIException('Missing connector name')
 
         if port is None:
             raise Exception('Missing port number')
 
-        name = args[0]
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             print('ERROR: invalid instance: %s' % instance_name)
@@ -211,7 +188,7 @@ class HTTPConnectorAddCLI(pki.cli.CLI):
 
         server_config = instance.get_server_config()
 
-        connector = server_config.get_connector(name)
+        connector = server_config.get_connector(name=name)
 
         if connector is not None:
             raise Exception('Connector already exists: %s' % name)
@@ -241,6 +218,29 @@ class HTTPConnectorDeleteCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('del', 'Delete connector')
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'name',
+            nargs='?')
+
     def print_help(self):
         print('Usage: pki-server http-connector-del [OPTIONS] <connector ID>')
         print()
@@ -250,47 +250,28 @@ class HTTPConnectorDeleteCLI(pki.cli.CLI):
         print('      --help                      Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            print('ERROR: %s' % e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
+        instance_name = args.instance
+        name = args.name
 
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
+        if name is None:
+            raise pki.cli.CLIException('Missing connector name')
 
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                print('ERROR: Unknown option: %s' % o)
-                self.print_help()
-                sys.exit(1)
-
-        if len(args) != 1:
-            print('ERROR: Missing connector ID')
-            self.print_help()
-            sys.exit(1)
-
-        name = args[0]
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             print('ERROR: Invalid instance: %s' % instance_name)
@@ -308,6 +289,26 @@ class HTTPConnectorFindCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('find', 'Find connectors')
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+
     def print_help(self):
         print('Usage: pki-server http-connector-find [OPTIONS]')
         print()
@@ -317,40 +318,24 @@ class HTTPConnectorFindCLI(pki.cli.CLI):
         print('      --help                      Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            print('ERROR: %s' % e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
+        instance_name = args.instance
 
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                print('ERROR: Unknown option: %s' % o)
-                self.print_help()
-                sys.exit(1)
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             print('ERROR: Invalid instance: %s' % instance_name)
@@ -379,6 +364,29 @@ class HTTPConnectorShowCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('show', 'Show connector')
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'name',
+            nargs='?')
+
     def print_help(self):
         print('Usage: pki-server http-connector-show [OPTIONS] <connector ID>')
         print()
@@ -388,47 +396,28 @@ class HTTPConnectorShowCLI(pki.cli.CLI):
         print('      --help                      Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            print('ERROR: %s' % e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
+        instance_name = args.instance
+        name = args.name
 
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
+        if name is None:
+            raise pki.cli.CLIException('Missing connector name')
 
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                print('ERROR: Unknown option: %s' % o)
-                self.print_help()
-                sys.exit(1)
-
-        if len(args) != 1:
-            print('ERROR: Missing connector ID')
-            self.print_help()
-            sys.exit(1)
-
-        name = args[0]
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             print('ERROR: Invalid instance: %s' % instance_name)
@@ -437,7 +426,7 @@ class HTTPConnectorShowCLI(pki.cli.CLI):
         instance.load()
 
         server_config = instance.get_server_config()
-        connector = server_config.get_connector(name)
+        connector = server_config.get_connector(name=name)
 
         if connector is None:
             raise KeyError('Connector not found: %s' % name)
@@ -449,6 +438,44 @@ class HTTPConnectorModCLI(pki.cli.CLI):
 
     def __init__(self):
         super().__init__('mod', 'Modify connector')
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument('--type')
+        self.parser.add_argument('--nss-database-dir')
+        self.parser.add_argument('--nss-password-file')
+        self.parser.add_argument('--keystore-file')
+        self.parser.add_argument('--keystore-password-file')
+        self.parser.add_argument('--server-cert-nickname-file')
+        self.parser.add_argument('--port')
+        self.parser.add_argument('--protocol')
+        self.parser.add_argument('--scheme')
+        self.parser.add_argument('--secure')
+        self.parser.add_argument('--sslEnabled')
+        self.parser.add_argument('--sslImp')
+        self.parser.add_argument('--sslProtocol')
+        self.parser.add_argument('--cartVerification')
+        self.parser.add_argument('--trustManager')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'name',
+            nargs='?')
 
     def print_help(self):
         print('Usage: pki-server http-connector-mod [OPTIONS] <connector ID>')
@@ -471,100 +498,40 @@ class HTTPConnectorModCLI(pki.cli.CLI):
         print('      --help                                Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=', 'type=',
-                'nss-database-dir=', 'nss-password-file=',
-                'keystore-file=', 'keystore-password-file=',
-                'server-cert-nickname-file=',
-                'port=', 'protocol=', 'scheme=',
-                'secure=', 'sslEnabled=', 'sslImpl=',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            print('ERROR: %s' % e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
-        connector_type = None
-        nss_database_dir = None
-        nss_password_file = None
-        keystore_file = None
-        keystore_password_file = None
-        server_cert_nickname_file = None
-        port = None
-        protocol = None
-        scheme = None
-        secure = None
-        sslEnabled = None
-        sslImpl = None
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--type':
-                connector_type = a
+        instance_name = args.instance
+        connector_type = args.type
+        nss_database_dir = args.nss_database_dir
+        nss_password_file = args.nss_password_file
+        keystore_file = args.keystore_file
+        keystore_password_file = args.keystore_password_file
+        server_cert_nickname_file = args.server_cert_nickname_file
+        port = args.port
+        protocol = args.protocol
+        scheme = args.scheme
+        secure = args.secure
+        sslEnabled = args.sslEnabled
+        sslImpl = args.sslImpl
+        name = args.name
 
-            elif o == '--nss-database-dir':
-                nss_database_dir = a
+        if name is None:
+            raise pki.cli.CLIException('Missing connector name')
 
-            elif o == '--nss-password-file':
-                nss_password_file = a
-
-            elif o == '--keystore-file':
-                keystore_file = a
-
-            elif o == '--keystore-password-file':
-                keystore_password_file = a
-
-            elif o == '--server-cert-nickname-file':
-                server_cert_nickname_file = a
-
-            elif o == '--port':
-                port = a
-
-            elif o == '--protocol':
-                protocol = a
-
-            elif o == '--scheme':
-                scheme = a
-
-            elif o == '--secure':
-                secure = a
-
-            elif o == '--sslEnabled':
-                sslEnabled = a
-
-            elif o == '--sslImpl':
-                sslImpl = a
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                print('ERROR: Unknown option: %s' % o)
-                self.print_help()
-                sys.exit(1)
-
-        if len(args) != 1:
-            print('ERROR: Missing connector ID')
-            self.print_help()
-            sys.exit(1)
-
-        name = args[0]
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             print('ERROR: invalid instance: %s' % instance_name)
@@ -573,7 +540,7 @@ class HTTPConnectorModCLI(pki.cli.CLI):
         instance.load()
 
         server_config = instance.get_server_config()
-        connector = server_config.get_connector(name)
+        connector = server_config.get_connector(name=name)
 
         if connector is None:
             raise KeyError('Connector not found: %s' % name)
@@ -586,7 +553,7 @@ class HTTPConnectorModCLI(pki.cli.CLI):
 
             connector.set(
                 'sslImplementationName',
-                'org.apache.tomcat.util.net.jss.JSSImplementation')
+                'org.dogtagpki.jss.tomcat.JSSImplementation')
 
             connector.attrib.pop('keystoreType', None)
             connector.attrib.pop('keystoreFile', None)
@@ -597,7 +564,7 @@ class HTTPConnectorModCLI(pki.cli.CLI):
 
             HTTPConnectorCLI.set_param(connector, 'certdbDir', nss_database_dir)
             HTTPConnectorCLI.set_param(connector, 'passwordClass',
-                                       'org.apache.tomcat.util.net.jss.PlainPasswordFile')
+                                       'org.dogtagpki.jss.tomcat.PlainPasswordFile')
             HTTPConnectorCLI.set_param(connector, 'passwordFile', nss_password_file)
             HTTPConnectorCLI.set_param(connector, 'serverCertNickFile', server_cert_nickname_file)
 
@@ -605,7 +572,7 @@ class HTTPConnectorModCLI(pki.cli.CLI):
 
             connector.set(
                 'protocol',
-                'org.dogtagpki.tomcat.Http11NioProtocol')
+                'org.dogtagpki.jss.tomcat.Http11NioProtocol')
 
             connector.attrib.pop('sslImplementationName', None)
 
@@ -615,11 +582,11 @@ class HTTPConnectorModCLI(pki.cli.CLI):
             HTTPConnectorCLI.set_param(connector, 'keyAlias', 'sslserver')
 
             HTTPConnectorCLI.set_param(connector, 'trustManagerClassName',
-                                       'org.dogtagpki.tomcat.PKITrustManager')
+                                       'org.dogtagpki.cert.PKITrustManager')
 
             HTTPConnectorCLI.set_param(connector, 'certdbDir', nss_database_dir)
             HTTPConnectorCLI.set_param(connector, 'passwordClass',
-                                       'org.apache.tomcat.util.net.jss.PlainPasswordFile')
+                                       'org.dogtagpki.jss.tomcat.PlainPasswordFile')
             HTTPConnectorCLI.set_param(connector, 'passwordFile', nss_password_file)
             HTTPConnectorCLI.set_param(connector, 'serverCertNickFile', server_cert_nickname_file)
 
@@ -667,6 +634,35 @@ class SSLHostAddCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('add', 'Add SSL host configuration')
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument('--sslProtocol')
+        self.parser.add_argument('--certVerification')
+        self.parser.add_argument('--trustManager')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'connector_name',
+            nargs='?')
+        self.parser.add_argument(
+            'hostname',
+            nargs='?')
+
     def print_help(self):
         print('Usage: pki-server http-connector-host-add [OPTIONS] <connector ID> <hostname>')
         print()
@@ -679,63 +675,35 @@ class SSLHostAddCLI(pki.cli.CLI):
         print('      --help                                Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'sslProtocol=', 'certVerification=', 'trustManager=',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            print('ERROR: %s' % e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
-        sslProtocol = None
-        certVerification = None
-        trustManager = None
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--sslProtocol':
-                sslProtocol = a
+        instance_name = args.instance
+        sslProtocol = args.sslProtocol
+        certVerification = args.certVerification
+        trustManager = args.trustManager
+        connector_name = args.connector_name
+        hostname = args.hostname
 
-            elif o == '--certVerification':
-                certVerification = a
+        if connector_name is None:
+            raise pki.cli.CLIException('Missing connector name')
 
-            elif o == '--trustManager':
-                trustManager = a
+        if hostname is None:
+            raise pki.cli.CLIException('Missing hostname')
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                print('ERROR: Unknown option: %s' % o)
-                self.print_help()
-                sys.exit(1)
-
-        if len(args) < 1:
-            raise Exception('Missing connector ID')
-
-        connector_name = args[0]
-
-        if len(args) < 2:
-            raise Exception('Missing hostname')
-
-        hostname = args[1]
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             print('ERROR: invalid instance: %s' % instance_name)
@@ -744,16 +712,15 @@ class SSLHostAddCLI(pki.cli.CLI):
         instance.load()
 
         server_config = instance.get_server_config()
-        connector = server_config.get_connector(connector_name)
+        connector = server_config.get_connector(name=connector_name)
 
         if connector is None:
             raise KeyError('Connector not found: %s' % connector_name)
 
-        try:
-            server_config.get_sslhost(connector, hostname)
+        sslhost = server_config.get_sslhost(connector, hostname)
+
+        if sslhost is not None:
             raise Exception('SSL host already exists: %s' % hostname)
-        except KeyError:
-            pass
 
         sslhost = server_config.create_sslhost(connector, hostname)
 
@@ -771,6 +738,32 @@ class SSLHostDeleteCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('del', 'Delete SSL host configuration')
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'connector_name',
+            nargs='?')
+        self.parser.add_argument(
+            'hostname',
+            nargs='?')
+
     def print_help(self):
         print('Usage: pki-server http-connector-host-del [OPTIONS] <connector ID> <hostname>')
         print()
@@ -780,50 +773,32 @@ class SSLHostDeleteCLI(pki.cli.CLI):
         print('      --help                      Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            print('ERROR: %s' % e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
+        instance_name = args.instance
+        connector_name = args.connector_name
+        hostname = args.hostname
 
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
+        if connector_name is None:
+            raise pki.cli.CLIException('Missing connector name')
 
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
+        if hostname is None:
+            raise pki.cli.CLIException('Missing hostname')
 
-            else:
-                print('ERROR: Unknown option: %s' % o)
-                self.print_help()
-                sys.exit(1)
-
-        if len(args) < 1:
-            raise Exception('Missing connector ID')
-
-        connector_name = args[0]
-
-        if len(args) < 2:
-            raise Exception('Missing hostname')
-
-        hostname = args[1]
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             print('ERROR: Invalid instance: %s' % instance_name)
@@ -832,7 +807,7 @@ class SSLHostDeleteCLI(pki.cli.CLI):
         instance.load()
 
         server_config = instance.get_server_config()
-        connector = server_config.get_connector(connector_name)
+        connector = server_config.get_connector(name=connector_name)
 
         if connector is None:
             raise KeyError('Connector not found: %s' % connector_name)
@@ -847,6 +822,29 @@ class SSLHostFindCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('find', 'Find SSL host configurations')
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'connector_name',
+            nargs='?')
+
     def print_help(self):
         print('Usage: pki-server http-connector-sslhost-find [OPTIONS] <connector ID>')
         print()
@@ -856,45 +854,28 @@ class SSLHostFindCLI(pki.cli.CLI):
         print('      --help                      Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            print('ERROR: %s' % e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
+        instance_name = args.instance
+        connector_name = args.connector_name
 
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
+        if connector_name is None:
+            raise pki.cli.CLIException('Missing connector name')
 
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                print('ERROR: Unknown option: %s' % o)
-                self.print_help()
-                sys.exit(1)
-
-        if len(args) < 1:
-            raise Exception('Missing connector ID')
-
-        connector_name = args[0]
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             print('ERROR: Invalid instance: %s' % instance_name)
@@ -903,7 +884,7 @@ class SSLHostFindCLI(pki.cli.CLI):
         instance.load()
 
         server_config = instance.get_server_config()
-        connector = server_config.get_connector(connector_name)
+        connector = server_config.get_connector(name=connector_name)
 
         if connector is None:
             raise KeyError('Connector not found: %s' % connector_name)
@@ -943,69 +924,67 @@ class SSLHostModifyCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('mod', inspect.cleandoc(self.__class__.__doc__))
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument('--sslProtocol')
+        self.parser.add_argument('--certVerification')
+        self.parser.add_argument('--trustManager')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'connector_name',
+            nargs='?')
+        self.parser.add_argument(
+            'hostname',
+            nargs='?')
+
     def print_help(self):
         print(textwrap.dedent(self.__class__.help))
 
-    def execute(self, argv):
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'sslProtocol=', 'certVerification=', 'trustManager=',
-                'verbose', 'debug', 'help'])
+    def execute(self, argv, args=None):
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if not args:
+            args = self.parser.parse_args(args=argv)
+
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
-        sslProtocol = None
-        certVerification = None
-        trustManager = None
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--sslProtocol':
-                sslProtocol = a
+        instance_name = args.instance
+        sslProtocol = args.sslProtocol
+        certVerification = args.certVerification
+        trustManager = args.trustManager
+        connector_name = args.connector_name
+        hostname = args.hostname
 
-            elif o == '--certVerification':
-                certVerification = a
+        if connector_name is None:
+            raise pki.cli.CLIException('Missing connector name')
 
-            elif o == '--trustManager':
-                trustManager = a
+        if hostname is None:
+            raise pki.cli.CLIException('Missing hostname')
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Invalid option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        if len(args) < 1:
-            logger.error('Missing connector ID')
-            self.print_help()
-            sys.exit(1)
-
-        connector_name = args[0]
-
-        if len(args) < 2:
-            logger.error('Missing hostname')
-            self.print_help()
-            sys.exit(1)
-
-        hostname = args[1]
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             logger.error('Invalid instance: %s', instance_name)
@@ -1014,7 +993,7 @@ class SSLHostModifyCLI(pki.cli.CLI):
         instance.load()
 
         server_config = instance.get_server_config()
-        connector = server_config.get_connector(connector_name)
+        connector = server_config.get_connector(name=connector_name)
 
         if connector is None:
             logger.error('Connector not found: %s', connector_name)
@@ -1022,7 +1001,7 @@ class SSLHostModifyCLI(pki.cli.CLI):
 
         sslhost = server_config.get_sslhost(connector, hostname)
 
-        if connector is None:
+        if sslhost is None:
             logger.error('SSL host not found: %s', hostname)
             sys.exit(1)
 
@@ -1052,56 +1031,61 @@ class SSLHostShowCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('show', inspect.cleandoc(self.__class__.__doc__))
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'connector_name',
+            nargs='?')
+        self.parser.add_argument(
+            'hostname',
+            nargs='?')
+
     def print_help(self):
         print(textwrap.dedent(self.__class__.help))
 
-    def execute(self, argv):
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'verbose', 'debug', 'help'])
+    def execute(self, argv, args=None):
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if not args:
+            args = self.parser.parse_args(args=argv)
+
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
+        instance_name = args.instance
+        connector_name = args.connector_name
+        hostname = args.hostname
 
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
+        if connector_name is None:
+            raise pki.cli.CLIException('Missing connector name')
 
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
+        if hostname is None:
+            raise pki.cli.CLIException('Missing hostname')
 
-            else:
-                logger.error('Invalid option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        if len(args) < 1:
-            logger.error('Missing connector ID')
-            self.print_help()
-            sys.exit(1)
-
-        connector_name = args[0]
-
-        if len(args) < 2:
-            logger.error('Missing hostname')
-            self.print_help()
-            sys.exit(1)
-
-        hostname = args[1]
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             logger.error('Invalid instance: %s', instance_name)
@@ -1110,14 +1094,14 @@ class SSLHostShowCLI(pki.cli.CLI):
         instance.load()
 
         server_config = instance.get_server_config()
-        connector = server_config.get_connector(connector_name)
+        connector = server_config.get_connector(name=connector_name)
 
         if connector is None:
             logger.error('Connector not found: %s', connector_name)
 
         sslhost = server_config.get_sslhost(connector, hostname)
 
-        if connector is None:
+        if sslhost is None:
             logger.error('SSL host not found: %s', hostname)
             sys.exit(1)
 
@@ -1158,6 +1142,43 @@ class SSLCertAddCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('add', 'Add SSL certificate configuration')
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '--connector',
+            default='Secure')
+        self.parser.add_argument(
+            '--sslHost',
+            default='_default_')
+        self.parser.add_argument('--certFile')
+        self.parser.add_argument('--keyAlias')
+        self.parser.add_argument('--keyFile')
+        self.parser.add_argument('--keystoreType')
+        self.parser.add_argument('--keystoreProvider')
+        self.parser.add_argument('--keystoreFile')
+        self.parser.add_argument('--keystorePassword')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'type',
+            nargs='?',
+            default='UNDEFINED')
+
     def print_help(self):
         print('Usage: pki-server http-connector-cert-add '
               '[OPTIONS] [<type>]')
@@ -1177,84 +1198,34 @@ class SSLCertAddCLI(pki.cli.CLI):
         print('      --help                                Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'connector=', 'sslHost=',
-                'certFile=', 'keyAlias=', 'keyFile=',
-                'keystoreType=', 'keystoreProvider=', 'keystoreFile=', 'keystorePassword=',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            print('ERROR: %s' % e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
-        connector_name = 'Secure'
-        hostname = '_default_'
-        certFile = None
-        keyAlias = None
-        keyFile = None
-        keystoreType = None
-        keystoreProvider = None
-        keystoreFile = None
-        keystorePassword = None
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--connector':
-                connector_name = a
+        instance_name = args.instance
+        connector_name = args.connector
+        hostname = args.sslHost
+        certFile = args.certFile
+        keyAlias = args.keyAlias
+        keyFile = args.keyFile
+        keystoreType = args.keystoreType
+        keystoreProvider = args.keystoreProvider
+        keystoreFile = args.keystoreFile
+        keystorePassword = args.keystorePassword
+        certType = args.type
 
-            elif o == '--sslHost':
-                hostname = a
-
-            elif o == '--certFile':
-                certFile = a
-
-            elif o == '--keyAlias':
-                keyAlias = a
-
-            elif o == '--keyFile':
-                keyFile = a
-
-            elif o == '--keystoreType':
-                keystoreType = a
-
-            elif o == '--keystoreProvider':
-                keystoreProvider = a
-
-            elif o == '--keystoreFile':
-                keystoreFile = a
-
-            elif o == '--keystorePassword':
-                keystorePassword = a
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                print('ERROR: Unknown option: %s' % o)
-                self.print_help()
-                sys.exit(1)
-
-        if len(args) < 1:
-            certType = 'UNDEFINED'
-        else:
-            certType = args[0]
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             print('ERROR: invalid instance: %s' % instance_name)
@@ -1263,18 +1234,20 @@ class SSLCertAddCLI(pki.cli.CLI):
         instance.load()
 
         server_config = instance.get_server_config()
-        connector = server_config.get_connector(connector_name)
+        connector = server_config.get_connector(name=connector_name)
 
         if connector is None:
             raise KeyError('Connector not found: %s' % connector_name)
 
         sslhost = server_config.get_sslhost(connector, hostname)
 
-        try:
-            server_config.get_sslcert(sslhost, certType)
+        if sslhost is None:
+            raise Exception('SSL host not found: %s' % hostname)
+
+        sslcert = server_config.get_sslcert(sslhost, certType)
+
+        if sslcert is not None:
             raise Exception('SSL certificate already exists: %s' % certType)
-        except KeyError:
-            pass
 
         sslcert = server_config.create_sslcert(sslhost, certType)
 
@@ -1296,6 +1269,36 @@ class SSLCertDeleteCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('del', 'Delete SSL certificate configuration')
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '--connector',
+            default='Secure')
+        self.parser.add_argument(
+            '--sslHost',
+            default='_default_')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'type',
+            nargs='?',
+            default='UNDEFINED')
+
     def print_help(self):
         print('Usage: pki-server http-connector-cert-del '
               '[OPTIONS] [<type>]')
@@ -1308,54 +1311,27 @@ class SSLCertDeleteCLI(pki.cli.CLI):
         print('      --help                      Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'connector=', 'sslHost=',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            print('ERROR: %s' % e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
-        connector_name = 'Secure'
-        hostname = '_default_'
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--connector':
-                connector_name = a
+        instance_name = args.instance
+        connector_name = args.connector
+        hostname = args.sslHost
+        certType = args.type
 
-            elif o == '--sslHost':
-                hostname = a
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                print('ERROR: Unknown option: %s' % o)
-                self.print_help()
-                sys.exit(1)
-
-        if len(args) < 1:
-            certType = 'UNDEFINED'
-        else:
-            certType = args[0]
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             print('ERROR: Invalid instance: %s' % instance_name)
@@ -1364,12 +1340,15 @@ class SSLCertDeleteCLI(pki.cli.CLI):
         instance.load()
 
         server_config = instance.get_server_config()
-        connector = server_config.get_connector(connector_name)
+        connector = server_config.get_connector(name=connector_name)
 
         if connector is None:
             raise KeyError('Connector not found: %s' % connector_name)
 
         sslhost = server_config.get_sslhost(connector, hostname)
+
+        if sslhost is None:
+            raise Exception('SSL host not found: %s' % hostname)
 
         server_config.remove_sslcert(sslhost, certType)
 
@@ -1380,6 +1359,32 @@ class SSLCertFindLI(pki.cli.CLI):
 
     def __init__(self):
         super().__init__('find', 'Find SSL certificate configurations')
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '--connector',
+            default='Secure')
+        self.parser.add_argument(
+            '--sslHost',
+            default='_default_')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
 
     def print_help(self):
         print('Usage: pki-server http-connector-cert-find '
@@ -1393,49 +1398,26 @@ class SSLCertFindLI(pki.cli.CLI):
         print('      --help                      Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'connector=', 'sslHost=',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            print('ERROR: %s' % e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
-        connector_name = 'Secure'
-        hostname = '_default_'
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--connector':
-                connector_name = a
+        instance_name = args.instance
+        connector_name = args.connector
+        hostname = args.sslHost
 
-            elif o == '--sslHost':
-                hostname = a
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                print('ERROR: Unknown option: %s' % o)
-                self.print_help()
-                sys.exit(1)
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             print('ERROR: Invalid instance: %s' % instance_name)
@@ -1444,12 +1426,15 @@ class SSLCertFindLI(pki.cli.CLI):
         instance.load()
 
         server_config = instance.get_server_config()
-        connector = server_config.get_connector(connector_name)
+        connector = server_config.get_connector(name=connector_name)
 
         if connector is None:
             raise KeyError('Connector not found: %s' % connector_name)
 
         sslhost = server_config.get_sslhost(connector, hostname)
+
+        if sslhost is None:
+            raise Exception('SSL host not found: %s' % hostname)
 
         sslcerts = server_config.get_sslcerts(sslhost)
 

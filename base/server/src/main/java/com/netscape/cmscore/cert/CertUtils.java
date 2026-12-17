@@ -17,7 +17,6 @@
 // --- END COPYRIGHT BLOCK ---
 package com.netscape.cmscore.cert;
 
-import java.io.ByteArrayInputStream;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -32,24 +31,22 @@ import java.security.cert.CertificateParsingException;
 import java.security.cert.X509CRL;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Enumeration;
-import java.util.Locale;
 import java.util.StringTokenizer;
 
-import org.dogtag.util.cert.CertUtil;
-import org.mozilla.jss.CertificateUsage;
-import org.mozilla.jss.CryptoManager;
-import org.mozilla.jss.asn1.SEQUENCE;
-import org.mozilla.jss.crypto.CryptoToken;
+import org.dogtagpki.util.cert.CertUtil;
 import org.mozilla.jss.netscape.security.extensions.NSCertTypeExtension;
-import org.mozilla.jss.netscape.security.pkcs.PKCS10;
 import org.mozilla.jss.netscape.security.pkcs.PKCS7;
 import org.mozilla.jss.netscape.security.util.Cert;
 import org.mozilla.jss.netscape.security.util.DerInputStream;
 import org.mozilla.jss.netscape.security.util.DerOutputStream;
 import org.mozilla.jss.netscape.security.util.ObjectIdentifier;
+import org.mozilla.jss.netscape.security.util.PrettyPrintFormat;
 import org.mozilla.jss.netscape.security.util.Utils;
 import org.mozilla.jss.netscape.security.x509.AlgorithmId;
+import org.mozilla.jss.netscape.security.x509.BasicConstraintsExtension;
 import org.mozilla.jss.netscape.security.x509.CertificateExtensions;
 import org.mozilla.jss.netscape.security.x509.Extension;
 import org.mozilla.jss.netscape.security.x509.X500Name;
@@ -57,20 +54,9 @@ import org.mozilla.jss.netscape.security.x509.X509CRLImpl;
 import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 import org.mozilla.jss.netscape.security.x509.X509CertInfo;
 import org.mozilla.jss.netscape.security.x509.X509Key;
-import org.mozilla.jss.pkix.crmf.CertReqMsg;
 
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.logging.AuditEvent;
-import com.netscape.certsrv.logging.ILogger;
-import com.netscape.certsrv.logging.LogEvent;
-import com.netscape.certsrv.profile.EProfileException;
-import com.netscape.cms.logging.Logger;
-import com.netscape.cms.logging.SignedAuditLogger;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.apps.CMSEngine;
-import com.netscape.cmscore.apps.EngineConfig;
-import com.netscape.cmscore.request.Request;
-import com.netscape.cmsutil.crypto.CryptoUtil;
 
 /**
  * Utility class with assorted methods to check for
@@ -83,184 +69,10 @@ import com.netscape.cmsutil.crypto.CryptoUtil;
 public class CertUtils {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CertUtils.class);
-    private static Logger signedAuditLogger = SignedAuditLogger.getLogger();
-
-    public static final String CERT_NEW_REQUEST_HEADER = "-----BEGIN NEW CERTIFICATE REQUEST-----";
-    public static final String CERT_NEW_REQUEST_TRAILER = "-----END NEW CERTIFICATE REQUEST-----";
-    public static final String CERT_RENEWAL_HEADER = "-----BEGIN RENEWAL CERTIFICATE REQUEST-----";
-    public static final String CERT_RENEWAL_TRAILER = "-----END RENEWAL CERTIFICATE REQUEST-----";
-    public static final String BEGIN_CRL_HEADER =
-            "-----BEGIN CERTIFICATE REVOCATION LIST-----";
-    public static final String END_CRL_HEADER =
-            "-----END CERTIFICATE REVOCATION LIST-----";
 
     public static DerInputStream parseKeyGen(String certreq) throws Exception {
         byte[] data = Utils.base64decode(certreq);
         return new DerInputStream(data);
-    }
-
-    /**
-     * Remove the header and footer in the PKCS10 request.
-     */
-    public static String unwrapPKCS10(String request, boolean checkHeader)
-            throws EBaseException {
-        String unwrapped;
-        String header = null;
-        int head = -1;
-        int trail = -1;
-
-        // check for "-----BEGIN NEW CERTIFICATE REQUEST-----";
-        if (header == null) {
-            head = request.indexOf(CERT_NEW_REQUEST_HEADER);
-            trail = request.indexOf(CERT_NEW_REQUEST_TRAILER);
-
-            if (!(head == -1 && trail == -1)) {
-                header = CERT_NEW_REQUEST_HEADER;
-            }
-        }
-
-        // check for "-----BEGIN CERTIFICATE REQUEST-----";
-        if (header == null) {
-            head = request.indexOf(Cert.REQUEST_HEADER);
-            trail = request.indexOf(Cert.REQUEST_FOOTER);
-
-            // If this is not a request header, check if this is a renewal header.
-            if (!(head == -1 && trail == -1)) {
-                header = Cert.REQUEST_HEADER;
-
-            }
-        }
-
-        // check for "-----BEGIN RENEWAL CERTIFICATE REQUEST-----";
-        if (header == null) {
-            head = request.indexOf(CERT_RENEWAL_HEADER);
-            trail = request.indexOf(CERT_RENEWAL_TRAILER);
-            if (!(head == -1 && trail == -1)) {
-                header = CERT_RENEWAL_HEADER;
-            }
-        }
-
-        // Now validate if any headers or trailers are in place
-        if (head == -1 && checkHeader) {
-            throw new EBaseException(CMS.getUserMessage("CMS_BASE_MISSING_PKCS10_HEADER"));
-        }
-        if (trail == -1 && checkHeader) {
-            throw new EBaseException(CMS.getUserMessage("CMS_BASE_MISSING_PKCS10_TRAILER"));
-        }
-
-        if (header != null) {
-            unwrapped = request.substring(head + header.length(), trail);
-        } else {
-            unwrapped = request;
-        }
-
-        // strip all the crtl-characters (i.e. \r\n)
-        StringTokenizer st = new StringTokenizer(unwrapped, "\t\r\n ");
-        StringBuffer stripped = new StringBuffer();
-
-        while (st.hasMoreTokens()) {
-            stripped.append(st.nextToken());
-        }
-
-        return stripped.toString();
-    }
-
-    public static PKCS10 decodePKCS10(String req) throws EBaseException {
-        String normalized = unwrapPKCS10(req, true);
-        PKCS10 pkcs10 = null;
-
-        try {
-            byte[] decodedBytes = Utils.base64decode(normalized);
-
-            pkcs10 = new PKCS10(decodedBytes);
-        } catch (Exception e) {
-            throw new EBaseException(CMS.getUserMessage("CMS_BASE_INTERNAL_ERROR", e.toString()));
-        }
-        return pkcs10;
-    }
-
-    public static PKCS10 parsePKCS10(Locale locale, String certreq) throws Exception {
-
-        logger.debug("CertUtils: Parsing PKCS #10 request");
-
-        if (certreq == null) {
-            logger.error("CertUtils: Missing PKCS #10 request");
-            throw new EProfileException(CMS.getUserMessage(locale, "CMS_PROFILE_INVALID_REQUEST"));
-        }
-
-        logger.debug(certreq);
-
-        byte[] data = CertUtil.parseCSR(certreq);
-
-        CMSEngine engine = CMS.getCMSEngine();
-        EngineConfig cs = engine.getConfig();
-
-        CryptoManager cm = CryptoManager.getInstance();
-        CryptoToken savedToken = null;
-        boolean sigver = true;
-
-        try {
-            sigver = cs.getBoolean("ca.requestVerify.enabled", true);
-
-            if (sigver) {
-                logger.debug("CertUtils: signature verification enabled");
-                String tokenName = cs.getString("ca.requestVerify.token", CryptoUtil.INTERNAL_TOKEN_NAME);
-                savedToken = cm.getThreadToken();
-                CryptoToken signToken = CryptoUtil.getCryptoToken(tokenName);
-
-                logger.debug("CertUtils: setting thread token");
-                cm.setThreadToken(signToken);
-                return new PKCS10(data);
-
-            } else {
-                logger.debug("CertUtils: signature verification disabled");
-                return new PKCS10(data, sigver);
-            }
-
-        } catch (Exception e) {
-            logger.error("Unable to parse PKCS #10 request: " + e.getMessage(), e);
-            throw new EProfileException(CMS.getUserMessage(locale, "CMS_PROFILE_INVALID_REQUEST"), e);
-
-        } finally {
-            if (sigver) {
-                logger.debug("CertUtils: restoring thread token");
-                cm.setThreadToken(savedToken);
-            }
-        }
-    }
-
-    public static CertReqMsg[] parseCRMF(Locale locale, String certreq) throws Exception {
-
-        logger.debug("CertUtils: Parsing CRMF request");
-
-        if (certreq == null) {
-            logger.error("CertUtils: Missing CRMF request");
-            throw new EProfileException(CMS.getUserMessage(locale, "CMS_PROFILE_INVALID_REQUEST"));
-        }
-
-        byte[] data = CertUtil.parseCSR(certreq);
-
-        try {
-            ByteArrayInputStream crmfBlobIn = new ByteArrayInputStream(data);
-            SEQUENCE crmfMsgs = (SEQUENCE) new SEQUENCE.OF_Template(
-                    new CertReqMsg.Template()).decode(crmfBlobIn);
-            int nummsgs = crmfMsgs.size();
-
-            if (nummsgs <= 0) {
-                return null;
-            }
-
-            CertReqMsg[] msgs = new CertReqMsg[crmfMsgs.size()];
-            for (int i = 0; i < nummsgs; i++) {
-                msgs[i] = (CertReqMsg) crmfMsgs.elementAt(i);
-            }
-
-            return msgs;
-
-        } catch (Exception e) {
-            logger.error("Unable to parse CRMF request: " + e.getMessage(), e);
-            throw new EProfileException(CMS.getUserMessage(locale, "CMS_PROFILE_INVALID_REQUEST"), e);
-        }
     }
 
     public static void setRSAKeyToCertInfo(X509CertInfo info,
@@ -323,10 +135,7 @@ public class CertUtils {
         } catch (Exception e) {
             e.printStackTrace();
         }
-        if (notBefDiff > 1000 || notAfterDiff > 1000)
-            return false;
-        else
-            return true;
+        return notBefDiff <= 1000 && notAfterDiff <= 1000;
     }
 
     public static boolean isSmimePair(X509CertImpl cert1, X509CertImpl cert2, boolean matchSubjectDN) {
@@ -562,6 +371,124 @@ public class CertUtils {
         return (sb.length() > 0) ? sb.toString() : null;
     }
 
+    public static void addExtension(String name, Extension ext, X509CertInfo info)
+            throws EBaseException {
+        if (ext == null) {
+            throw new EBaseException("addExtension: extension '" + name + "' is null");
+        }
+        CertificateExtensions exts = null;
+
+        Extension alreadyPresentExtension = getExtension(name, info);
+
+        if (alreadyPresentExtension != null) {
+            String eName = ext.toString();
+            logger.error("Duplicate extension: " + eName);
+            throw new EBaseException(CMS.getUserMessage("CMS_PROFILE_DUPLICATE_EXTENSION", eName));
+        }
+ 
+        try {
+            exts = (CertificateExtensions)
+                    info.get(X509CertInfo.EXTENSIONS);
+        } catch (Exception e) {
+            logger.warn("EnrollDefault: " + e.getMessage(), e);
+        }
+        if (exts == null) {
+            throw new EBaseException("extensions not found");
+        }
+        try {
+            exts.set(name, ext);
+        } catch (IOException e) {
+            logger.warn("EnrollDefault: " + e.getMessage(), e);
+        }
+    }
+
+    public static void deleteExtension(String extID, X509CertInfo info) throws Exception {
+
+        CertificateExtensions exts = (CertificateExtensions) info.get(X509CertInfo.EXTENSIONS);
+
+        if (exts == null) {
+            return;
+        }
+
+        Collection<String> names = new ArrayList<>();
+        Enumeration<String> e = exts.getNames();
+
+        // get names of extensions to remove
+        while (e.hasMoreElements()) {
+            String name = e.nextElement();
+            Extension ext = (Extension) exts.get(name);
+
+            if (ext.getExtensionId().toString().equals(extID)) {
+                names.add(name);
+            }
+        }
+
+        // remove extensions in separate loop to avoid ConcurrentModificationException
+        for (String name : names) {
+            exts.delete(name);
+        }
+    }
+
+    public static void replaceExtension(String name, Extension ext, X509CertInfo info)
+            throws EBaseException {
+        try {
+            deleteExtension(name, info);
+        } catch (Exception e) {
+            throw new EBaseException(e);
+        }
+
+        addExtension(name, ext, info);
+    }
+
+    public static Extension getExtension(String name, X509CertInfo info) {
+
+        if (info == null) {
+            logger.error("Missing certificate info");
+            return null;
+        }
+
+        CertificateExtensions exts = null;
+
+        try {
+            exts = (CertificateExtensions) info.get(X509CertInfo.EXTENSIONS);
+        } catch (Exception e) {
+            logger.warn("EnrollDefault: getExtension " + e.getMessage(), e);
+        }
+
+        if (exts == null) {
+            logger.debug("EnrollDefault: Unable to find extensions");
+            return null;
+        }
+
+        return getExtension(name, exts);
+    }
+
+    public static Extension getExtension(String name, CertificateExtensions exts) {
+
+        logger.debug("EnrollDefault: Searching for " + name + " extension");
+
+        if (exts == null) {
+            logger.error("Missing certificate extensions");
+            return null;
+        }
+
+        Enumeration<Extension> e = exts.getAttributes();
+
+        logger.debug("EnrollDefault: Extensions:");
+        while (e.hasMoreElements()) {
+            Extension ext = e.nextElement();
+            logger.debug("EnrollDefault: - " + ext.getExtensionId());
+
+            if (ext.getExtensionId().toString().equals(name)) {
+                logger.debug("EnrollDefault: Found extension " + name);
+                return ext;
+            }
+        }
+
+        logger.debug("EnrollDefault: Extension " + name + " not found");
+        return null;
+    }
+
     public static String getNSExtensionInfo(NSCertTypeExtension nsExtn) {
         StringBuffer sb = new StringBuffer();
 
@@ -706,8 +633,7 @@ public class CertUtils {
         if (s == null) {
             return s;
         }
-        if ((s.startsWith("-----BEGIN CERTIFICATE REVOCATION LIST-----")) &&
-                (s.endsWith("-----END CERTIFICATE REVOCATION LIST-----"))) {
+        if (s.startsWith(CertUtil.CRL_HEADER) && s.endsWith(CertUtil.CRL_FOOTER)) {
             return (s.substring(43, (s.length() - 41)));
         }
         return s;
@@ -725,8 +651,7 @@ public class CertUtils {
             return s;
         }
 
-        if ((s.startsWith(Cert.HEADER)) &&
-                (s.endsWith(Cert.FOOTER))) {
+        if (s.startsWith(Cert.HEADER) && s.endsWith(Cert.FOOTER)) {
             return (s.substring(27, (s.length() - 25)));
         }
 
@@ -890,331 +815,6 @@ public class CertUtils {
         return tmp.toString();
     }
 
-    public static void verifySystemCertValidityByNickname(String nickname) throws Exception {
-
-        logger.info("CertUtils: Validating certificate " + nickname);
-
-        try {
-            CryptoManager cm = CryptoManager.getInstance();
-            org.mozilla.jss.crypto.X509Certificate cert = cm.findCertByNickname(nickname);
-
-            X509CertImpl impl = new X509CertImpl(cert.getEncoded());
-            impl.checkValidity();
-
-        } catch (CertificateExpiredException | CertificateNotYetValidException e) {
-            String message = "Invalid certificate " + nickname + ": " + e.getMessage();
-            logger.error(message, e);
-            throw new Exception(message, e);
-
-        } catch (Exception e) {
-            String message = "Unable to validate certificate " + nickname + ": " + e.getMessage();
-            logger.error(message, e);
-            throw new Exception(message, e);
-        }
-    }
-
-    /*
-     * verify a certificate by its nickname
-     * @throws Exception if something is wrong
-     */
-    public static void verifySystemCertByNickname(String nickname, String certusage) throws Exception {
-        logger.debug("CertUtils: verifySystemCertByNickname(" + nickname + ", " + certusage + ")");
-        CertificateUsage cu = getCertificateUsage(certusage);
-        int ccu = 0;
-
-        if (cu == null) {
-            logger.debug("CertUtils: verifySystemCertByNickname() failed: " +
-                    nickname + " with unsupported certusage =" + certusage);
-            throw new Exception("Unsupported certificate usage " + certusage + " in certificate " + nickname);
-        }
-
-        if (certusage == null || certusage.equals(""))
-            logger.debug("CertUtils: verifySystemCertByNickname(): required certusage not defined, getting current certusage");
-
-        try {
-            CryptoManager cm = CryptoManager.getInstance();
-            if (cu.getUsage() != CertificateUsage.CheckAllUsages.getUsage()) {
-                logger.debug("CertUtils: verifySystemCertByNickname(): calling verifyCertificate(" + nickname + ", true, " + cu + ")");
-                try {
-                    cm.verifyCertificate(nickname, true, cu);
-                } catch (CertificateException e) {
-                    throw new Exception("Certificate " + nickname + " is invalid: " + e.getMessage(), e);
-                }
-
-            } else {
-                logger.debug("CertUtils: verifySystemCertByNickname(): calling isCertValid(" + nickname + ", true)");
-                // find out about current cert usage
-                ccu = cm.isCertValid(nickname, true);
-                if (ccu == CertificateUsage.basicCertificateUsages) {
-                    /* cert is good for nothing */
-                    logger.error("CertUtils: verifySystemCertByNickname() failed: cert is good for nothing:" + nickname);
-                    throw new Exception("Unusable certificate " + nickname);
-
-                } else {
-                    logger.debug("CertUtils: verifySystemCertByNickname() passed: " + nickname);
-
-                    if ((ccu & CertificateUsage.SSLServer.getUsage()) != 0)
-                        logger.debug("CertUtils: verifySystemCertByNickname(): cert is SSLServer");
-                    if ((ccu & CertificateUsage.SSLClient.getUsage()) != 0)
-                        logger.debug("CertUtils: verifySystemCertByNickname(): cert is SSLClient");
-                    if ((ccu & CertificateUsage.SSLServerWithStepUp.getUsage()) != 0)
-                        logger.debug("CertUtils: verifySystemCertByNickname(): cert is SSLServerWithStepUp");
-                    if ((ccu & CertificateUsage.SSLCA.getUsage()) != 0)
-                        logger.debug("CertUtils: verifySystemCertByNickname(): cert is SSLCA");
-                    if ((ccu & CertificateUsage.EmailSigner.getUsage()) != 0)
-                        logger.debug("CertUtils: verifySystemCertByNickname(): cert is EmailSigner");
-                    if ((ccu & CertificateUsage.EmailRecipient.getUsage()) != 0)
-                        logger.debug("CertUtils: verifySystemCertByNickname(): cert is EmailRecipient");
-                    if ((ccu & CertificateUsage.ObjectSigner.getUsage()) != 0)
-                        logger.debug("CertUtils: verifySystemCertByNickname(): cert is ObjectSigner");
-                    if ((ccu & CertificateUsage.UserCertImport.getUsage()) != 0)
-                        logger.debug("CertUtils: verifySystemCertByNickname(): cert is UserCertImport");
-                    if ((ccu & CertificateUsage.VerifyCA.getUsage()) != 0)
-                        logger.debug("CertUtils: verifySystemCertByNickname(): cert is VerifyCA");
-                    if ((ccu & CertificateUsage.ProtectedObjectSigner.getUsage()) != 0)
-                        logger.debug("CertUtils: verifySystemCertByNickname(): cert is ProtectedObjectSigner");
-                    if ((ccu & CertificateUsage.StatusResponder.getUsage()) != 0)
-                        logger.debug("CertUtils: verifySystemCertByNickname(): cert is StatusResponder");
-                    if ((ccu & CertificateUsage.AnyCA.getUsage()) != 0)
-                        logger.debug("CertUtils: verifySystemCertByNickname(): cert is AnyCA");
-                }
-            }
-
-        } catch (Exception e) {
-            logger.error("CertUtils: verifySystemCertByNickname() failed: " + e.getMessage(), e);
-            throw e;
-        }
-    }
-
-    /*
-     * verify a certificate by its tag name, do a full verification
-     * @throws Exception if something is wrong
-     */
-    public static void verifySystemCertByTag(String tag) throws Exception {
-        verifySystemCertByTag(tag,false);
-    }
-    /*
-     * verify a certificate by its tag name
-     * @throws Exception if something is wrong
-     * perform optional validity check only
-     */
-    public static void verifySystemCertByTag(String tag,boolean checkValidityOnly) throws Exception {
-
-        logger.debug("CertUtils: verifySystemCertByTag(" + tag + ")");
-
-        CMSEngine engine = CMS.getCMSEngine();
-        String auditMessage = null;
-        EngineConfig config = engine.getConfig();
-
-        try {
-            String subsysType = config.getType();
-            if (subsysType.equals("")) {
-                logger.error("CertUtils: verifySystemCertByTag() cs.type not defined in CS.cfg. System certificates verification not done");
-                throw new Exception("Missing cs.type in CS.cfg");
-            }
-
-            subsysType = toLowerCaseSubsystemType(subsysType);
-            if (subsysType == null) {
-                logger.error("CertUtils: verifySystemCerts() invalid cs.type in CS.cfg. System certificates verification not done");
-                auditMessage = CMS.getLogMessage(
-                            AuditEvent.CIMC_CERT_VERIFICATION,
-                            ILogger.SYSTEM_UID,
-                            ILogger.FAILURE,
-                            "");
-
-                audit(auditMessage);
-                throw new Exception("Invalid cs.type in CS.cfg");
-            }
-
-            String nickname = config.getString(subsysType + ".cert." + tag + ".nickname", "");
-            if (nickname.equals("")) {
-                logger.error("CertUtils: verifySystemCertByTag() nickname for cert tag " + tag + " undefined in CS.cfg");
-                throw new Exception("Missing nickname for " + tag + " certificate");
-            }
-
-            String certusage = config.getString(subsysType + ".cert." + tag + ".certusage", "");
-            if (certusage.equals("")) {
-                logger.warn("CertUtils: verifySystemCertByTag() certusage for cert tag "
-                        + tag + " undefined in CS.cfg, getting current certificate usage");
-                // throw new Exception("Missing certificate usage for " + tag + " certificate"); ?
-            }
-
-            if(!checkValidityOnly) {
-                verifySystemCertByNickname(nickname, certusage);
-            } else {
-                verifySystemCertValidityByNickname(nickname);
-            }
-
-            auditMessage = CMS.getLogMessage(
-                    AuditEvent.CIMC_CERT_VERIFICATION,
-                    ILogger.SYSTEM_UID,
-                    ILogger.SUCCESS,
-                        nickname);
-
-            audit(auditMessage);
-
-        } catch (Exception e) {
-            logger.error("CertUtils: verifySystemCertsByTag() failed: " + e.getMessage(), e);
-            auditMessage = CMS.getLogMessage(
-                        AuditEvent.CIMC_CERT_VERIFICATION,
-                        ILogger.SYSTEM_UID,
-                        ILogger.FAILURE,
-                        "");
-
-            audit(auditMessage);
-            throw e;
-        }
-    }
-
-    /*
-     * returns CertificateUsage mapping to JSS
-     */
-    public static CertificateUsage getCertificateUsage(String certusage) {
-        CertificateUsage cu = null;
-        if ((certusage == null) || certusage.equals(""))
-            cu = CertificateUsage.CheckAllUsages;
-        else if (certusage.equalsIgnoreCase("CheckAllUsages"))
-            cu = CertificateUsage.CheckAllUsages;
-        else if (certusage.equalsIgnoreCase("SSLServer"))
-            cu = CertificateUsage.SSLServer;
-        else if (certusage.equalsIgnoreCase("SSLServerWithStepUp"))
-            cu = CertificateUsage.SSLServerWithStepUp;
-        else if (certusage.equalsIgnoreCase("SSLClient"))
-            cu = CertificateUsage.SSLClient;
-        else if (certusage.equalsIgnoreCase("SSLCA"))
-            cu = CertificateUsage.SSLCA;
-        else if (certusage.equalsIgnoreCase("AnyCA"))
-            cu = CertificateUsage.AnyCA;
-        else if (certusage.equalsIgnoreCase("StatusResponder"))
-            cu = CertificateUsage.StatusResponder;
-        else if (certusage.equalsIgnoreCase("ObjectSigner"))
-            cu = CertificateUsage.ObjectSigner;
-        else if (certusage.equalsIgnoreCase("UserCertImport"))
-            cu = CertificateUsage.UserCertImport;
-        else if (certusage.equalsIgnoreCase("ProtectedObjectSigner"))
-            cu = CertificateUsage.ProtectedObjectSigner;
-        else if (certusage.equalsIgnoreCase("VerifyCA"))
-            cu = CertificateUsage.VerifyCA;
-        else if (certusage.equalsIgnoreCase("EmailSigner"))
-            cu = CertificateUsage.EmailSigner;
-        else if (certusage.equalsIgnoreCase("EmailRecipient"))
-            cu = CertificateUsage.EmailRecipient;
-
-        return cu;
-    }
-
-    /*
-     * goes through all system certs and check to see if they are good
-     * and audit the result
-     * @throws Exception if something is wrong
-     * optionally only check certs validity.
-     */
-    public static void verifySystemCerts(boolean checkValidityOnly) throws Exception {
-
-        CMSEngine engine = CMS.getCMSEngine();
-        String auditMessage = null;
-        EngineConfig config = engine.getConfig();
-
-        try {
-            String subsysType = config.getType();
-            if (subsysType.equals("")) {
-                logger.error("CertUtils: verifySystemCerts() cs.type not defined in CS.cfg. System certificates verification not done");
-                auditMessage = CMS.getLogMessage(
-                            AuditEvent.CIMC_CERT_VERIFICATION,
-                            ILogger.SYSTEM_UID,
-                            ILogger.FAILURE,
-                            "");
-
-                audit(auditMessage);
-                throw new Exception("Missing cs.type in CS.cfg");
-            }
-
-            subsysType = toLowerCaseSubsystemType(subsysType);
-            if (subsysType == null) {
-                logger.error("CertUtils: verifySystemCerts() invalid cs.type in CS.cfg. System certificates verification not done");
-                auditMessage = CMS.getLogMessage(
-                            AuditEvent.CIMC_CERT_VERIFICATION,
-                            ILogger.SYSTEM_UID,
-                            ILogger.FAILURE,
-                            "");
-
-                audit(auditMessage);
-                throw new Exception("Invalid cs.type in CS.cfg");
-            }
-
-            String certlist = config.getString(subsysType + ".cert.list", "");
-            if (certlist.equals("")) {
-                logger.error("CertUtils: verifySystemCerts() "
-                        + subsysType + ".cert.list not defined in CS.cfg. System certificates verification not done");
-                auditMessage = CMS.getLogMessage(
-                            AuditEvent.CIMC_CERT_VERIFICATION,
-                            ILogger.SYSTEM_UID,
-                            ILogger.FAILURE,
-                            "");
-
-                audit(auditMessage);
-                throw new Exception("Missing " + subsysType + ".cert.list in CS.cfg");
-            }
-
-            StringTokenizer tokenizer = new StringTokenizer(certlist, ",");
-            while (tokenizer.hasMoreTokens()) {
-                String tag = tokenizer.nextToken();
-                tag = tag.trim();
-                logger.debug("CertUtils: verifySystemCerts() cert tag=" + tag);
-
-                if (!checkValidityOnly) {
-                    verifySystemCertByTag(tag);
-                } else {
-                    verifySystemCertByTag(tag, true);
-                }
-            }
-
-        } catch (Exception e) {
-            // audit here
-            auditMessage = CMS.getLogMessage(
-                        AuditEvent.CIMC_CERT_VERIFICATION,
-                        ILogger.SYSTEM_UID,
-                        ILogger.FAILURE,
-                        "");
-
-            audit(auditMessage);
-            throw e;
-        }
-    }
-
-    public static String toLowerCaseSubsystemType(String s) {
-        if (s == null) {
-            return null;
-        }
-        if (s.equalsIgnoreCase("CA")) {
-            return "ca";
-        } else if (s.equalsIgnoreCase("KRA")) {
-            return "kra";
-        } else if (s.equalsIgnoreCase("OCSP")) {
-            return "ocsp";
-        } else if (s.equalsIgnoreCase("TKS")) {
-            return "tks";
-        } else if (s.equalsIgnoreCase("TPS")) {
-            return "tps";
-        }
-        return null;
-    }
-
-    public static void printRequestContent(Request request) {
-        String method = "CertUtils.printRequestContent: ";
-        logger.debug(method + "Content of request: ");
-        Enumeration<String> ereq = request.getExtDataKeys();
-        while (ereq.hasMoreElements()) {
-            String reqKey = ereq.nextElement();
-            String reqVal = request.getExtDataInString(reqKey);
-            if (reqVal != null) {
-                logger.debug("  req entry - " + reqKey + ": " + reqVal);
-            } else {
-                logger.debug("  req entry - " + reqKey + ": no value");
-            }
-        }
-    }
-
     /*
      * addCTpoisonExt adds the Certificate Transparency V1 poison extension
      * to the Ceritificate Info
@@ -1250,6 +850,43 @@ public class CertUtils {
         exts.set(CT_POISON_OID, ct_poison_ext);
         certinfo.delete(X509CertInfo.EXTENSIONS);
         certinfo.set(X509CertInfo.EXTENSIONS, exts);
+    }
+
+    public static boolean isCACert(X509Certificate cert) {
+        String method = "CertUtils.isCACert: ";
+        try {
+            X509CertImpl impl = new X509CertImpl(cert.getEncoded());
+            X509CertInfo certinfo = (X509CertInfo) impl.get(
+                    X509CertImpl.NAME + "." + X509CertImpl.INFO);
+            if (certinfo == null)
+                return false;
+            else {
+                CertificateExtensions exts = (CertificateExtensions) certinfo.get(X509CertInfo.EXTENSIONS);
+
+                if (exts == null)
+                    return false;
+                else {
+                    try {
+                        BasicConstraintsExtension ext = (BasicConstraintsExtension) exts
+                                .get(BasicConstraintsExtension.NAME);
+
+                        if (ext == null)
+                            return false;
+                        else {
+                            Boolean bool = (Boolean) ext.get(BasicConstraintsExtension.IS_CA);
+
+                            return bool.booleanValue();
+                        }
+                    } catch (IOException ee) {
+                        return false;
+                    }
+                }
+            }
+        } catch (Exception e) {
+            logger.warn(method + CMS.getLogMessage("CMSCORE_SECURITY_IS_CA_CERT", e.toString()), e);
+            return false;
+            //throw new EBaseException(CMS.getUserMessage("CMS_BASE_DECODE_CERT_FAILED"));
+        }
     }
 
     /*
@@ -1296,20 +933,6 @@ public class CertUtils {
             sb.append(String.format("%02x", b));
         }
         return sb.toString();
-    }
-
-    /**
-     * Signed Audit Log
-     * This method is called to store messages to the signed audit log.
-     *
-     * @param msg signed audit log message
-     */
-    private static void audit(String msg) {
-        signedAuditLogger.log(msg);
-    }
-
-    protected void audit(LogEvent event) {
-        signedAuditLogger.log(event);
     }
 
     public static boolean certInCertChain(X509Certificate[] certChain, X509Certificate cert) {

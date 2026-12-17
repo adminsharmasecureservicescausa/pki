@@ -90,16 +90,14 @@ import com.netscape.certsrv.base.SessionContext;
 import com.netscape.certsrv.logging.AuditEvent;
 import com.netscape.certsrv.logging.AuditFormat;
 import com.netscape.certsrv.logging.ILogger;
-import com.netscape.certsrv.logging.LogEvent;
 import com.netscape.certsrv.logging.event.CertStatusChangeRequestProcessedEvent;
 import com.netscape.certsrv.request.RequestId;
 import com.netscape.certsrv.request.RequestStatus;
-import com.netscape.cms.logging.Logger;
-import com.netscape.cms.logging.SignedAuditLogger;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.authentication.AuthSubsystem;
 import com.netscape.cmscore.dbs.CertRecord;
 import com.netscape.cmscore.dbs.CertificateRepository;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.request.CertRequestRepository;
 import com.netscape.cmscore.request.Request;
 import com.netscape.cmscore.request.RequestQueue;
@@ -110,14 +108,27 @@ import com.netscape.cmsutil.crypto.CryptoUtil;
  * Utility CMCOutputTemplate
  *
  * @author cfu
- * @version $ $, $Date$
  */
 public class CMCOutputTemplate {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CMCOutputTemplate.class);
-    private static Logger signedAuditLogger = SignedAuditLogger.getLogger();
 
     public CMCOutputTemplate() {
+    }
+
+    /**
+     * Check if the request is from EST by looking for the pki-est-request header.
+     * Only EST requests should get the pki-cmc-status response header.
+     *
+     * @return true if this is an EST request, false otherwise
+     */
+    private boolean isESTRequest() {
+        SessionContext context = SessionContext.getExistingContext();
+        if (context != null) {
+            Object estRequest = context.get("pki-est-request");
+            return "true".equals(estRequest);
+        }
+        return false;
     }
 
     public void createFullResponseWithFailedStatus(HttpServletResponse resp,
@@ -152,6 +163,10 @@ public class CMCOutputTemplate {
 
             resp.setContentType("application/pkcs7-mime");
             resp.setContentLength(contentBytes.length);
+            // Add CMC status as HTTP header for EST (RFC 7030/8951 HTTP status mapping)
+            if (isESTRequest()) {
+                resp.setHeader("pki-cmc-status", String.valueOf(CMCStatusInfoV2.FAILED));
+            }
             OutputStream os = resp.getOutputStream();
             os.write(contentBytes);
             os.flush();
@@ -173,6 +188,10 @@ public class CMCOutputTemplate {
         SEQUENCE cmsSeq = new SEQUENCE();
         SEQUENCE otherMsgSeq = new SEQUENCE();
         SessionContext context = SessionContext.getContext();
+
+        // Track overall CMC status for HTTP header (RFC 7030/8951 HTTP status mapping)
+        // Priority: FAILED > PENDING > POP_REQUIRED > CONFIRM_REQUIRED > SUCCESS
+        int overallStatus = CMCStatusInfoV2.SUCCESS;
 
         // set status info control for simple enrollment request
         // in rfc 2797: body list value is 1
@@ -243,6 +262,7 @@ public class CMCOutputTemplate {
 
             SEQUENCE decryptedPOPBpids = (SEQUENCE) context.get("decryptedPOP");
             if (decryptedPOPBpids != null && decryptedPOPBpids.size() > 0) {
+                overallStatus = CMCStatusInfoV2.FAILED;
                 OtherInfo otherInfo = new OtherInfo(OtherInfo.FAIL,
                         new INTEGER(OtherInfo.POP_FAILED), null, null);
                 cmcStatusInfoV2 = new CMCStatusInfoV2(CMCStatusInfoV2.FAILED,
@@ -255,6 +275,7 @@ public class CMCOutputTemplate {
 
             SEQUENCE identificationBpids = (SEQUENCE) context.get("identification");
             if (identificationBpids != null && identificationBpids.size() > 0) {
+                overallStatus = CMCStatusInfoV2.FAILED;
                 OtherInfo otherInfo = new OtherInfo(OtherInfo.FAIL,
                         new INTEGER(OtherInfo.BAD_IDENTITY), null, null);
                 cmcStatusInfoV2 = new CMCStatusInfoV2(CMCStatusInfoV2.FAILED,
@@ -267,6 +288,7 @@ public class CMCOutputTemplate {
 
             SEQUENCE identityV2Bpids = (SEQUENCE) context.get("identityProofV2");
             if (identityV2Bpids != null && identityV2Bpids.size() > 0) {
+                overallStatus = CMCStatusInfoV2.FAILED;
                 OtherInfo otherInfo = new OtherInfo(OtherInfo.FAIL,
                         new INTEGER(OtherInfo.BAD_IDENTITY), null, null);
                 cmcStatusInfoV2 = new CMCStatusInfoV2(CMCStatusInfoV2.FAILED,
@@ -280,6 +302,7 @@ public class CMCOutputTemplate {
 
             SEQUENCE identityBpids = (SEQUENCE) context.get("identityProof");
             if (identityBpids != null && identityBpids.size() > 0) {
+                overallStatus = CMCStatusInfoV2.FAILED;
                 OtherInfo otherInfo = new OtherInfo(OtherInfo.FAIL,
                         new INTEGER(OtherInfo.BAD_IDENTITY), null, null);
                 cmcStatusInfoV2 = new CMCStatusInfoV2(CMCStatusInfoV2.FAILED,
@@ -292,6 +315,7 @@ public class CMCOutputTemplate {
 
             SEQUENCE POPLinkWitnessV2Bpids = (SEQUENCE) context.get("POPLinkWitnessV2");
             if (POPLinkWitnessV2Bpids != null && POPLinkWitnessV2Bpids.size() > 0) {
+                overallStatus = CMCStatusInfoV2.FAILED;
                 OtherInfo otherInfo = new OtherInfo(OtherInfo.FAIL,
                         new INTEGER(OtherInfo.BAD_REQUEST), null, null);
                 cmcStatusInfoV2 = new CMCStatusInfoV2(CMCStatusInfoV2.FAILED,
@@ -304,6 +328,7 @@ public class CMCOutputTemplate {
 
             SEQUENCE POPLinkWitnessBpids = (SEQUENCE) context.get("POPLinkWitness");
             if (POPLinkWitnessBpids != null && POPLinkWitnessBpids.size() > 0) {
+                overallStatus = CMCStatusInfoV2.FAILED;
                 OtherInfo otherInfo = new OtherInfo(OtherInfo.FAIL,
                         new INTEGER(OtherInfo.BAD_REQUEST), null, null);
                 cmcStatusInfoV2 = new CMCStatusInfoV2(CMCStatusInfoV2.FAILED,
@@ -315,6 +340,11 @@ public class CMCOutputTemplate {
             }
 
             if (popRequired_bpids.size() > 0) {
+                // Update overall status only if not already FAILED
+                if (overallStatus != CMCStatusInfoV2.FAILED) {
+                    overallStatus = CMCStatusInfoV2.POP_REQUIRED;
+                }
+
                 // handle encryptedPOP control
 
                 if (encPop != null) {
@@ -347,6 +377,12 @@ public class CMCOutputTemplate {
             }
 
             if (pending_bpids.size() > 0) {
+                // Update overall status only if not already FAILED or POP_REQUIRED
+                if (overallStatus != CMCStatusInfoV2.FAILED &&
+                    overallStatus != CMCStatusInfoV2.POP_REQUIRED) {
+                    overallStatus = CMCStatusInfoV2.PENDING;
+                }
+
                 String reqId = reqs[0].getRequestId().toString();
                 PendInfo pendInfo = new PendInfo(reqId, new Date());
                 OtherInfo otherInfo = new OtherInfo(OtherInfo.PEND, null,
@@ -363,17 +399,28 @@ public class CMCOutputTemplate {
             CAEngineConfig cs = engine.getConfig();
 
             if (success_bpids.size() > 0) {
+                String configName = "cmc.cert.confirmRequired";
                 boolean confirmRequired = false;
                 try {
-                    confirmRequired = cs.getBoolean("cmc.cert.confirmRequired", false);
+                    confirmRequired = cs.getBoolean(configName, false);
                 } catch (Exception e) {
+                    logger.error("Unable to get " + configName + ": " + e.getMessage(), e);
                 }
+
+                logger.debug("CMCOutputTemplate: confirm required: " + confirmRequired);
                 if (confirmRequired) {
+                    // Update overall status only if not already FAILED, POP_REQUIRED, or PENDING
+                    if (overallStatus != CMCStatusInfoV2.FAILED &&
+                        overallStatus != CMCStatusInfoV2.POP_REQUIRED &&
+                        overallStatus != CMCStatusInfoV2.PENDING) {
+                        overallStatus = CMCStatusInfoV2.CONFIRM_REQUIRED;
+                    }
                     logger.debug(method + " confirmRequired in the request");
                     cmcStatusInfoV2 =
                             new CMCStatusInfoV2(CMCStatusInfoV2.CONFIRM_REQUIRED,
                                     success_bpids, (String) null, null);
                 } else {
+                    // overallStatus remains SUCCESS (initialized value) if no other status set
                     cmcStatusInfoV2 = new CMCStatusInfoV2(CMCStatusInfoV2.SUCCESS,
                             success_bpids, (String) null, null);
                 }
@@ -384,6 +431,7 @@ public class CMCOutputTemplate {
             }
 
             if (failed_bpids.size() > 0) {
+                overallStatus = CMCStatusInfoV2.FAILED;
                 OtherInfo otherInfo = new OtherInfo(OtherInfo.FAIL,
                         new INTEGER(OtherInfo.BAD_REQUEST), null, null);
                 cmcStatusInfoV2 = new CMCStatusInfoV2(CMCStatusInfoV2.FAILED,
@@ -483,6 +531,16 @@ public class CMCOutputTemplate {
 
             resp.setContentType("application/pkcs7-mime");
             resp.setContentLength(contentBytes.length);
+            // Add CMC status as HTTP header for EST (RFC 7030/8951 HTTP status mapping)
+            // CMC status values: SUCCESS=0, FAILED=2, PENDING=3, NO_SUPPORT=4,
+            //                    CONFIRM_REQUIRED=5, POP_REQUIRED=6, PARTIAL=7
+            // EST will map these to HTTP status codes (preliminary implementation):
+            //   SUCCESS -> HTTP 200 OK
+            //   FAILED -> HTTP 400 Bad Request
+            //   NO_SUPPORT/PENDING/CONFIRM_REQUIRED/POP_REQUIRED/PARTIAL -> HTTP 501 Not Implemented
+            if (isESTRequest()) {
+                resp.setHeader("pki-cmc-status", String.valueOf(overallStatus));
+            }
             OutputStream os = resp.getOutputStream();
             os.write(contentBytes);
             os.flush();
@@ -629,7 +687,14 @@ public class CMCOutputTemplate {
                             return null;
                         }
             */
-            DigestAlgorithm digestAlg = signAlg.getDigestAlg();
+            DigestAlgorithm digestAlg;
+            if (signAlg.equals(SignatureAlgorithm.MLDSA44) ||
+                    signAlg.equals(SignatureAlgorithm.MLDSA65) ||
+                    signAlg.equals(SignatureAlgorithm.MLDSA87)) {
+            digestAlg = DigestAlgorithm.SHA512;
+            } else {
+                digestAlg = signAlg.getDigestAlg();
+            }
             MessageDigest msgDigest = null;
             byte[] digest = null;
 
@@ -725,6 +790,10 @@ public class CMCOutputTemplate {
 
             resp.setContentType("application/pkcs7-mime");
             resp.setContentLength(contentBytes.length);
+            // Simple response (certs-only) implies SUCCESS
+            if (isESTRequest()) {
+                resp.setHeader("pki-cmc-status", String.valueOf(CMCStatusInfoV2.SUCCESS));
+            }
             OutputStream os = resp.getOutputStream();
             os.write(contentBytes);
             os.flush();
@@ -988,6 +1057,7 @@ public class CMCOutputTemplate {
         }
 
         // for auditing
+        Auditor auditor = engine.getAuditor();
         String auditRequesterID = null;
         auditRequesterID = (String) context.get(SessionContext.USER_ID);
 
@@ -1030,12 +1100,15 @@ public class CMCOutputTemplate {
 
                 if (reqSecret == null) {
                     logger.debug(method + "no shared secret in request; Checking signature;");
+                    String configName = "cmc.revokeCert.verify";
                     boolean needVerify = true;
                     try {
-                        needVerify = cs.getBoolean("cmc.revokeCert.verify", true);
+                        needVerify = cs.getBoolean(configName, true);
                     } catch (Exception e) {
+                        logger.error("Unable to get " + configName + ": " + e.getMessage(), e);
                     }
 
+                    logger.debug("CMCOutputTemplate: need verify: " + needVerify);
                     if (needVerify) {
                         if (authManagerId.equals("CMCUserSignedAuth")) {
                             if (reqSignerPrincipal == null) {
@@ -1128,7 +1201,7 @@ public class CMCOutputTemplate {
                         if (msg.equals("")) // don't overwrite the msg
                             msg = " shared secret not found";
                         logger.warn(msg);
-                        audit(new CertStatusChangeRequestProcessedEvent(
+                        auditor.log(new CertStatusChangeRequestProcessedEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditReqID,
@@ -1179,7 +1252,7 @@ public class CMCOutputTemplate {
                                 OBJECT_IDENTIFIER.id_cmc_statusInfoV2, cmcStatusInfoV2);
                         controlSeq.addElement(tagattr);
 
-                        audit(new CertStatusChangeRequestProcessedEvent(
+                        auditor.log(new CertStatusChangeRequestProcessedEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditReqID,
@@ -1207,7 +1280,7 @@ public class CMCOutputTemplate {
                     if (record == null) {
                         msg = " The certificate is not found";
                         logger.warn(method + msg);
-                        audit(new CertStatusChangeRequestProcessedEvent(
+                        auditor.log(new CertStatusChangeRequestProcessedEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditReqID,
@@ -1231,7 +1304,7 @@ public class CMCOutputTemplate {
                     if (record.getStatus().equals(CertRecord.STATUS_REVOKED)) {
                         msg = " The certificate is already revoked:" + auditSerialNumber;
                         logger.warn( method + msg);
-                        audit(new CertStatusChangeRequestProcessedEvent(
+                        auditor.log(new CertStatusChangeRequestProcessedEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditReqID,
@@ -1275,7 +1348,7 @@ public class CMCOutputTemplate {
                                     OBJECT_IDENTIFIER.id_cmc_statusInfoV2, cmcStatusInfoV2);
                             controlSeq.addElement(tagattr);
 
-                            audit(new CertStatusChangeRequestProcessedEvent(
+                            auditor.log(new CertStatusChangeRequestProcessedEvent(
                                     auditSubjectID,
                                     ILogger.FAILURE,
                                     auditReqID,
@@ -1286,15 +1359,16 @@ public class CMCOutputTemplate {
                                     msg));
 
                             return bpid;
-                        } else {
-                            logger.debug( method + "certificate issuer DN and revocation request issuer DN match");
                         }
+                        logger.debug( method + "certificate issuer DN and revocation request issuer DN match");
                     }
 
                     // in case of user-signed request, check if signer
                     // principal matches that of the revoking cert
                     if ((reqSecret == null) && authManagerId.equals("CMCUserSignedAuth")) {
-                        if (!certPrincipal.equals(reqSignerPrincipal)) {
+                        if (certPrincipal.equals(reqSignerPrincipal)) {
+                            logger.debug(method + "certificate principal and signer match");
+                        } else {
                             msg = " certificate principal and signer do not match";
                             logger.warn(method + msg);
                             OtherInfo otherInfo = new OtherInfo(OtherInfo.FAIL, new INTEGER(OtherInfo.BAD_IDENTITY),
@@ -1308,7 +1382,7 @@ public class CMCOutputTemplate {
                                     OBJECT_IDENTIFIER.id_cmc_statusInfoV2, cmcStatusInfoV2);
                             controlSeq.addElement(tagattr);
 
-                            audit(new CertStatusChangeRequestProcessedEvent(
+                            auditor.log(new CertStatusChangeRequestProcessedEvent(
                                     auditSubjectID,
                                     ILogger.FAILURE,
                                     auditReqID,
@@ -1319,8 +1393,6 @@ public class CMCOutputTemplate {
                                     msg));
 
                             return bpid;
-                        } else {
-                            logger.debug(method + "certificate principal and signer match");
                         }
                     }
 
@@ -1373,7 +1445,7 @@ public class CMCOutputTemplate {
                                     OBJECT_IDENTIFIER.id_cmc_statusInfoV2, cmcStatusInfoV2);
                             controlSeq.addElement(tagattr);
 
-                            audit(new CertStatusChangeRequestProcessedEvent(
+                            auditor.log(new CertStatusChangeRequestProcessedEvent(
                                     auditSubjectID,
                                     ILogger.FAILURE,
                                     auditReqID,
@@ -1409,7 +1481,7 @@ public class CMCOutputTemplate {
                     controlSeq.addElement(tagattr);
 
                     auditApprovalStatus = RequestStatus.COMPLETE;
-                    audit(new CertStatusChangeRequestProcessedEvent(
+                    auditor.log(new CertStatusChangeRequestProcessedEvent(
                             auditSubjectID,
                             ILogger.SUCCESS,
                             auditReqID,
@@ -1418,42 +1490,37 @@ public class CMCOutputTemplate {
                             auditReasonNum,
                             auditApprovalStatus));
                     return bpid;
-                } else {
-                    OtherInfo otherInfo = new OtherInfo(OtherInfo.FAIL, new INTEGER(OtherInfo.INTERNAL_CA_ERROR), null, null);
-                    SEQUENCE failed_bpids = new SEQUENCE();
-                    failed_bpids.addElement(attrbpid);
-                    cmcStatusInfoV2 = new CMCStatusInfoV2(CMCStatusInfoV2.FAILED, failed_bpids, (String) null, otherInfo);
-                    tagattr = new TaggedAttribute(
-                            new INTEGER(bpid++),
-                            OBJECT_IDENTIFIER.id_cmc_statusInfoV2, cmcStatusInfoV2);
-                    controlSeq.addElement(tagattr);
-
-                    audit(new CertStatusChangeRequestProcessedEvent(
-                            auditSubjectID,
-                            ILogger.FAILURE,
-                            auditReqID,
-                            auditSerialNumber,
-                            auditRequestType,
-                            auditReasonNum,
-                            auditApprovalStatus));
-
-                    return bpid;
                 }
+                OtherInfo otherInfo = new OtherInfo(OtherInfo.FAIL, new INTEGER(OtherInfo.INTERNAL_CA_ERROR), null, null);
+                SEQUENCE failed_bpids = new SEQUENCE();
+                failed_bpids.addElement(attrbpid);
+                cmcStatusInfoV2 = new CMCStatusInfoV2(CMCStatusInfoV2.FAILED, failed_bpids, (String) null, otherInfo);
+                tagattr = new TaggedAttribute(
+                        new INTEGER(bpid++),
+                        OBJECT_IDENTIFIER.id_cmc_statusInfoV2, cmcStatusInfoV2);
+                controlSeq.addElement(tagattr);
+
+                auditor.log(new CertStatusChangeRequestProcessedEvent(
+                        auditSubjectID,
+                        ILogger.FAILURE,
+                        auditReqID,
+                        auditSerialNumber,
+                        auditRequestType,
+                        auditReasonNum,
+                        auditApprovalStatus));
+
+                return bpid;
             }
         }
 
         return bpid;
     }
 
-    protected void audit(LogEvent event) {
-        signedAuditLogger.log(event);
-    }
-
-    protected void audit(String msg) {
-        signedAuditLogger.log(msg);
-    }
-
     protected void auditCMCResponseSent(String response) {
+
+        CAEngine engine = CAEngine.getInstance();
+        Auditor auditor = engine.getAuditor();
+
         SessionContext context = SessionContext.getContext();
 
         String auditMessage = CMS.getLogMessage(
@@ -1461,7 +1528,8 @@ public class CMCOutputTemplate {
             context.get(SessionContext.USER_ID),
             ILogger.SUCCESS,
             Utils.normalizeString(response));
-        audit(auditMessage);
+
+        auditor.log(auditMessage);
     }
 
     private RevocationReason toRevocationReason(ENUMERATED n) {
@@ -1555,7 +1623,9 @@ public class CMCOutputTemplate {
                         }
                     }
 
-                    if (cert != null) {
+                    if (cert == null) {
+                        logger.warn(method + "cert not found");
+                    } else {
                         logger.debug(method + "found cert");
                         PublicKey pbKey = cert.getPublicKey();
                         PK11PubKey pubK = PK11PubKey.fromSPKI(((X509Key) pbKey).getKey());
@@ -1579,8 +1649,6 @@ public class CMCOutputTemplate {
                         }
 
                         return true;
-                    } else {
-                        logger.warn(method + "cert not found");
                     }
                 } else {
                     logger.warn(method + "unsupported SignerIdentifier for CMC revocation");

@@ -40,9 +40,7 @@ import com.netscape.certsrv.property.IDescriptor;
 import com.netscape.certsrv.usrgrp.CertUserLocator;
 import com.netscape.certsrv.usrgrp.Certificates;
 import com.netscape.certsrv.usrgrp.EUsrGrpException;
-import com.netscape.cms.profile.ProfileAuthenticator;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.apps.EngineConfig;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.request.Request;
@@ -58,20 +56,13 @@ import com.netscape.cmscore.usrgrp.User;
  *
  * @version $Revision$, $Date$
  */
-public class AgentCertAuthentication implements ProfileAuthenticator {
+public class AgentCertAuthentication extends AuthManager {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(AgentCertAuthentication.class);
 
     /* required credentials */
     public static final String CRED_CERT = AuthManager.CRED_SSL_CLIENT_CERT;
     protected String[] mRequiredCreds = { CRED_CERT };
-
-    /* config parameters to pass to console (none) */
-    protected static String[] mConfigParams = null;
-
-    private String mName = null;
-    private String mImplName = null;
-    private AuthManagerConfig mConfig;
 
     private CertUserLocator mCULocator = null;
 
@@ -88,29 +79,17 @@ public class AgentCertAuthentication implements ProfileAuthenticator {
      * @param config The configuration store for this authentication manager.
      */
     @Override
-    public void init(String name, String implName, AuthManagerConfig config)
+    public void init(
+            AuthenticationConfig authenticationConfig,
+            String name, String implName, AuthManagerConfig config)
             throws EBaseException {
+        this.authenticationConfig = authenticationConfig;
         mName = name;
         mImplName = implName;
         mConfig = config;
 
         mCULocator = new ExactMatchCertUserLocator();
-    }
-
-    /**
-     * Gets the name of this authentication manager.
-     */
-    @Override
-    public String getName() {
-        return mName;
-    }
-
-    /**
-     * Gets the plugin name of authentication manager.
-     */
-    @Override
-    public String getImplName() {
-        return mImplName;
+        mCULocator.setCMSEngine(engine);
     }
 
     @Override
@@ -141,7 +120,6 @@ public class AgentCertAuthentication implements ProfileAuthenticator {
         logger.debug("AgentCertAuthentication: start");
         logger.debug("authenticator instance name is " + getName());
 
-        CMSEngine engine = CMS.getCMSEngine();
         EngineConfig sconfig = engine.getConfig();
         AuthenticationConfig authsConfig = sconfig.getAuthenticationConfig();
         AuthManagersConfig instancesConfig = authsConfig.getAuthManagersConfig();
@@ -256,38 +234,10 @@ public class AgentCertAuthentication implements ProfileAuthenticator {
     }
 
     /**
-     * get the list of configuration parameter names
-     * required by this authentication manager. Generally used by
-     * the Certificate Server Console to display the table for
-     * configuration purposes. CertUserDBAuthentication is currently not
-     * exposed in this case, so this method is not to be used.
-     *
-     * @return configuration parameter names in Hashtable of Vectors
-     *         where each hashtable entry's key is the substore name, value is a
-     *         Vector of parameter names. If no substore, the parameter name
-     *         is the Hashtable key itself, with value same as key.
-     */
-    @Override
-    public String[] getConfigParams() {
-        return (mConfigParams);
-    }
-
-    /**
      * prepare this authentication manager for shutdown.
      */
     @Override
     public void shutdown() {
-    }
-
-    /**
-     * gets the configuration substore used by this authentication
-     * manager
-     *
-     * @return configuration store
-     */
-    @Override
-    public AuthManagerConfig getConfigStore() {
-        return mConfig;
     }
 
     // Profile-related methods

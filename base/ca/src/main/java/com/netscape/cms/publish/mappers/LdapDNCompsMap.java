@@ -31,9 +31,9 @@ import org.mozilla.jss.netscape.security.x509.X500NameAttrMap;
 
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.IExtendedPluginInfo;
-import com.netscape.certsrv.ldap.ELdapException;
+import com.netscape.certsrv.dbs.DBException;
 import com.netscape.certsrv.ldap.ELdapServerDownException;
-import com.netscape.certsrv.publish.ILdapPlugin;
+import com.netscape.certsrv.publish.Mapper;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ConfigStore;
 
@@ -53,11 +53,8 @@ import netscape.ldap.LDAPv3;
  * If the baseDN is null and none of the DN comps matched, it is an error.
  * If none of the DN comps and filter comps matched, it is an error.
  * If just the filter comps is null, a base search is performed.
- *
- * @version $Revision$, $Date$
  */
-public class LdapDNCompsMap
-        implements ILdapPlugin, IExtendedPluginInfo {
+public abstract class LdapDNCompsMap extends Mapper implements IExtendedPluginInfo {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(LdapDNCompsMap.class);
 
@@ -214,12 +211,12 @@ public class LdapDNCompsMap
      * @param conn the LDAP connection.
      * @param x500name the dn to map.
      * @param obj the object
-     * @exception ELdapException if any LDAP exceptions occured.
+     * @exception DBException if any LDAP exceptions occured.
      * @return the DN of the entry.
      */
     public String map(LDAPConnection conn, X500Name x500name,
             byte[] obj)
-            throws ELdapException {
+            throws DBException {
         try {
             if (conn == null)
                 return null;
@@ -234,13 +231,13 @@ public class LdapDNCompsMap
                 // #362332
                 // if (filter == null) {
                 //	logger.error("LdapDNCompsMap: No dn and filter formed");
-                //	throw new ELdapException(
+                //	throw new DBException(
                 //		LdapResources.NO_DN_AND_FILTER_COMPS,
                 //		x500name.toString());
                 // }
                 if (mBaseDN == null) {
                     logger.error(CMS.getLogMessage("PUBLISH_NO_BASE"));
-                    throw new ELdapException(CMS.getUserMessage("CMS_LDAP_NO_DN_COMPS_AND_BASEDN", x500name.toString()));
+                    throw new DBException(CMS.getUserMessage("CMS_LDAP_NO_DN_COMPS_AND_BASEDN", x500name.toString()));
                 }
                 dn = mBaseDN;
             }
@@ -265,26 +262,24 @@ public class LdapDNCompsMap
 
             if (results.hasMoreElements()) {
                 logger.error(CMS.getLogMessage("PUBLISH_MORE_THAN_ONE_ENTRY", "", x500name.toString()));
-                throw new ELdapException(CMS.getUserMessage("CMS_LDAP_MORE_THAN_ONE_ENTRY",
+                throw new DBException(CMS.getUserMessage("CMS_LDAP_MORE_THAN_ONE_ENTRY",
                             x500name.toString()));
             }
-            if (entry != null) {
-                return entry.getDN();
-            } else {
+            if (entry == null) {
                 logger.error(CMS.getLogMessage("PUBLISH_ENTRY_NOT_FOUND", "", x500name.toString()));
-                throw new ELdapException(CMS.getUserMessage("CMS_LDAP_NO_MATCH_FOUND",
+                throw new DBException(CMS.getUserMessage("CMS_LDAP_NO_MATCH_FOUND",
                             "null entry"));
             }
+            return entry.getDN();
         } catch (LDAPException e) {
             if (e.getLDAPResultCode() == LDAPException.UNAVAILABLE) {
                 // need to intercept this because message from LDAP is
                 // "DSA is unavailable" which confuses with DSA PKI.
                 logger.error(CMS.getLogMessage("PUBLISH_NO_LDAP_SERVER"), e);
                 throw new ELdapServerDownException(CMS.getUserMessage("CMS_LDAP_SERVER_UNAVAILABLE", conn.getHost(), "" + conn.getPort()), e);
-            } else {
-                logger.error(CMS.getLogMessage("PUBLISH_DN_MAP_EXCEPTION", "LDAPException", e.toString()), e);
-                throw new ELdapException(CMS.getUserMessage("CMS_LDAP_NO_MATCH_FOUND", e.toString()), e);
             }
+            logger.error(CMS.getLogMessage("PUBLISH_DN_MAP_EXCEPTION", "LDAPException", e.toString()), e);
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_NO_MATCH_FOUND", e.toString()), e);
         }
     }
 
@@ -294,7 +289,7 @@ public class LdapDNCompsMap
      * @param subjName subject name
      */
     public String[] formDNandFilter(X500Name subjName)
-            throws ELdapException {
+            throws DBException {
         Vector<RDN> dnRdns = new Vector<>();
         SearchFilter filter = new SearchFilter();
         X500NameAttrMap attrMap = X500NameAttrMap.getDefault();
@@ -354,7 +349,7 @@ public class LdapDNCompsMap
             }
         } catch (IOException e) {
             logger.error(CMS.getLogMessage("PUBLISH_FROM_SUBJ_TO_DN", e.toString()), e);
-            throw new ELdapException(CMS.getUserMessage("CMS_LDAP_FORM_DN_COMPS_FAILED", e.toString()), e);
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_FORM_DN_COMPS_FAILED", e.toString()), e);
         }
 
         return new String[] { dnStr, filterStr };
@@ -402,10 +397,10 @@ public class LdapDNCompsMap
      * For example, "uid,cn,o,ou". Attribute names are case insensitive.
      *
      * @param val the string specifying the comps
-     * @exception ELdapException if any error occurs.
+     * @exception DBException if any error occurs.
      */
     public static ObjectIdentifier[] getCompsFromString(String val)
-            throws ELdapException {
+            throws DBException {
         StringTokenizer tokens;
         ObjectIdentifier[] comps;
         String attr;
@@ -430,7 +425,7 @@ public class LdapDNCompsMap
             if (oid != null) {
                 comps[i++] = oid;
             } else {
-                throw new ELdapException(
+                throw new DBException(
                         CMS.getUserMessage("CMS_LDAP_UNKNOWN_ATTR_IN_DN_FILTER_COMPS", attr));
             }
         }

@@ -23,16 +23,18 @@ import java.io.PrintWriter;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
-import org.dogtagpki.cli.CommandCLI;
 
+import com.netscape.certsrv.client.PKIClient;
+import com.netscape.certsrv.client.SubsystemClient;
 import com.netscape.certsrv.tps.connector.ConnectorClient;
 import com.netscape.certsrv.tps.connector.ConnectorData;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
 /**
  * @author Endi S. Dewata
  */
-public class ConnectorShowCLI extends CommandCLI {
+public class ConnectorShowCLI extends SubsystemCommandCLI {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(ConnectorShowCLI.class);
 
@@ -50,6 +52,9 @@ public class ConnectorShowCLI extends CommandCLI {
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
+
         Option option = new Option(null, "output", true, "Output file to store connector properties.");
         option.setArgName("file");
         options.addOption(option);
@@ -70,7 +75,9 @@ public class ConnectorShowCLI extends CommandCLI {
         MainCLI mainCLI = (MainCLI) getRoot();
         mainCLI.init();
 
-        ConnectorClient connectorClient = connectorCLI.getConnectorClient();
+        PKIClient client = getPKIClient();
+        SubsystemClient subsystemClient = getSubsystemClient(client);
+        ConnectorClient connectorClient = new ConnectorClient(subsystemClient);
         ConnectorData connectorData = connectorClient.getConnector(connectorID);
 
         if (output == null) {
@@ -79,7 +86,7 @@ public class ConnectorShowCLI extends CommandCLI {
 
         } else {
             try (PrintWriter out = new PrintWriter(new FileWriter(output))) {
-                out.println(connectorData);
+                out.println(connectorData.toJSON());
             }
             MainCLI.printMessage("Stored connector \"" + connectorID + "\" into " + output);
         }

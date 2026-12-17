@@ -19,6 +19,8 @@ package com.netscape.cms.servlet.request;
 
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 
 import org.dogtagpki.server.ca.CAEngine;
 import org.mozilla.jss.netscape.security.x509.AlgorithmId;
@@ -26,11 +28,26 @@ import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 
 import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
+import com.netscape.cmscore.base.ArgBlock;
 
 /**
  * Display certificate request detail to the user.
  */
+@WebServlet(
+        name = "caProcessReq",
+        urlPatterns = "/agent/ca/processReq",
+        initParams = {
+                @WebInitParam(name="GetClientCert", value="true"),
+                @WebInitParam(name="parser",        value="CertReqParser.DETAIL_PARSER"),
+                @WebInitParam(name="AuthzMgr",      value="BasicAclAuthz"),
+                @WebInitParam(name="authority",     value="ca"),
+                @WebInitParam(name="interface",     value="agent"),
+                @WebInitParam(name="ID",            value="caProcessReq"),
+                @WebInitParam(name="templatePath",  value="/agent/ca/processReq.template"),
+                @WebInitParam(name="resourceID",    value="certServer.ca.request.enrollment"),
+                @WebInitParam(name="AuthMgr",       value="certUserDBAuthMgr")
+        }
+)
 public class CertProcessReq extends ProcessReq {
 
     public CertProcessReq() {
@@ -67,12 +84,12 @@ public class CertProcessReq extends ProcessReq {
     }
 
     @Override
-    public void addAuthorityName(IArgBlock header) throws EBaseException {
+    public void addAuthorityName(ArgBlock header) throws EBaseException {
         header.addStringValue("localca", "yes");
     }
 
     @Override
-    public void addSigningAlgorithm(IArgBlock header) throws EBaseException {
+    public void addSigningAlgorithm(ArgBlock header) throws EBaseException {
 
         CAEngine engine = CAEngine.getInstance();
         CertificateAuthority ca = engine.getCA();

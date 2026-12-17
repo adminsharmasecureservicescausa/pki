@@ -5,6 +5,10 @@
 //
 package org.dogtagpki.server.cli;
 
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
 import org.apache.commons.lang3.StringUtils;
@@ -14,19 +18,22 @@ import org.slf4j.LoggerFactory;
 
 import com.netscape.certsrv.base.UserNotFoundException;
 import com.netscape.certsrv.user.UserData;
+import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.apps.EngineConfig;
 import com.netscape.cmscore.ldapconn.LDAPConfig;
 import com.netscape.cmscore.ldapconn.PKISocketConfig;
 import com.netscape.cmscore.usrgrp.UGSubsystem;
 import com.netscape.cmscore.usrgrp.UGSubsystemConfig;
 import com.netscape.cmscore.usrgrp.User;
-import com.netscape.cmsutil.password.IPasswordStore;
+import com.netscape.cmsutil.password.PasswordStore;
 import com.netscape.cmsutil.password.PasswordStoreConfig;
+
+import netscape.ldap.LDAPAttribute;
 
 /**
  * @author Endi S. Dewata
  */
-public class SubsystemUserShowCLI extends SubsystemCLI {
+public class SubsystemUserShowCLI extends ServerCommandCLI {
 
     public static Logger logger = LoggerFactory.getLogger(SubsystemUserShowCLI.class);
 
@@ -37,7 +44,13 @@ public class SubsystemUserShowCLI extends SubsystemCLI {
     @Override
     public void createOptions() {
 
-        Option option = new Option(null, "output-format", true, "Output format: text (default), json.");
+        super.createOptions();
+
+        Option option = new Option(null, "attr", true, "Show attribute.");
+        option.setArgName("name");
+        options.addOption(option);
+
+        option = new Option(null, "output-format", true, "Output format: text (default), json.");
         option.setArgName("format");
         options.addOption(option);
     }
@@ -62,20 +75,22 @@ public class SubsystemUserShowCLI extends SubsystemCLI {
 
         UGSubsystemConfig ugConfig = cs.getUGSubsystemConfig();
         LDAPConfig ldapConfig = ugConfig.getLDAPConfig();
-        ldapConfig.putInteger("minConns", 1);
+        ldapConfig.setMinConnections(0);
 
         PKISocketConfig socketConfig = cs.getSocketConfig();
 
         PasswordStoreConfig psc = cs.getPasswordStoreConfig();
-        IPasswordStore passwordStore = IPasswordStore.create(psc);
+        PasswordStore passwordStore = CMS.createPasswordStore(psc);
 
         UGSubsystem ugSubsystem = new UGSubsystem();
 
         UserData userData = new UserData();
 
+        String[] attrNames = cmd.getOptionValues("attr");
+
         try {
             ugSubsystem.init(ldapConfig, socketConfig, passwordStore);
-            User user = ugSubsystem.getUser(userID);
+            User user = ugSubsystem.getUser(userID, attrNames);
 
             if (user == null) {
                 throw new UserNotFoundException(userID);
@@ -99,6 +114,30 @@ public class SubsystemUserShowCLI extends SubsystemCLI {
             String state = user.getState();
             if (!StringUtils.isEmpty(state)) userData.setState(state);
 
+            if (attrNames != null) {
+
+                // normalize attribute list
+                Set<String> attrList = new HashSet<>();
+                for (String attr : attrNames) {
+                    attrList.add(attr.toLowerCase());
+                }
+
+                // if + is specified, display all non-empty atributes
+                // otherwise, display the specified non-empty attributes only
+                boolean includeAllAttr = attrList.contains("+");
+
+                for (LDAPAttribute ldapAttr : user.getAttributes()) {
+                    String name = ldapAttr.getName();
+                    String value = ldapAttr.getStringValueArray()[0];
+
+                    if (StringUtils.isEmpty(value)) continue;
+
+                    if (includeAllAttr || attrList.contains(name.toLowerCase())) {
+                        userData.setAttribute(name, value);
+                    }
+                }
+            }
+
         } finally {
             ugSubsystem.shutdown();
         }
@@ -112,7 +151,7 @@ public class SubsystemUserShowCLI extends SubsystemCLI {
 
             String fullName = userData.getFullName();
             if (!StringUtils.isEmpty(fullName)) {
-                System.out.println("  Full name: " + fullName);
+                System.out.println("  Full Name: " + fullName);
             }
 
             String email = userData.getEmail();
@@ -133,6 +172,12 @@ public class SubsystemUserShowCLI extends SubsystemCLI {
             String state = userData.getState();
             if (!StringUtils.isEmpty(state)) {
                 System.out.println("  State: " + state);
+            }
+
+            Map<String, String> attributes = userData.getAttributes();
+            for (String name : attributes.keySet()) {
+                String value = attributes.get(name);
+                System.out.println("  " + name + ": " + value);
             }
 
         } else {

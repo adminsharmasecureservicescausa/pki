@@ -22,14 +22,14 @@ import java.security.cert.Certificate;
 import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.ISubsystem;
-import com.netscape.certsrv.ldap.ELdapException;
-import com.netscape.certsrv.request.IRequestListener;
+import com.netscape.certsrv.base.Subsystem;
+import com.netscape.certsrv.dbs.DBException;
+import com.netscape.certsrv.request.RequestListener;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.request.Request;
 
-public class LdapRenewalListener implements IRequestListener {
+public class LdapRenewalListener extends RequestListener {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(LdapRenewalListener.class);
 
@@ -40,7 +40,7 @@ public class LdapRenewalListener implements IRequestListener {
     }
 
     @Override
-    public void init(ISubsystem sys, ConfigStore config) throws EBaseException {
+    public void init(Subsystem sys, ConfigStore config) throws EBaseException {
     }
 
     @Override
@@ -82,7 +82,7 @@ public class LdapRenewalListener implements IRequestListener {
 
                 logger.info("LdapRenewalListener: Published cert 0x" + cert.getSerialNumber().toString(16));
 
-            } catch (ELdapException e) {
+            } catch (DBException e) {
                 logger.warn(CMS.getLogMessage("CMSCORE_LDAP_CERT_NOT_PUBLISH", cert.getSerialNumber().toString(16), e.toString()), e);
                 results[i] = Request.RES_ERROR;
                 status = Request.RES_ERROR;

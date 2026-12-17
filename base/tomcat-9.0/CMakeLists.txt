@@ -1,9 +1,7 @@
 project(pki-tomcat-9.0)
 
-# build pki-tomcat
-javac(pki-tomcat-classes
+javac(pki-tomcat-9.0-classes
     SOURCES
-        ../tomcat/src/main/java/*.java
         src/main/java/*.java
     CLASSPATH
         ${SERVLET_JAR}
@@ -12,12 +10,21 @@ javac(pki-tomcat-classes
         ${COMMONS_LANG3_JAR}
         ${TOMCAT_API_JAR} ${TOMCAT_CATALINA_JAR} ${TOMCAT_COYOTE_JAR} ${TOMCAT_UTIL_SCAN_JAR}
         ${SLF4J_API_JAR}
-        ${JSS_JAR} ${TOMCATJSS_JAR}
-        ${PKI_CERTSRV_JAR}
+        ${JSS_JAR}
+        ${JSS_TOMCAT_JAR}
+        ${JSS_TOMCAT_9_0_JAR}
+        ${PKI_COMMON_JAR}
+        ${PKI_TOMCAT_JAR}
     OUTPUT_DIR
-        ${CMAKE_BINARY_DIR}/../tomcat
+        ${CMAKE_CURRENT_BINARY_DIR}/classes
     DEPENDS
-        pki-certsrv-jar
+        pki-tomcat-jar
+)
+
+add_dependencies(java pki-tomcat-9.0-classes)
+
+set(PKI_TOMCAT_IMPL_JAR ${CMAKE_BINARY_DIR}/dist/pki-tomcat-9.0.jar
+    CACHE INTERNAL "pki-tomcat-9.0.jar"
 )
 
 configure_file(
@@ -25,27 +32,29 @@ configure_file(
     ${CMAKE_CURRENT_BINARY_DIR}/MANIFEST.MF
 )
 
-set(PKI_TOMCAT_JAR ${CMAKE_BINARY_DIR}/dist/pki-tomcat.jar CACHE INTERNAL "pki-tomcat jar file")
-
-jar(pki-tomcat-jar
+jar(pki-tomcat-9.0-jar
     CREATE
-        ${CMAKE_BINARY_DIR}/dist/pki-tomcat.jar
+        ${PKI_TOMCAT_IMPL_JAR}
     OPTIONS
         m
     PARAMS
         ${CMAKE_CURRENT_BINARY_DIR}/MANIFEST.MF
     INPUT_DIR
-        ${CMAKE_BINARY_DIR}/../tomcat
+        ${CMAKE_CURRENT_BINARY_DIR}/classes
     DEPENDS
-        pki-tomcat-classes
+        pki-tomcat-9.0-classes
 )
 
-install(
-    FILES
-        ${CMAKE_BINARY_DIR}/dist/pki-tomcat.jar
-    DESTINATION
-        ${JAVA_JAR_INSTALL_DIR}/pki
-)
+add_dependencies(java pki-tomcat-9.0-jar)
+
+if(WITH_JAVA)
+    install(
+        FILES
+            ${PKI_TOMCAT_IMPL_JAR}
+        DESTINATION
+            ${JAVA_JAR_INSTALL_DIR}/pki
+    )
+endif(WITH_JAVA)
 
 install(
     DIRECTORY

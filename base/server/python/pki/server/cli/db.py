@@ -18,9 +18,7 @@
 # All rights reserved.
 #
 
-from __future__ import absolute_import
-from __future__ import print_function
-import getopt
+import argparse
 import getpass
 import inspect
 import logging
@@ -48,6 +46,31 @@ class DBSchemaUpgradeCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('schema-upgrade', 'Upgrade PKI database schema')
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '-D',
+            '--bind-dn',
+            default='cn=Directory Manager')
+        self.parser.add_argument('-w', '--bind-password')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+
     def print_help(self):
         print('Usage: pki-server db-schema-upgrade [OPTIONS]')
         print()
@@ -59,55 +82,33 @@ class DBSchemaUpgradeCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:D:w:v', [
-                'instance=', 'bind-dn=', 'bind-password=',
-                'verbose', 'debug', 'help'])
+    def execute(self, argv, args=None):
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if not args:
+            args = self.parser.parse_args(args=argv)
+
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
-        bind_dn = 'cn=Directory Manager'
-        bind_password = None
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o in ('-D', '--bind-dn'):
-                bind_dn = a
+        instance_name = args.instance
+        bind_dn = args.bind_dn
+        bind_password = args.bind_password
 
-            elif o in ('-w', '--bind-password'):
-                bind_password = a
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Invalid option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
         if not instance.exists():
-            logger.error('Invalid instance: %s', instance_name)
-            sys.exit(1)
+            raise pki.cli.CLIException('Invalid instance: %s' % instance_name)
+
         instance.load()
 
         if not instance.get_subsystems():
-            logger.error('No subsystem in instance %s', instance_name)
-            sys.exit(1)
+            raise pki.cli.CLIException('No subsystem in instance %s' % instance_name)
 
         if not bind_password:
             bind_password = getpass.getpass(prompt='Enter password: ')
@@ -133,6 +134,29 @@ class DBUpgradeCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('upgrade', 'Upgrade PKI server database')
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '--as-current-user',
+            action='store_true')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+
     def print_help(self):
         print('Usage: pki-server db-upgrade [OPTIONS]')
         print()
@@ -143,48 +167,30 @@ class DBUpgradeCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'as-current-user',
-                'verbose', 'debug', 'help'])
+    def execute(self, argv, args=None):
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if not args:
+            args = self.parser.parse_args(args=argv)
+
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
-        as_current_user = False
-        verbose = False
         debug = False
+        verbose = False
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        if args.debug:
+            debug = True
+            logging.getLogger().setLevel(logging.DEBUG)
 
-            elif o == '--as-current-user':
-                as_current_user = True
+        elif args.verbose:
+            verbose = True
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-                verbose = True
+        instance_name = args.instance
+        as_current_user = args.as_current_user
 
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-                debug = True
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Invalid option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             logger.error('Invalid instance: %s', instance_name)
@@ -213,11 +219,15 @@ class SubsystemDBCLI(pki.cli.CLI):
         self.parent = parent
         self.add_module(SubsystemDBConfigCLI(self))
         self.add_module(SubsystemDBInfoCLI(self))
+        self.add_module(SubsystemDBCreateCLI(self))
+        self.add_module(SubsystemDBInitCLI(self))
         self.add_module(SubsystemDBEmptyCLI(self))
         self.add_module(SubsystemDBRemoveCLI(self))
         self.add_module(SubsystemDBUpgradeCLI(self))
 
         self.add_module(SubsystemDBAccessCLI(self))
+        self.add_module(SubsystemDBIndexCLI(self))
+        self.add_module(SubsystemDBReplicationCLI(self))
         self.add_module(SubsystemDBVLVCLI(self))
 
     @staticmethod
@@ -285,6 +295,26 @@ class SubsystemDBConfigShowCLI(pki.cli.CLI):
 
         self.parent = parent
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+
     def print_help(self):
         print('Usage: pki-server %s-db-config-show [OPTIONS]' % self.parent.parent.parent.name)
         print()
@@ -294,39 +324,24 @@ class SubsystemDBConfigShowCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'verbose', 'debug', 'help'])
+    def execute(self, argv, args=None):
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if not args:
+            args = self.parser.parse_args(args=argv)
+
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
+        instance_name = args.instance
 
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Invalid option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
         if not instance.exists():
             logger.error('Invalid instance: %s', instance_name)
             sys.exit(1)
@@ -353,6 +368,44 @@ class SubsystemDBConfigModifyCLI(pki.cli.CLI):
 
         self.parent = parent
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument('--hostname')
+        self.parser.add_argument(
+            '--port',
+            type=int)
+        self.parser.add_argument('--secure')
+        self.parser.add_argument('--auth')
+        self.parser.add_argument('--bindDN')
+        self.parser.add_argument('--bindPWPrompt')
+        self.parser.add_argument('--nickname')
+        self.parser.add_argument('--database')
+        self.parser.add_argument('--baseDN')
+        self.parser.add_argument('--multiSuffix')
+        self.parser.add_argument(
+            '--maxConns',
+            type=int)
+        self.parser.add_argument(
+            '--minConns',
+            type=int)
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+
     def print_help(self):
         print('Usage: pki-server %s-db-config-mod [OPTIONS]' % self.parent.parent.parent.name)
         print()
@@ -375,104 +428,53 @@ class SubsystemDBConfigModifyCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:v', [
-                'hostname=', 'port=', 'secure=',
-                'auth=',
-                'bindDN=', 'bindPWPrompt=',
-                'nickname=',
-                'database=', 'baseDN=', 'multiSuffix=',
-                'maxConns=', 'minConns=',
-                'verbose', 'debug', 'help'])
+    def execute(self, argv, args=None):
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if not args:
+            args = self.parser.parse_args(args=argv)
+
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
-        hostname = None
-        port = None
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
+
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
+
+        instance_name = args.instance
+        hostname = args.hostname
+        port = str(args.port)
+
         secure = None
+        if args.secure:
+            if args.secure.lower() not in ['true', 'false']:
+                raise ValueError('Invalid input: --secure accepts True or False')
+            secure = args.secure.lower() == 'true'
+
         auth = None
-        bindDN = None
-        bindPWPrompt = None
-        nickname = None
-        database = None
-        baseDN = None
+        if args.auth:
+            if args.auth not in ['BasicAuth', 'SslClientAuth']:
+                raise ValueError('Invalid input: %s' % args.auth)
+            auth = args.auth
+
+        bindDN = args.bindDN
+        bindPWPrompt = args.bindPWPrompt
+        nickname = args.nickname
+        database = args.database
+        baseDN = args.baseDN
+
         multiSuffix = None
-        maxConns = None
-        minConns = None
+        if args.multiSuffix:
+            if args.multiSuffix.lower() not in ['true', 'false']:
+                raise ValueError('Invalid input: --multiSuffix accepts True or False')
+            multiSuffix = args.multiSuffix.lower() == 'true'
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        maxConns = args.maxConns
+        minConns = args.minConns
 
-            elif o == '--hostname':
-                hostname = a
-
-            elif o == '--port':
-                if not a.isdigit():
-                    raise ValueError('Invalid input: %s accepts a number' % o)
-                port = a
-
-            elif o == '--secure':
-                if a.lower() not in ['true', 'false']:
-                    raise ValueError('Invalid input: %s accepts True or False' % o)
-                secure = a.lower() == 'true'
-
-            elif o == '--auth':
-                if a not in ['BasicAuth', 'SslClientAuth']:
-                    raise ValueError('Invalid input: %s' % a)
-                auth = a
-
-            elif o == '--bindDN':
-                bindDN = a
-
-            elif o == '--bindPWPrompt':
-                bindPWPrompt = a
-
-            elif o == '--nickname':
-                nickname = a
-
-            elif o == '--database':
-                database = a
-
-            elif o == '--baseDN':
-                baseDN = a
-
-            elif o == '--multiSuffix':
-                if a.lower() not in ['true', 'false']:
-                    raise ValueError('Invalid input: %s accepts True or False' % o)
-                multiSuffix = a.lower() == 'true'
-
-            elif o == '--maxConns':
-                if not a.isdigit():
-                    raise ValueError('Invalid input: %s accepts a number' % o)
-                maxConns = a
-
-            elif o == '--minConns':
-                if not a.isdigit():
-                    raise ValueError('Invalid input: %s accepts a number' % o)
-                minConns = a
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Invalid option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
         if not instance.exists():
             logger.error('Invalid instance: %s', instance_name)
             sys.exit(1)
@@ -490,46 +492,46 @@ class SubsystemDBConfigModifyCLI(pki.cli.CLI):
         name = 'internaldb.%s'
 
         if hostname:
-            subsystem.config[name % 'ldapconn.host'] = hostname
+            subsystem.set_config(name % 'ldapconn.host', hostname)
 
         if port:
-            subsystem.config[name % 'ldapconn.port'] = port
+            subsystem.set_config(name % 'ldapconn.port', port)
 
         if secure is not None:
             if secure:
-                subsystem.config[name % 'ldapconn.secureConn'] = 'true'
+                subsystem.set_config(name % 'ldapconn.secureConn', 'true')
             else:
-                subsystem.config[name % 'ldapconn.secureConn'] = 'false'
+                subsystem.set_config(name % 'ldapconn.secureConn', 'false')
 
         if auth:
-            subsystem.config[name % 'ldapauth.authtype'] = auth
+            subsystem.set_config(name % 'ldapauth.authtype', auth)
 
         if bindDN:
-            subsystem.config[name % 'ldapauth.bindDN'] = bindDN
+            subsystem.set_config(name % 'ldapauth.bindDN', bindDN)
 
         if bindPWPrompt:
-            subsystem.config[name % 'ldapauth.bindPWPrompt'] = bindPWPrompt
+            subsystem.set_config(name % 'ldapauth.bindPWPrompt', bindPWPrompt)
 
         if nickname:
-            subsystem.config[name % 'ldapauth.clientCertNickname'] = nickname
+            subsystem.set_config(name % 'ldapauth.clientCertNickname', nickname)
 
         if database:
-            subsystem.config[name % 'database'] = database
+            subsystem.set_config(name % 'database', database)
 
         if baseDN:
-            subsystem.config[name % 'basedn'] = baseDN
+            subsystem.set_config(name % 'basedn', baseDN)
 
         if multiSuffix is not None:
             if multiSuffix:
-                subsystem.config[name % 'multipleSuffix.enable'] = 'true'
+                subsystem.set_config(name % 'multipleSuffix.enable', 'true')
             else:
-                subsystem.config[name % 'multipleSuffix.enable'] = 'false'
+                subsystem.set_config(name % 'multipleSuffix.enable', 'false')
 
         if maxConns:
-            subsystem.config[name % 'maxConns'] = maxConns
+            subsystem.set_config(name % 'maxConns', maxConns)
 
         if minConns:
-            subsystem.config[name % 'minConns'] = minConns
+            subsystem.set_config(name % 'minConns', minConns)
 
         subsystem.save()
 
@@ -543,6 +545,29 @@ class SubsystemDBInfoCLI(pki.cli.CLI):
 
         self.parent = parent
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '--as-current-user',
+            action='store_true')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+
     def print_help(self):
         print('Usage: pki-server %s-db-info [OPTIONS]' % self.parent.parent.name)
         print()
@@ -553,49 +578,28 @@ class SubsystemDBInfoCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'as-current-user',
-                'verbose', 'debug', 'help'])
+    def execute(self, argv, args=None):
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if not args:
+            args = self.parser.parse_args(args=argv)
+
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
+
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
+
+        instance_name = args.instance
         subsystem_name = self.parent.parent.name
-        as_current_user = False
+        as_current_user = args.as_current_user
 
         cmd = [subsystem_name + '-db-info']
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
-
-            elif o == '--as-current-user':
-                as_current_user = True
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-                cmd.append('--verbose')
-
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-                cmd.append('--debug')
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Invalid option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
         if not instance.exists():
             logger.error('Invalid instance: %s', instance_name)
             sys.exit(1)
@@ -612,12 +616,148 @@ class SubsystemDBInfoCLI(pki.cli.CLI):
         subsystem.run(cmd, as_current_user=as_current_user)
 
 
+class SubsystemDBCreateCLI(pki.cli.CLI):
+    '''
+    Create {subsystem} database
+    '''
+
+    help = '''\
+        Usage: pki-server {subsystem}-db-create [OPTIONS]
+
+          -i, --instance <instance ID>       Instance ID (default: pki-tomcat)
+          -v, --verbose                      Run in verbose mode.
+              --debug                        Run in debug mode.
+              --help                         Show help message.
+    '''
+
+    def __init__(self, parent):
+        super().__init__(
+            'create',
+            inspect.cleandoc(self.__class__.__doc__).format(
+                subsystem=parent.parent.name.upper()))
+
+        self.parent = parent
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+
+    def print_help(self):
+        print(textwrap.dedent(self.__class__.help).format(
+            subsystem=self.parent.parent.name))
+
+
+class SubsystemDBInitCLI(pki.cli.CLI):
+    '''
+    Initialize {subsystem} database
+    '''
+
+    help = '''\
+        Usage: pki-server {subsystem}-db-init [OPTIONS]
+
+          -i, --instance <instance ID>       Instance ID (default: pki-tomcat)
+              --skip-config                  Skip DS server configuration.
+              --skip-schema                  Skip DS schema setup.
+              --skip-base                    Skip base entry setup.
+              --skip-containers              Skip container entries setup.
+          -v, --verbose                      Run in verbose mode.
+              --debug                        Run in debug mode.
+              --help                         Show help message.
+    '''
+
+    def __init__(self, parent):
+        super().__init__(
+            'init',
+            inspect.cleandoc(self.__class__.__doc__).format(
+                subsystem=parent.parent.name.upper()))
+
+        self.parent = parent
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '--skip-config',
+            action='store_true')
+        self.parser.add_argument(
+            '--skip-schema',
+            action='store_true')
+        self.parser.add_argument(
+            '--skip-base',
+            action='store_true')
+        self.parser.add_argument(
+            '--skip-containers',
+            action='store_true')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+
+    def print_help(self):
+        print(textwrap.dedent(self.__class__.help).format(
+            subsystem=self.parent.parent.name))
+
+
 class SubsystemDBEmptyCLI(pki.cli.CLI):
 
     def __init__(self, parent):
         super().__init__('empty', 'Empty %s database' % parent.parent.name.upper())
 
         self.parent = parent
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '--force',
+            action='store_true')
+        self.parser.add_argument(
+            '--as-current-user',
+            action='store_true')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
 
     def print_help(self):
         print('Usage: pki-server %s-db-empty [OPTIONS]' % self.parent.parent.name)
@@ -630,66 +770,6 @@ class SubsystemDBEmptyCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'force', 'as-current-user',
-                'verbose', 'debug', 'help'])
-
-        except getopt.GetoptError as e:
-            logger.error(e)
-            self.print_help()
-            sys.exit(1)
-
-        instance_name = 'pki-tomcat'
-        subsystem_name = self.parent.parent.name
-        force = False
-        as_current_user = False
-
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
-
-            elif o == '--force':
-                force = True
-
-            elif o == '--as-current-user':
-                as_current_user = True
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Invalid option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
-        if not instance.exists():
-            logger.error('Invalid instance: %s', instance_name)
-            sys.exit(1)
-
-        instance.load()
-
-        subsystem = instance.get_subsystem(subsystem_name)
-
-        if not subsystem:
-            logger.error('No %s subsystem in instance %s',
-                         subsystem_name.upper(), instance_name)
-            sys.exit(1)
-
-        subsystem.empty_database(
-            force=force,
-            as_current_user=as_current_user)
-
 
 class SubsystemDBRemoveCLI(pki.cli.CLI):
 
@@ -697,6 +777,32 @@ class SubsystemDBRemoveCLI(pki.cli.CLI):
         super().__init__('remove', 'Remove %s database' % parent.parent.name.upper())
 
         self.parent = parent
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '--force',
+            action='store_true')
+        self.parser.add_argument(
+            '--as-current-user',
+            action='store_true')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
 
     def print_help(self):
         print('Usage: pki-server %s-db-remove [OPTIONS]' % self.parent.parent.name)
@@ -709,66 +815,6 @@ class SubsystemDBRemoveCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'force', 'as-current-user',
-                'verbose', 'debug', 'help'])
-
-        except getopt.GetoptError as e:
-            logger.error(e)
-            self.print_help()
-            sys.exit(1)
-
-        instance_name = 'pki-tomcat'
-        subsystem_name = self.parent.parent.name
-        force = False
-        as_current_user = False
-
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
-
-            elif o == '--force':
-                force = True
-
-            elif o == '--as-current-user':
-                as_current_user = True
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Invalid option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
-        if not instance.exists():
-            logger.error('Invalid instance: %s', instance_name)
-            sys.exit(1)
-
-        instance.load()
-
-        subsystem = instance.get_subsystem(subsystem_name)
-
-        if not subsystem:
-            logger.error('No %s subsystem in instance %s',
-                         subsystem_name.upper(), instance_name)
-            sys.exit(1)
-
-        subsystem.remove_database(
-            force=force,
-            as_current_user=as_current_user)
-
 
 class SubsystemDBUpgradeCLI(pki.cli.CLI):
 
@@ -778,6 +824,29 @@ class SubsystemDBUpgradeCLI(pki.cli.CLI):
             'Upgrade %s database' % parent.parent.name.upper())
 
         self.parent = parent
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '--as-current-user',
+            action='store_true')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
 
     def print_help(self):
         print('Usage: pki-server %s-db-upgrade [OPTIONS]' % self.parent.parent.name)
@@ -789,49 +858,28 @@ class SubsystemDBUpgradeCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'as-current-user',
-                'verbose', 'debug', 'help'])
+    def execute(self, argv, args=None):
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if not args:
+            args = self.parser.parse_args(args=argv)
+
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
+
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
+
+        instance_name = args.instance
         subsystem_name = self.parent.parent.name
-        as_current_user = False
+        as_current_user = args.as_current_user
 
         cmd = [subsystem_name + '-db-upgrade']
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
-
-            elif o == '--as-current-user':
-                as_current_user = True
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-                cmd.append('--verbose')
-
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-                cmd.append('--debug')
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Invalid option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             logger.error('Invalid instance: %s', instance_name)
@@ -888,71 +936,35 @@ class SubsystemDBAccessGrantCLI(pki.cli.CLI):
 
         self.parent = parent
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '--as-current-user',
+            action='store_true')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'dn',
+            nargs='?')
+
     def print_help(self):
         print(textwrap.dedent(self.__class__.help).format(
             subsystem=self.parent.parent.parent.name))
-
-    def execute(self, argv):
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'as-current-user',
-                'verbose', 'debug', 'help'])
-
-        except getopt.GetoptError as e:
-            logger.error(e)
-            self.print_help()
-            sys.exit(1)
-
-        instance_name = 'pki-tomcat'
-        subsystem_name = self.parent.parent.parent.name
-        as_current_user = False
-
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
-
-            elif o == '--as-current-user':
-                as_current_user = True
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Invalid option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        if len(args) < 1:
-            logger.error('Missing DN')
-            self.print_help()
-            sys.exit(1)
-
-        dn = args[0]
-
-        instance = pki.server.instance.PKIInstance(instance_name)
-
-        if not instance.exists():
-            logger.error('Invalid instance: %s', instance_name)
-            sys.exit(1)
-
-        instance.load()
-
-        subsystem = instance.get_subsystem(subsystem_name)
-
-        if not subsystem:
-            logger.error('No %s subsystem in instance %s.',
-                         subsystem_name.upper(), instance_name)
-            sys.exit(1)
-
-        subsystem.grant_database_access(dn, as_current_user=as_current_user)
 
 
 class SubsystemDBAccessRevokeCLI(pki.cli.CLI):
@@ -978,71 +990,362 @@ class SubsystemDBAccessRevokeCLI(pki.cli.CLI):
 
         self.parent = parent
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '--as-current-user',
+            action='store_true')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'dn',
+            nargs='?')
+
     def print_help(self):
         print(textwrap.dedent(self.__class__.help).format(
             subsystem=self.parent.parent.parent.name))
 
-    def execute(self, argv):
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'as-current-user',
-                'verbose', 'debug', 'help'])
 
-        except getopt.GetoptError as e:
-            logger.error(e)
-            self.print_help()
-            sys.exit(1)
+class SubsystemDBIndexCLI(pki.cli.CLI):
+    '''
+    {subsystem} index management commands
+    '''
 
-        instance_name = 'pki-tomcat'
-        subsystem_name = self.parent.parent.parent.name
-        as_current_user = False
+    def __init__(self, parent):
+        super(SubsystemDBIndexCLI, self).__init__(
+            'index',
+            inspect.cleandoc(self.__class__.__doc__).format(
+                subsystem=parent.parent.name.upper()))
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        self.parent = parent
+        self.add_module(SubsystemDBIndexAddCLI(self))
+        self.add_module(SubsystemDBIndexRebuildCLI(self))
 
-            elif o == '--as-current-user':
-                as_current_user = True
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
+class SubsystemDBIndexAddCLI(pki.cli.CLI):
+    '''
+    Add {subsystem} indexes
+    '''
 
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
+    help = '''\
+        Usage: pki-server {subsystem}-db-index-add [OPTIONS]
 
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
+          -i, --instance <instance ID>       Instance ID (default: pki-tomcat)
+          -v, --verbose                      Run in verbose mode.
+              --debug                        Run in debug mode.
+              --help                         Show help message.
+    '''
 
-            else:
-                logger.error('Invalid option: %s', o)
-                self.print_help()
-                sys.exit(1)
+    def __init__(self, parent):
+        super(SubsystemDBIndexAddCLI, self).__init__(
+            'add',
+            inspect.cleandoc(self.__class__.__doc__).format(
+                subsystem=parent.parent.parent.name.upper()))
 
-        if len(args) < 1:
-            logger.error('Missing DN')
-            self.print_help()
-            sys.exit(1)
+        self.parent = parent
 
-        dn = args[0]
+    def create_parser(self, subparsers=None):
 
-        instance = pki.server.instance.PKIInstance(instance_name)
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
 
-        if not instance.exists():
-            logger.error('Invalid instance: %s', instance_name)
-            sys.exit(1)
+    def print_help(self):
+        print(textwrap.dedent(self.__class__.help).format(
+            subsystem=self.parent.parent.parent.name))
 
-        instance.load()
 
-        subsystem = instance.get_subsystem(subsystem_name)
+class SubsystemDBIndexRebuildCLI(pki.cli.CLI):
+    '''
+    Rebuild {subsystem} indexes
+    '''
 
-        if not subsystem:
-            logger.error('No %s subsystem in instance %s.',
-                         subsystem_name.upper(), instance_name)
-            sys.exit(1)
+    help = '''\
+        Usage: pki-server {subsystem}-db-index-rebuild [OPTIONS]
 
-        subsystem.revoke_database_access(dn, as_current_user=as_current_user)
+          -i, --instance <instance ID>       Instance ID (default: pki-tomcat)
+          -v, --verbose                      Run in verbose mode.
+              --debug                        Run in debug mode.
+              --help                         Show help message.
+    '''
+
+    def __init__(self, parent):
+        super(SubsystemDBIndexRebuildCLI, self).__init__(
+            'rebuild',
+            inspect.cleandoc(self.__class__.__doc__).format(
+                subsystem=parent.parent.parent.name.upper()))
+
+        self.parent = parent
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+
+    def print_help(self):
+        print(textwrap.dedent(self.__class__.help).format(
+            subsystem=self.parent.parent.parent.name))
+
+
+class SubsystemDBReplicationCLI(pki.cli.CLI):
+    '''
+    {subsystem} replication management commands
+    '''
+
+    def __init__(self, parent):
+        super(SubsystemDBReplicationCLI, self).__init__(
+            'repl',
+            inspect.cleandoc(self.__class__.__doc__).format(
+                subsystem=parent.parent.name.upper()))
+
+        self.parent = parent
+        self.add_module(SubsystemDBReplicationEnableCLI(self))
+        self.add_module(SubsystemDBReplicationAgreementCLI(self))
+
+
+class SubsystemDBReplicationEnableCLI(pki.cli.CLI):
+    '''
+    Enable {subsystem} database replication
+    '''
+
+    help = '''\
+        Usage: pki-server {subsystem}-db-repl-enable [OPTIONS]
+
+          -i, --instance <instance ID>            Instance ID (default: pki-tomcat)
+              --url <URL>                         Database URL
+              --bind-dn <DN>                      Database bind DN
+              --bind-password <password>          Database bind password
+              --replica-bind-dn <DN>              Replica bind DN
+              --replica-bind-password <password>  Replica bind password
+              --replica-id <ID>                   Replica ID
+              --suffix <DN>                       Database suffix
+          -v, --verbose                           Run in verbose mode.
+              --debug                             Run in debug mode.
+              --help                              Show help message.
+    '''
+
+    def __init__(self, parent):
+        super(SubsystemDBReplicationEnableCLI, self).__init__(
+            'enable',
+            inspect.cleandoc(self.__class__.__doc__).format(
+                subsystem=parent.parent.parent.name.upper()))
+
+        self.parent = parent
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument('--url')
+        self.parser.add_argument('--bind-dn')
+        self.parser.add_argument('--bind-password')
+        self.parser.add_argument('--replica-bind-dn')
+        self.parser.add_argument('--replica-bind-password')
+        self.parser.add_argument('--replica-id')
+        self.parser.add_argument('--suffix')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+
+    def print_help(self):
+        print(textwrap.dedent(self.__class__.help).format(
+            subsystem=self.parent.parent.parent.name))
+
+
+class SubsystemDBReplicationAgreementCLI(pki.cli.CLI):
+    '''
+    {subsystem} replication agreement management commands
+    '''
+
+    def __init__(self, parent):
+        super(SubsystemDBReplicationAgreementCLI, self).__init__(
+            'agmt',
+            inspect.cleandoc(self.__class__.__doc__).format(
+                subsystem=parent.parent.name.upper()))
+
+        self.parent = parent
+        self.add_module(SubsystemDBReplicationAgreementAddCLI(self))
+        self.add_module(SubsystemDBReplicationAgreementInitCLI(self))
+
+
+class SubsystemDBReplicationAgreementAddCLI(pki.cli.CLI):
+    '''
+    Add {subsystem} replication agreement
+    '''
+
+    help = '''\
+        Usage: pki-server {subsystem}-db-repl-agmt-add [OPTIONS] <name>
+
+          -i, --instance <instance ID>            Instance ID (default: pki-tomcat)
+              --url <URL>                         Database URL
+              --bind-dn <DN>                      Database bind DN
+              --bind-password <password>          Database bind password
+              --replica-url <URL>                 Replica URL
+              --replica-bind-dn <DN>              Replica bind DN
+              --replica-bind-password <password>  Replica bind password
+              --replication-security <value>      Replication security: SSL, TLS, None
+              --suffix <DN>                       Database suffix
+          -v, --verbose                           Run in verbose mode.
+              --debug                             Run in debug mode.
+              --help                              Show help message.
+    '''
+
+    def __init__(self, parent):
+        super(SubsystemDBReplicationAgreementAddCLI, self).__init__(
+            'add',
+            inspect.cleandoc(self.__class__.__doc__).format(
+                subsystem=parent.parent.parent.parent.name.upper()))
+
+        self.parent = parent
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument('--url')
+        self.parser.add_argument('--bind-dn')
+        self.parser.add_argument('--bind-password')
+        self.parser.add_argument('--replica-url')
+        self.parser.add_argument('--replica-bind-dn')
+        self.parser.add_argument('--replica-bind-password')
+        self.parser.add_argument('--replication-security')
+        self.parser.add_argument('--suffix')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'name',
+            nargs='?')
+
+    def print_help(self):
+        print(textwrap.dedent(self.__class__.help).format(
+            subsystem=self.parent.parent.parent.parent.name))
+
+
+class SubsystemDBReplicationAgreementInitCLI(pki.cli.CLI):
+    '''
+    Initialize {subsystem} replication agreement
+    '''
+
+    help = '''\
+        Usage: pki-server {subsystem}-db-repl-agmt-init [OPTIONS] <name>
+
+          -i, --instance <instance ID>       Instance ID (default: pki-tomcat)
+              --url <URL>                    Database URL
+              --bind-dn <DN>                 Database bind DN
+              --bind-password <password>     Database bind password
+              --suffix <DN>                  Database suffix
+          -v, --verbose                      Run in verbose mode.
+              --debug                        Run in debug mode.
+              --help                         Show help message.
+    '''
+
+    def __init__(self, parent):
+        super(SubsystemDBReplicationAgreementInitCLI, self).__init__(
+            'init',
+            inspect.cleandoc(self.__class__.__doc__).format(
+                subsystem=parent.parent.parent.parent.name.upper()))
+
+        self.parent = parent
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument('--url')
+        self.parser.add_argument('--bind-dn')
+        self.parser.add_argument('--bind-password')
+        self.parser.add_argument('--suffix')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'name',
+            nargs='?')
+
+    def print_help(self):
+        print(textwrap.dedent(self.__class__.help).format(
+            subsystem=self.parent.parent.parent.parent.name))
 
 
 class SubsystemDBVLVCLI(pki.cli.CLI):
@@ -1067,6 +1370,29 @@ class SubsystemDBVLVFindCLI(pki.cli.CLI):
 
         self.parent = parent
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '--as-current-user',
+            action='store_true')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+
     def print_help(self):
         print('Usage: pki-server %s-db-vlv-find [OPTIONS]' % self.parent.parent.parent.name)
         print()
@@ -1076,61 +1402,6 @@ class SubsystemDBVLVFindCLI(pki.cli.CLI):
         print('      --debug                        Run in debug mode.')
         print('      --help                         Show help message.')
         print()
-
-    def execute(self, argv):
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'as-current-user',
-                'verbose', 'debug', 'help'])
-
-        except getopt.GetoptError as e:
-            logger.error(e)
-            self.print_help()
-            sys.exit(1)
-
-        instance_name = 'pki-tomcat'
-        subsystem_name = self.parent.parent.parent.name
-        as_current_user = False
-
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
-
-            elif o == '--as-current-user':
-                as_current_user = True
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Invalid option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        instance = pki.server.instance.PKIInstance(instance_name)
-
-        if not instance.exists():
-            logger.error('Invalid instance: %s', instance_name)
-            sys.exit(1)
-
-        instance.load()
-
-        subsystem = instance.get_subsystem(subsystem_name)
-
-        if not subsystem:
-            logger.error('No %s subsystem in instance %s.',
-                         subsystem_name.upper(), instance_name)
-            sys.exit(1)
-
-        subsystem.find_vlv(as_current_user=as_current_user)
 
 
 class SubsystemDBVLVAddCLI(pki.cli.CLI):
@@ -1142,6 +1413,29 @@ class SubsystemDBVLVAddCLI(pki.cli.CLI):
 
         self.parent = parent
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '--as-current-user',
+            action='store_true')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+
     def print_help(self):
         print('Usage: pki-server %s-db-vlv-add [OPTIONS]' % self.parent.parent.parent.name)
         print()
@@ -1151,61 +1445,6 @@ class SubsystemDBVLVAddCLI(pki.cli.CLI):
         print('      --debug                        Run in debug mode.')
         print('      --help                         Show help message.')
         print()
-
-    def execute(self, argv):
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'as-current-user',
-                'verbose', 'debug', 'help'])
-
-        except getopt.GetoptError as e:
-            logger.error(e)
-            self.print_help()
-            sys.exit(1)
-
-        instance_name = 'pki-tomcat'
-        subsystem_name = self.parent.parent.parent.name
-        as_current_user = False
-
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
-
-            elif o == '--as-current-user':
-                as_current_user = True
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Invalid option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        instance = pki.server.instance.PKIInstance(instance_name)
-
-        if not instance.exists():
-            logger.error('Invalid instance: %s', instance_name)
-            sys.exit(1)
-
-        instance.load()
-
-        subsystem = instance.get_subsystem(subsystem_name)
-
-        if not subsystem:
-            logger.error('No %s subsystem in instance %s.',
-                         subsystem_name.upper(), instance_name)
-            sys.exit(1)
-
-        subsystem.add_vlv(as_current_user=as_current_user)
 
 
 class SubsystemDBVLVDeleteCLI(pki.cli.CLI):
@@ -1217,6 +1456,29 @@ class SubsystemDBVLVDeleteCLI(pki.cli.CLI):
 
         self.parent = parent
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '--as-current-user',
+            action='store_true')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+
     def print_help(self):
         print('Usage: pki-server %s-db-vlv-del [OPTIONS]' % self.parent.parent.parent.name)
         print()
@@ -1226,61 +1488,6 @@ class SubsystemDBVLVDeleteCLI(pki.cli.CLI):
         print('      --debug                        Run in debug mode.')
         print('      --help                         Show help message.')
         print()
-
-    def execute(self, argv):
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'as-current-user',
-                'verbose', 'debug', 'help'])
-
-        except getopt.GetoptError as e:
-            logger.error(e)
-            self.print_help()
-            sys.exit(1)
-
-        instance_name = 'pki-tomcat'
-        subsystem_name = self.parent.parent.parent.name
-        as_current_user = False
-
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
-
-            elif o == '--as-current-user':
-                as_current_user = True
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Invalid option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        instance = pki.server.instance.PKIInstance(instance_name)
-
-        if not instance.exists():
-            logger.error('Invalid instance: %s', instance_name)
-            sys.exit(1)
-
-        instance.load()
-
-        subsystem = instance.get_subsystem(subsystem_name)
-
-        if not subsystem:
-            logger.error('No %s subsystem in instance %s.',
-                         subsystem_name.upper(), instance_name)
-            sys.exit(1)
-
-        subsystem.delete_vlv(as_current_user=as_current_user)
 
 
 class SubsystemDBVLVReindexCLI(pki.cli.CLI):
@@ -1292,6 +1499,29 @@ class SubsystemDBVLVReindexCLI(pki.cli.CLI):
 
         self.parent = parent
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '--as-current-user',
+            action='store_true')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+
     def print_help(self):
         print('Usage: pki-server %s-db-vlv-reindex [OPTIONS]' % self.parent.parent.parent.name)
         print()
@@ -1301,58 +1531,3 @@ class SubsystemDBVLVReindexCLI(pki.cli.CLI):
         print('      --debug                        Run in debug mode.')
         print('      --help                         Show help message.')
         print()
-
-    def execute(self, argv):
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'as-current-user',
-                'verbose', 'debug', 'help'])
-
-        except getopt.GetoptError as e:
-            logger.error(e)
-            self.print_help()
-            sys.exit(1)
-
-        instance_name = 'pki-tomcat'
-        subsystem_name = self.parent.parent.parent.name
-        as_current_user = False
-
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
-
-            elif o == '--as-current-user':
-                as_current_user = True
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Invalid option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        instance = pki.server.instance.PKIInstance(instance_name)
-
-        if not instance.exists():
-            logger.error('Invalid instance: %s', instance_name)
-            sys.exit(1)
-
-        instance.load()
-
-        subsystem = instance.get_subsystem(subsystem_name)
-
-        if not subsystem:
-            logger.error('No %s subsystem in instance %s.',
-                         subsystem_name.upper(), instance_name)
-            sys.exit(1)
-
-        subsystem.reindex_vlv(as_current_user=as_current_user)

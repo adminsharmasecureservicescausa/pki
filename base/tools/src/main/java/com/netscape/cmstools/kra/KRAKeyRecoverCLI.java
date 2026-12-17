@@ -5,17 +5,18 @@ import java.nio.file.Path;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
-import org.dogtagpki.cli.CommandCLI;
 import org.mozilla.jss.netscape.security.util.Utils;
 
+import com.netscape.certsrv.client.PKIClient;
 import com.netscape.certsrv.dbs.keydb.KeyId;
 import com.netscape.certsrv.key.KeyClient;
 import com.netscape.certsrv.key.KeyRecoveryRequest;
 import com.netscape.certsrv.key.KeyRequestResponse;
 import com.netscape.certsrv.util.JSONSerializer;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
-public class KRAKeyRecoverCLI extends CommandCLI {
+public class KRAKeyRecoverCLI extends SubsystemCommandCLI {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(KRAKeyRecoverCLI.class);
 
@@ -33,6 +34,9 @@ public class KRAKeyRecoverCLI extends CommandCLI {
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
+
         Option option = new Option(null, "keyID", true, "Key Identifier for the secret to be recovered.");
         option.setArgName("Key Identifier");
         options.addOption(option);
@@ -57,9 +61,10 @@ public class KRAKeyRecoverCLI extends CommandCLI {
         MainCLI mainCLI = (MainCLI) getRoot();
         mainCLI.init();
 
-        KeyRequestResponse response = null;
-        KeyClient keyClient = keyCLI.getKeyClient();
+        PKIClient client = getPKIClient();
+        KeyClient keyClient = keyCLI.getKeyClient(client);
 
+        KeyRequestResponse response = null;
         if (requestFile != null) {
             String json = Files.readString(Path.of(requestFile));
             KeyRecoveryRequest req = JSONSerializer.fromJSON(json, KeyRecoveryRequest.class);

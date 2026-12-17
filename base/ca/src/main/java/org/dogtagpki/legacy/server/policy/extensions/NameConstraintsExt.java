@@ -23,10 +23,9 @@ import java.util.Vector;
 
 import org.dogtagpki.legacy.core.policy.GeneralNameAsConstraintsConfig;
 import org.dogtagpki.legacy.core.policy.GeneralNameConfig;
-import org.dogtagpki.legacy.policy.IEnrollmentPolicy;
+import org.dogtagpki.legacy.policy.EnrollmentPolicy;
 import org.dogtagpki.legacy.policy.IGeneralNameAsConstraintsConfig;
-import org.dogtagpki.legacy.policy.IPolicyProcessor;
-import org.dogtagpki.legacy.server.policy.APolicyRule;
+import org.dogtagpki.legacy.policy.PolicyProcessor;
 import org.mozilla.jss.netscape.security.x509.CertificateExtensions;
 import org.mozilla.jss.netscape.security.x509.CertificateVersion;
 import org.mozilla.jss.netscape.security.x509.GeneralSubtree;
@@ -54,8 +53,7 @@ import com.netscape.cmscore.request.Request;
  *
  * @version $Revision$, $Date$
  */
-public class NameConstraintsExt extends APolicyRule
-        implements IEnrollmentPolicy, IExtendedPluginInfo {
+public class NameConstraintsExt extends EnrollmentPolicy implements IExtendedPluginInfo {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(NameConstraintsExt.class);
 
@@ -99,7 +97,7 @@ public class NameConstraintsExt extends APolicyRule
      * @param config The config store reference
      */
     @Override
-    public void init(IPolicyProcessor owner, ConfigStore config) throws EBaseException {
+    public void init(PolicyProcessor owner, ConfigStore config) throws EBaseException {
         mConfig = config;
 
         // XXX should do do this ?
@@ -123,7 +121,7 @@ public class NameConstraintsExt extends APolicyRule
          ****/
 
         mEnabled = mConfig.getBoolean(
-                    IPolicyProcessor.PROP_ENABLE, false);
+                    PolicyProcessor.PROP_ENABLE, false);
         mCritical = mConfig.getBoolean(PROP_CRITICAL, DEF_CRITICAL);
         mNumPermittedSubtrees = mConfig.getInteger(
                     PROP_NUM_PERMITTEDSUBTREES, DEF_NUM_PERMITTEDSUBTREES);
@@ -285,11 +283,10 @@ public class NameConstraintsExt extends APolicyRule
                     logger.debug("NameConstraintsExt: request id from agent " + req.getRequestId() +
                                     " already has name constraints - accepted");
                     return PolicyResult.ACCEPTED;
-                } else {
-                    logger.debug("NameConstraintsExt: request id " + req.getRequestId() + " from user " +
-                                    " already has name constraints - deleted");
-                    extensions.delete(NameConstraintsExtension.NAME);
                 }
+                logger.debug("NameConstraintsExt: request id " + req.getRequestId() + " from user " +
+                                " already has name constraints - deleted");
+                extensions.delete(NameConstraintsExtension.NAME);
             }
 
             if (extensions == null) {

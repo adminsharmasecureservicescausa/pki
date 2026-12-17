@@ -23,8 +23,6 @@ import java.util.Map;
 
 import org.dogtagpki.cli.CLI;
 
-import com.netscape.certsrv.client.PKIClient;
-import com.netscape.certsrv.tps.profile.ProfileClient;
 import com.netscape.certsrv.tps.profile.ProfileData;
 import com.netscape.cmstools.tps.TPSCLI;
 
@@ -36,7 +34,6 @@ public class ProfileCLI extends CLI {
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(ProfileCLI.class);
 
     public TPSCLI tpsCLI;
-    public ProfileClient profileClient;
 
     public ProfileCLI(TPSCLI tpsCLI) {
         super("profile", "Profile management commands", tpsCLI);
@@ -54,16 +51,6 @@ public class ProfileCLI extends CLI {
     @Override
     public String getManPage() {
         return "pki-tps-profile";
-    }
-
-    public ProfileClient getProfileClient() throws Exception {
-
-        if (profileClient != null) return profileClient;
-
-        PKIClient client = getClient();
-        profileClient = (ProfileClient)parent.getClient("profile");
-
-        return profileClient;
     }
 
     public static void printProfileData(ProfileData profileData, boolean showProperties) throws IOException {

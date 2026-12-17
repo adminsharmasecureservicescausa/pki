@@ -24,16 +24,20 @@ import java.security.InvalidAlgorithmParameterException;
 import java.security.InvalidParameterException;
 import java.security.KeyPair;
 import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
 import java.security.cert.CertificateEncodingException;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
+import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.Hashtable;
+import java.util.List;
 import java.util.StringTokenizer;
 import java.util.Vector;
 
 import org.dogtagpki.legacy.kra.KRAPolicy;
-import org.dogtagpki.legacy.policy.IPolicyProcessor;
+import org.dogtagpki.legacy.kra.KRAPolicyConfig;
+import org.dogtagpki.legacy.policy.PolicyProcessor;
 import org.dogtagpki.server.kra.KRAConfig;
 import org.dogtagpki.server.kra.KRAEngine;
 import org.dogtagpki.server.kra.KRAEngineConfig;
@@ -55,25 +59,21 @@ import com.netscape.certsrv.authority.IAuthority;
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.EPropertyNotFound;
 import com.netscape.certsrv.base.SessionContext;
+import com.netscape.certsrv.base.Subsystem;
 import com.netscape.certsrv.dbs.keydb.KeyId;
-import com.netscape.certsrv.kra.IKeyRecoveryAuthority;
 import com.netscape.certsrv.listeners.EListenersException;
 import com.netscape.certsrv.logging.ILogger;
-import com.netscape.certsrv.logging.LogEvent;
 import com.netscape.certsrv.logging.event.SecurityDataArchivalProcessedEvent;
 import com.netscape.certsrv.logging.event.SecurityDataArchivalRequestEvent;
 import com.netscape.certsrv.logging.event.SecurityDataRecoveryEvent;
 import com.netscape.certsrv.logging.event.SecurityDataRecoveryProcessedEvent;
-import com.netscape.certsrv.request.IPolicy;
-import com.netscape.certsrv.request.IRequestListener;
 import com.netscape.certsrv.request.IService;
+import com.netscape.certsrv.request.Policy;
 import com.netscape.certsrv.request.RequestId;
+import com.netscape.certsrv.request.RequestListener;
 import com.netscape.certsrv.request.RequestStatus;
 import com.netscape.certsrv.security.Credential;
-import com.netscape.certsrv.security.IStorageKeyUnit;
-import com.netscape.certsrv.security.ITransportKeyUnit;
-import com.netscape.cms.logging.Logger;
-import com.netscape.cms.logging.SignedAuditLogger;
+import com.netscape.cms.listeners.KRARequestInQListener;
 import com.netscape.cms.request.RequestScheduler;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ConfigStore;
@@ -81,13 +81,14 @@ import com.netscape.cmscore.dbs.DBSubsystem;
 import com.netscape.cmscore.dbs.KeyRecord;
 import com.netscape.cmscore.dbs.KeyRepository;
 import com.netscape.cmscore.dbs.KeyStatusUpdateTask;
-import com.netscape.cmscore.dbs.ReplicaIDRepository;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.request.KeyRequestRepository;
 import com.netscape.cmscore.request.Request;
 import com.netscape.cmscore.request.RequestNotifier;
 import com.netscape.cmscore.request.RequestQueue;
 import com.netscape.cmscore.request.RequestRepository;
 import com.netscape.cmscore.request.RequestSubsystem;
+import com.netscape.cmscore.security.JssSubsystem;
 import com.netscape.cmscore.usrgrp.UGSubsystem;
 import com.netscape.cmsutil.crypto.CryptoUtil;
 
@@ -100,16 +101,30 @@ import com.netscape.cmsutil.crypto.CryptoUtil;
  * @author thomask
  * @version $Revision$, $Date$
  */
-public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
+public class KeyRecoveryAuthority extends Subsystem implements IAuthority {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(KeyRecoveryAuthority.class);
-    private static Logger signedAuditLogger = SignedAuditLogger.getLogger();
+
+    public static final String ID = "kra";
 
     public final static String OFFICIAL_NAME = "Data Recovery Manager";
 
-    /**
-     * Internal Constants
-     */
+    public final static String PROP_NAME = "name";
+    public final static String PROP_HTTP = "http";
+    public final static String PROP_POLICY = "policy";
+
+    public final static String PROP_TOKEN = "token";
+    public final static String PROP_SHARE = "share";
+    public final static String PROP_PROTECTOR = "protector";
+    public final static String PROP_LOGGING = "logging";
+    public final static String PROP_QUEUE_REQUESTS = "queueRequests";
+    public final static String PROP_STORAGE_KEY = "storageUnit";
+    public final static String PROP_TRANSPORT_KEY = "transportUnit";
+    public static final String PROP_NEW_NICKNAME = "newNickname";
+    public static final String PROP_KEYDB_INC = "keydbInc";
+
+    public final static String PROP_NOTIFY_SUBSTORE = "notification";
+    public final static String PROP_REQ_IN_Q_SUBSTORE = "requestInQ";
 
     private static final String PARAM_CREDS = "creds";
     private static final String PARAM_LOCK = "lock";
@@ -123,12 +138,10 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
     protected boolean mQueueRequests = false;
     protected String mId = null;
 
-    protected TransportKeyUnit mTransportKeyUnit = null;
+    protected TransportKeyUnit mTransportKeyUnit;
     protected StorageKeyUnit mStorageKeyUnit = null;
     protected Hashtable<String, Credential[]> mAutoRecovery = new Hashtable<>();
     protected boolean mAutoRecoveryOn = false;
-    protected KeyRepository mKeyDB = null;
-    protected ReplicaIDRepository mReplicaRepot = null;
     protected int mRecoveryIDCounter = 0;
     protected Hashtable<String, Hashtable<String, Object>> mRecoveryParams =
             new Hashtable<>();
@@ -144,7 +157,7 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
     private int mEntropyBlockWarnMilliseconds = 0;
 
     // for the notification listener
-    public IRequestListener mReqInQListener = null;
+    public RequestListener mReqInQListener = null;
 
     public KeyStatusUpdateTask keyStatusUpdateTask;
 
@@ -178,8 +191,13 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
         mId = id;
     }
 
-    @Override
-    public IPolicyProcessor getPolicyProcessor() {
+    /**
+     * Returns policy processor of the key recovery
+     * authority.
+     *
+     * @return policy processor
+     */
+    public PolicyProcessor getPolicyProcessor() {
         return mPolicy.getPolicyProcessor();
     }
 
@@ -209,7 +227,12 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
 
     }
 
-    @Override
+    /**
+     * Adds entropy to the token used for supporting server-side keygen
+     * Parameters are set in the config file
+     *
+     * @param logflag create log messages at info level to report entropy shortage
+     */
     public void addEntropy(boolean logflag) {
         logger.debug("KeyRecoveryAuthority addEntropy()");
         if (mEntropyBitsPerKeyPair == 0) {
@@ -218,8 +241,8 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
         }
         long start = System.currentTimeMillis();
         try {
-            com.netscape.cmscore.security.JssSubsystem.getInstance().
-                    addEntropy(mEntropyBitsPerKeyPair);
+            JssSubsystem jssSubsystem = engine.getJSSSubsystem();
+            jssSubsystem.addEntropy(mEntropyBitsPerKeyPair);
         } catch (Exception e) {
             logger.warn("KeyRecoveryAuthority: " + e.getMessage(), e);
             if (logflag) {
@@ -264,8 +287,10 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
 
         logger.info("KeyRecoveryAuthority: Starting key status update task");
 
+        KeyRepository keyRepository = engine.getKeyRepository();
         KeyRequestRepository requestRepository = engine.getKeyRequestRepository();
-        keyStatusUpdateTask = new KeyStatusUpdateTask(mKeyDB, requestRepository, interval);
+
+        keyStatusUpdateTask = new KeyStatusUpdateTask(keyRepository, requestRepository, interval);
         keyStatusUpdateTask.start();
     }
 
@@ -273,10 +298,9 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
      * Starts this subsystem. It loads and initializes all
      * necessary components. This subsystem is started by
      * KRASubsystem.
-     * <P>
-     * @param config configuration store for this subsystem
      *
-     * @exception Exception failed to start subsystem
+     * @param config Subsystem configuration
+     * @exception Exception Unable to initialize subsystem
      */
     @Override
     public void init(ConfigStore config) throws Exception {
@@ -286,21 +310,19 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
         if (mInitialized)
             return;
 
-        KRAEngine engine = KRAEngine.getInstance();
-        KRAEngineConfig engineConfig = engine.getConfig();
+        KRAEngine kraEngine = (KRAEngine) engine;
+        KRAEngineConfig engineConfig = kraEngine.getConfig();
         DBSubsystem dbSubsystem = engine.getDBSubsystem();
 
         mConfig = engineConfig.getKRAConfig();
+        KRAPolicyConfig kraPolicyConfig = mConfig.getPolicyConfig();
 
         // initialize policy processor
         mPolicy = new KRAPolicy();
-        mPolicy.init(this, mConfig.getSubStore(PROP_POLICY, ConfigStore.class));
+        mPolicy.init(this, kraPolicyConfig);
 
-        // create key repository
-        int keydb_inc = mConfig.getInteger(PROP_KEYDB_INC, 5);
-
-        mKeyDB = new KeyRepository(dbSubsystem);
-        mKeyDB.init();
+        JssSubsystem jssSubsystem = engine.getJSSSubsystem();
+        SecureRandom secureRandom = jssSubsystem.getRandomNumberGenerator();
 
         // read transport key from internal database
         mTransportKeyUnit = new TransportKeyUnit();
@@ -381,15 +403,18 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
         IService service = new KRAService(this);
 
         RequestNotifier requestNotifier = new KRANotify();
+        requestNotifier.setCMSEngine(engine);
         engine.setRequestNotifier(requestNotifier);
 
         RequestNotifier pendingNotifier = new RequestNotifier();
+        pendingNotifier.setCMSEngine(engine);
         engine.setPendingNotifier(pendingNotifier);
 
         RequestSubsystem reqSub = engine.getRequestSubsystem();
         int reqdb_inc = mConfig.getInteger("reqdbInc", 5);
 
-        RequestRepository requestRepository = new KeyRequestRepository(dbSubsystem);
+        RequestRepository requestRepository = new KeyRequestRepository(secureRandom, dbSubsystem);
+        requestRepository.setCMSEngine(engine);
         requestRepository.init();
 
         engine.setRequestRepository(requestRepository);
@@ -419,25 +444,30 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
             }
         }
         initNotificationListeners();
-
-        mReplicaRepot = new ReplicaIDRepository(dbSubsystem);
-        mReplicaRepot.init();
-
-        logger.debug("Replica Repot inited");
-
     }
 
-    @Override
+    /**
+     * Returns the token that generates user key pairs for supporting server-side keygen
+     *
+     * @return keygen token
+     */
     public CryptoToken getKeygenToken() {
         return mKeygenToken;
     }
 
-    @Override
-    public IRequestListener getRequestInQListener() {
+    /**
+     * Returns the request listener that listens on
+     * the request completion event.
+     *
+     * @return request listener
+     */
+    public RequestListener getRequestInQListener() {
         return mReqInQListener;
     }
 
-    @Override
+    /**
+     * Retrieves the transport certificate.
+     */
     public org.mozilla.jss.crypto.X509Certificate getTransportCert() {
         return mJssCert;
     }
@@ -465,7 +495,7 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
 
         if (requestQueue != null) {
             // setup administration operations if everything else is fine
-            requestQueue.recover();
+            engine.recoverRequestQueue();
             logger.debug("KeyRecoveryAuthority startup() call request Q recover");
 
             // Note that we use our instance id for registration.
@@ -487,20 +517,12 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
         if (!mInitialized)
             return;
 
-        if (mTransportKeyUnit != null) {
-            mTransportKeyUnit.shutdown();
-        }
-
         if (mStorageKeyUnit != null) {
             mStorageKeyUnit.shutdown();
         }
 
         if (keyStatusUpdateTask != null) {
             keyStatusUpdateTask.stop();
-        }
-
-        if (mKeyDB != null) {
-            mKeyDB.shutdown();
         }
 
         logger.info(mName + " is stopped");
@@ -520,13 +542,15 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
     }
 
     /**
-     * Changes the auto recovery state.
+     * Enables the auto recovery state. Once KRA is in the auto
+     * recovery state, no recovery agents need to be present for
+     * providing credentials. This feature is for enabling
+     * user-based recovery operation.
      *
-     * @param cs list of recovery agent credentials
-     * @param on turn of auto recovery or not
-     * @return operation success or not
+     * @param cs list of agent credentials
+     * @param on true if auto recovery state is on
+     * @return current auto recovery state
      */
-    @Override
     public boolean setAutoRecoveryState(Credential cs[], boolean on) {
         if (on) {
             // check credential before enabling it
@@ -544,9 +568,8 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
     /**
      * Retrieves the current auto recovery state.
      *
-     * @return enable or not
+     * @return true if auto recovery state is on
      */
-    @Override
     public boolean getAutoRecoveryState() {
         // maintain in-memory variable; don't store it in config
         return mAutoRecoveryOn;
@@ -559,18 +582,19 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
      * @return list of user IDs that are accepted in the
      *         auto recovery mode
      */
-    @Override
     public Enumeration<String> getAutoRecoveryIDs() {
         return mAutoRecovery.keys();
     }
 
     /**
-     * Adds auto recovery mode to the given user id.
+     * Adds credentials to the given authorizated recovery operation.
+     * In distributed recovery mode, recovery agent login to the
+     * agent interface and submit its credential for a particular
+     * recovery operation.
      *
      * @param id new identifier to the auto recovery mode
      * @param creds list of credentials
      */
-    @Override
     public void addAutoRecovery(String id, Credential creds[]) {
         mAutoRecovery.put(id, creds);
     }
@@ -581,14 +605,14 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
      * @param id id of user to be removed from auto
      *            recovery mode
      */
-    @Override
     public void removeAutoRecovery(String id) {
         mAutoRecovery.remove(id);
     }
 
     /**
-     * Retrieves number of required agents for
-     * recovery operation.
+     * Returns the number of required agents. In M-out-of-N
+     * recovery schema, only M agents are required even there
+     * are N agents. This method returns M.
      *
      * @return number of required agents
      * @exception EBaseException failed to retrieve info
@@ -618,10 +642,9 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
      * Sets number of required agents for
      * recovery operation
      *
-     * @return none
+     * @param number number of agents
      * @exception EBaseException invalid setting
      */
-    @Override
     public void setNoOfRequiredAgents(int number) throws EBaseException {
         if (mConfig.getBoolean("keySplitting")) {
             mStorageKeyUnit.setNoOfRequiredAgents(number);
@@ -631,9 +654,9 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
     }
 
     /**
-     * Retrieves recovery identifier.
+     * Returns the current recovery identifier.
      *
-     * @return recovery id
+     * @return recovery identifier
      */
     public String getRecoveryID() {
         return Integer.toString(mRecoveryIDCounter++);
@@ -679,7 +702,12 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
         return mRecoveryParams.get(recoveryID);
     }
 
-    @Override
+    /**
+     * Creates PKCS12 package in memory.
+     *
+     * @param recoveryID recovery id
+     * @param pk12 package in bytes
+     */
     public void createPk12(String recoveryID, byte[] pk12)
             throws EBaseException {
         Hashtable<String, Object> h = getRecoveryParams(recoveryID);
@@ -687,13 +715,24 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
         h.put(PARAM_PK12, pk12);
     }
 
-    @Override
+    /**
+     * Retrieves PKCS12 package by recovery identifier.
+     *
+     * @param recoveryID recovery id
+     * @return pkcs12 package in bytes
+     */
     public byte[] getPk12(String recoveryID)
             throws EBaseException {
         return (byte[]) getRecoveryParams(recoveryID).get(PARAM_PK12);
     }
 
-    @Override
+    /**
+     * Creates error for a specific recovery operation.
+     *
+     * @param recoveryID recovery id
+     * @param error error
+     * @exception EBaseException failed to create error
+     */
     public void createError(String recoveryID, String error)
             throws EBaseException {
         Hashtable<String, Object> h = getRecoveryParams(recoveryID);
@@ -701,7 +740,12 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
         h.put(PARAM_ERROR, error);
     }
 
-    @Override
+    /**
+     * Retrieves error by recovery identifier.
+     *
+     * @param recoveryID recovery id
+     * @return error message
+     */
     public String getError(String recoveryID)
             throws EBaseException {
         return (String) getRecoveryParams(recoveryID).get(PARAM_ERROR);
@@ -710,7 +754,6 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
     /**
      * Retrieve the current approval agents
      */
-    @Override
     public Vector<Credential> getAppAgents(
             String recoveryID) throws EBaseException {
         Hashtable<String, Object> h = getRecoveryParams(recoveryID);
@@ -828,12 +871,14 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
      */
     public Request archiveKey(KeyRecord rec)
             throws EBaseException {
+
+        Auditor auditor = engine.getAuditor();
         String auditSubjectID = auditSubjectID();
         String auditRequesterID = auditRequesterID();
         String auditPublicKey = auditPublicKey(rec);
 
-        KRAEngine engine = KRAEngine.getInstance();
-        KeyRequestRepository requestRepository = engine.getKeyRequestRepository();
+        KRAEngine kraEngine = KRAEngine.getInstance();
+        KeyRequestRepository requestRepository = kraEngine.getKeyRequestRepository();
         Request r = null;
 
         // ensure that any low-level exceptions are reported
@@ -841,14 +886,14 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
         try {
             r = requestRepository.createRequest(KRAService.ENROLLMENT);
 
-            audit(SecurityDataArchivalRequestEvent.createSuccessEvent(
+            auditor.log(SecurityDataArchivalRequestEvent.createSuccessEvent(
                         auditSubjectID,
                         auditRequesterID,
                         r.getRequestId(),
                         null));
 
         } catch (EBaseException eAudit1) {
-            audit(SecurityDataArchivalRequestEvent.createFailureEvent(
+            auditor.log(SecurityDataArchivalRequestEvent.createFailureEvent(
                         auditSubjectID,
                         auditRequesterID,
                         null /* requestId */,
@@ -866,7 +911,7 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
                 queue.processRequest(r);
             }
 
-            audit(SecurityDataArchivalProcessedEvent.createSuccessEvent(
+            auditor.log(SecurityDataArchivalProcessedEvent.createSuccessEvent(
                     auditSubjectID,
                     auditRequesterID,
                     r.getRequestId(),
@@ -876,7 +921,7 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
 
         } catch (EBaseException eAudit1) {
 
-            audit(SecurityDataArchivalProcessedEvent.createFailureEvent(
+            auditor.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
                     auditSubjectID,
                     auditRequesterID,
                     r.getRequestId(),
@@ -904,12 +949,13 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
     public String initAsyncKeyRecovery(BigInteger kid, X509CertImpl cert, String agent, String realm)
             throws EBaseException {
 
+        Auditor auditor = engine.getAuditor();
         String auditPublicKey = auditPublicKey(cert);
         RequestId auditRecoveryID = null;
         String auditSubjectID = auditSubjectID();
 
-        KRAEngine engine = KRAEngine.getInstance();
-        KeyRequestRepository requestRepository = engine.getKeyRequestRepository();
+        KRAEngine kraEngine = KRAEngine.getInstance();
+        KeyRequestRepository requestRepository = kraEngine.getKeyRequestRepository();
         Request r = null;
 
         try {
@@ -921,12 +967,12 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
             r.setExtData(Request.ATTR_APPROVE_AGENTS, agent);
             r.setRequestStatus(RequestStatus.PENDING);
             r.setRealm(realm);
-            RequestQueue queue = engine.getRequestQueue();
+
             requestRepository.updateRequest(r);
             auditRecoveryID = r.getRequestId();
 
             // store a message in the signed audit log file
-            audit(new SecurityDataRecoveryEvent(
+            auditor.log(new SecurityDataRecoveryEvent(
                         auditSubjectID,
                         ILogger.SUCCESS,
                         auditRecoveryID,
@@ -934,7 +980,7 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
                         auditPublicKey));
         } catch (EBaseException eAudit1) {
             // store a message in the signed audit log file
-            audit(new SecurityDataRecoveryEvent(
+            auditor.log(new SecurityDataRecoveryEvent(
                     auditSubjectID,
                     ILogger.FAILURE,
                     auditRecoveryID,
@@ -1006,8 +1052,6 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
     public void addAgentAsyncKeyRecovery(String reqID, String agentID)
             throws EBaseException {
 
-        KRAEngine engine = KRAEngine.getInstance();
-
         // check if the uid is in the specified group
         UGSubsystem ug = engine.getUGSubsystem();
         if (!ug.isMemberOf(agentID, mConfig.getString("recoveryAgentGroup"))) {
@@ -1016,7 +1060,6 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
         }
 
         RequestRepository requestRepository = engine.getRequestRepository();
-        RequestQueue queue = engine.getRequestQueue();
         Request r = requestRepository.readRequest(new RequestId(reqID));
 
         String agents = r.getExtDataInString(Request.ATTR_APPROVE_AGENTS);
@@ -1081,13 +1124,15 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
             String delivery, String nickname,
             String agent)
             throws EBaseException {
+
+        Auditor auditor = engine.getAuditor();
         String auditSubjectID = auditSubjectID();
         RequestId auditRecoveryID = auditRecoveryID();
         String auditPublicKey = auditPublicKey(cert);
         String auditAgents = ILogger.SIGNED_AUDIT_EMPTY_VALUE;
 
-        KRAEngine engine = KRAEngine.getInstance();
-        KeyRequestRepository requestRepository = engine.getKeyRequestRepository();
+        KRAEngine kraEngine = KRAEngine.getInstance();
+        KeyRequestRepository requestRepository = kraEngine.getKeyRequestRepository();
 
         Request r = null;
         Hashtable<String, Object> params = null;
@@ -1118,7 +1163,7 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
             r.setExtData(Request.ATTR_APPROVE_AGENTS, agent);
 
             // store a message in the signed audit log file
-            audit(new SecurityDataRecoveryEvent(
+            auditor.log(new SecurityDataRecoveryEvent(
                         auditSubjectID,
                         ILogger.SUCCESS,
                         auditRecoveryID,
@@ -1126,7 +1171,7 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
                         auditPublicKey));
         } catch (EBaseException eAudit1) {
             // store a message in the signed audit log file
-            audit(new SecurityDataRecoveryEvent(
+            auditor.log(new SecurityDataRecoveryEvent(
                         auditSubjectID,
                         ILogger.FAILURE,
                         auditRecoveryID,
@@ -1148,7 +1193,7 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
 
                 auditAgents = auditAgents(creds);
 
-                audit(new SecurityDataRecoveryProcessedEvent(
+                auditor.log(new SecurityDataRecoveryProcessedEvent(
                             auditSubjectID,
                             ILogger.SUCCESS,
                             auditRecoveryID,
@@ -1160,7 +1205,7 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
 
                 return pkcs12;
             }
-            audit(new SecurityDataRecoveryProcessedEvent(
+            auditor.log(new SecurityDataRecoveryProcessedEvent(
                         auditSubjectID,
                         ILogger.FAILURE,
                         auditRecoveryID,
@@ -1170,7 +1215,7 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
 
             throw new EBaseException(r.getExtDataInString(Request.ERROR));
         } catch (EBaseException eAudit1) {
-            audit(new SecurityDataRecoveryProcessedEvent(
+            auditor.log(new SecurityDataRecoveryProcessedEvent(
                     auditSubjectID,
                     ILogger.FAILURE,
                     auditRecoveryID,
@@ -1201,22 +1246,21 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
      * @return a byte array containing the key
      */
     public byte[] doKeyRecovery(
-            String reqID,
+            Request r,
             String password)
             throws EBaseException {
+
+        Auditor auditor = engine.getAuditor();
         String auditSubjectID = auditSubjectID();
-        RequestId auditRecoveryID = new RequestId(reqID);
+        RequestId auditRecoveryID = r.getRequestId();
         String auditAgents = ILogger.SIGNED_AUDIT_EMPTY_VALUE;
         KeyId keyID = null;
 
-        KRAEngine engine = KRAEngine.getInstance();
-        RequestRepository requestRepository = engine.getRequestRepository();
         RequestQueue queue = engine.getRequestQueue();
 
         Hashtable<String, Object> params = null;
 
         logger.debug("KeyRecoveryAuthority: in asynchronous doKeyRecovery()");
-        Request r = requestRepository.readRequest(new RequestId(reqID));
 
         auditAgents = r.getExtDataInString(Request.ATTR_APPROVE_AGENTS);
         BigInteger serialNumber = r.getExtDataInBigInteger("serialNumber");
@@ -1239,7 +1283,7 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
                 byte pkcs12[] = (byte[]) params.get(
                         RecoveryService.ATTR_PKCS12);
 
-                audit(new SecurityDataRecoveryProcessedEvent(
+                auditor.log(new SecurityDataRecoveryProcessedEvent(
                             auditSubjectID,
                             ILogger.SUCCESS,
                             auditRecoveryID,
@@ -1251,7 +1295,7 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
 
                 return pkcs12;
             }
-            audit(new SecurityDataRecoveryProcessedEvent(
+            auditor.log(new SecurityDataRecoveryProcessedEvent(
                     auditSubjectID,
                     ILogger.FAILURE,
                     auditRecoveryID,
@@ -1261,7 +1305,7 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
 
             throw new EBaseException(r.getExtDataInString(Request.ERROR));
         } catch (EBaseException eAudit1) {
-            audit(new SecurityDataRecoveryProcessedEvent(
+            auditor.log(new SecurityDataRecoveryProcessedEvent(
                     auditSubjectID,
                     ILogger.FAILURE,
                     auditRecoveryID,
@@ -1305,11 +1349,11 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
     }
 
     /**
-     * Execute synchronous request
+     * Process synchronous archival and recovery requests
+     *
      * (TODO(alee): should we do this in a separate thread?
      * @throws EBaseException
      */
-    @Override
     public void processSynchronousRequest(Request request) throws EBaseException {
         SecurityDataProcessor processor = new SecurityDataProcessor(this);
         switch(request.getRequestType()){
@@ -1324,7 +1368,11 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
         }
     }
 
-    @Override
+    /**
+     * Are ephemeral requests enabled for SECURITY_DATA recovery and archival
+     *
+     * @param realm authz realm
+     */
     public boolean isEphemeral(String realm) {
         try {
             return mConfig.getBoolean("ephemeralRequests", false);
@@ -1334,7 +1382,11 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
         return false;
     }
 
-    @Override
+    /**
+     * Is the SECURITY_DATA retrieval synchronous?
+     *
+     * @param realm
+     */
     public boolean isRetrievalSynchronous(String realm) {
         try {
             return getNoOfRequiredSecurityDataRecoveryAgents() == 1;
@@ -1399,8 +1451,7 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
      *
      * @return storage key unit.
      */
-    @Override
-    public IStorageKeyUnit getStorageKeyUnit() {
+    public StorageKeyUnit getStorageKeyUnit() {
         return mStorageKeyUnit;
     }
 
@@ -1409,8 +1460,7 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
      *
      * @return transport key unit
      */
-    @Override
-    public ITransportKeyUnit getTransportKeyUnit() {
+    public TransportKeyUnit getTransportKeyUnit() {
         return mTransportKeyUnit;
     }
 
@@ -1420,20 +1470,14 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
      *
      * @return KRA name
      */
-    @Override
     public X500Name getX500Name() {
         return mName;
     }
 
-    public String getNickName() {
-        return getNickname();
-    }
-
     /**
-     * Returns the nickname for the id cert of this
-     * subsystem.
+     * Returns the nickname of the transport certificate.
      *
-     * @return nickname of the transport certificate
+     * @return transport certificate nickname.
      */
     @Override
     public String getNickname() {
@@ -1444,7 +1488,11 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
         }
     }
 
-    @Override
+    /**
+     * Sets the nickname of the transport certificate.
+     *
+     * @param str nickname
+     */
     public void setNickname(String str) {
         try {
             mTransportKeyUnit.setNickName(str);
@@ -1452,37 +1500,26 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
         }
     }
 
-    @Override
+    /**
+     * Returns the new nickname of the transport certifiate.
+     *
+     * @return new nickname
+     */
     public String getNewNickName() throws EBaseException {
         return mConfig.getString(PROP_NEW_NICKNAME, "");
     }
 
-    @Override
+    /**
+     * Sets the new nickname of the transport certifiate.
+     *
+     * @param name new nickname
+     */
     public void setNewNickName(String name) {
         mConfig.putString(PROP_NEW_NICKNAME, name);
     }
 
-    public IPolicy getPolicy() {
+    public Policy getPolicy() {
         return mPolicy;
-    }
-
-    /**
-     * Retrieves the key repository. The key repository
-     * stores archived keys.
-     */
-    public KeyRepository getKeyRepository() {
-        return mKeyDB;
-    }
-
-    /**
-     * Retrieves replica repository.
-     * <P>
-     *
-     * @return replica repository
-     */
-    @Override
-    public ReplicaIDRepository getReplicaRepository() {
-        return mReplicaRepot;
     }
 
     /**
@@ -1508,11 +1545,12 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
                 // Initialize Request In Queue notification listener
                 String requestInQListenerClassName =
                         nc.getString("certificateIssuedListenerClassName",
-                                "com.netscape.cms.listeners.RequestInQListener");
+                                KRARequestInQListener.class.getName());
 
                 try {
-                    mReqInQListener = (IRequestListener) Class.forName(requestInQListenerClassName).getDeclaredConstructor().newInstance();
-                    mReqInQListener.init(this, nc);
+                    mReqInQListener = (RequestListener) Class.forName(requestInQListenerClassName).getDeclaredConstructor().newInstance();
+                    mReqInQListener.setCMSEngine(engine);
+                    mReqInQListener.init(nc);
                 } catch (Exception e1) {
                     logger.warn(CMS.getLogMessage("CMSCORE_KRA_REGISTER_LISTENER", requestInQListenerClassName), e1);
                 }
@@ -1566,8 +1604,10 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
      * framework will try to serialize all the attribute into
      * persistent storage. Things like passwords are not
      * desirable to be stored.
+     *
+     * @param id request id
+     * @return volatile requests
      */
-    @Override
     public Hashtable<String, Object> createVolatileRequest(RequestId id) {
         Hashtable<String, Object> params = new Hashtable<>();
 
@@ -1575,12 +1615,21 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
         return params;
     }
 
-    @Override
+    /**
+     * Retrieves the request object.
+     *
+     * @param id request id
+     * @return volatile requests
+     */
     public Hashtable<String, Object> getVolatileRequest(RequestId id) {
         return mVolatileRequests.get(id.toString());
     }
 
-    @Override
+    /**
+     * Destroys the request object.
+     *
+     * @param id request id
+     */
     public void destroyVolatileRequest(RequestId id) {
         mVolatileRequests.remove(id.toString());
     }
@@ -1588,10 +1637,6 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
     @Override
     public String getOfficialName() {
         return OFFICIAL_NAME;
-    }
-
-    protected void audit(LogEvent event) {
-        signedAuditLogger.log(event);
     }
 
     /**
@@ -1785,12 +1830,22 @@ public class KeyRecoveryAuthority implements IAuthority, IKeyRecoveryAuthority {
         return agents;
     }
 
-   @Override
-public KeyPair generateKeyPair(String alg, int keySize, String keyCurve,
+    /**
+     * Generate an asymmetric key pair.
+     *
+     * @param alg
+     * @param keySize
+     * @param keyCurve
+     * @param pqg
+     * @param usageList - RSA only for now
+     * @return key pair
+     * @throws EBaseException
+     */
+    public KeyPair generateKeyPair(String alg, int keySize, String keyCurve,
             PQGParams pqg, KeyPairGeneratorSpi.Usage[] usageList) throws EBaseException {
         return generateKeyPair(alg, keySize, keyCurve, pqg, usageList, false);
     }
-    @Override
+
     public KeyPair generateKeyPair(String alg, int keySize, String keyCurve,
             PQGParams pqg, KeyPairGeneratorSpi.Usage[] usageList, boolean temp) throws EBaseException {
         KeyPairAlgorithm kpAlg = null;
@@ -1801,6 +1856,42 @@ public KeyPair generateKeyPair(String alg, int keySize, String keyCurve,
             kpAlg = KeyPairAlgorithm.EC;
         else
             kpAlg = KeyPairAlgorithm.DSA;
+
+        // Enforce PKCS#11 attribute pairing for HSM compatibility.
+        // (e.g. CKA_SIGN with CKA_VERIFY, CKA_SIGN_RECOVER with
+        // CKA_VERIFY_RECOVER) to both be present.
+        if (usageList != null) {
+            if (logger.isDebugEnabled()) {
+                for (KeyPairGeneratorSpi.Usage u : usageList) {
+                    if (u != null) {
+                        logger.debug("KeyRecoveryAuthority: incoming usage: "
+                            + u.name());
+                    }
+                }
+            }
+
+            List<String> usageCheck = new ArrayList<>();
+            for (KeyPairGeneratorSpi.Usage u : usageList) {
+                if ( u != null) {
+                    usageCheck.add(u.name().toLowerCase());
+                }
+            }
+            int originalSize = usageCheck.size();
+            CryptoUtil.enforcePairedUsages(usageCheck);
+            if (usageCheck.size() != originalSize) {
+                logger.debug("KeyRecoveryAuthority: Rebuilt usage"
+                    + " list after pairing enforcement");
+                usageList = CryptoUtil.generateUsage(
+                    String.join(",", usageCheck));
+                if (logger.isDebugEnabled()) {
+                    for (KeyPairGeneratorSpi.Usage u : usageList) {
+                        if (u != null) {
+                            logger.debug("KeyRecoveryAuthority: enforced usage: " + u.name());
+                        }
+                    }
+                }
+            }
+        }
 
         try {
             KeyPair kp = generateKeyPair(kpAlg, keySize, keyCurve, pqg, usageList, temp);
@@ -1899,8 +1990,8 @@ public KeyPair generateKeyPair(String alg, int keySize, String keyCurve,
                         token,
                         keyCurve /* ECC_curve default */,
                         tp /* temporary */,
-                        sp ? 1 : 0 /* sensitive */,
-                        ep ? 1 : 0 /* extractable */,
+                        sp /* sensitive */,
+                        ep /* extractable */,
                         null,
                         CryptoUtil.ECDH_USAGES_MASK);
                 logger.debug("NetkeyKeygenService: after key pair generation" );

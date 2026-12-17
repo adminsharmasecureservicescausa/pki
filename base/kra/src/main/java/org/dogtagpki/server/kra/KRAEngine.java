@@ -18,22 +18,31 @@
 
 package org.dogtagpki.server.kra;
 
-import com.netscape.certsrv.base.ISubsystem;
-import com.netscape.cmscore.apps.CMS;
+import java.security.SecureRandom;
+
+import com.netscape.certsrv.base.Subsystem;
 import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.base.ConfigStorage;
 import com.netscape.cmscore.base.ConfigStore;
+import com.netscape.cmscore.dbs.KeyRepository;
+import com.netscape.cmscore.dbs.ReplicaIDRepository;
 import com.netscape.cmscore.request.KeyRequestRepository;
 import com.netscape.kra.KeyRecoveryAuthority;
 
 public class KRAEngine extends CMSEngine {
 
+    static KRAEngine instance;
+
+    protected KeyRepository keyRepository;
+    protected ReplicaIDRepository replicaIDRepository;
+
     public KRAEngine() {
         super("KRA");
+        instance = this;
     }
 
     public static KRAEngine getInstance() {
-        return (KRAEngine) CMS.getCMSEngine();
+        return instance;
     }
 
     @Override
@@ -46,12 +55,55 @@ public class KRAEngine extends CMSEngine {
         return (KRAEngineConfig) mConfig;
     }
 
+    public KeyRecoveryAuthority getKRA() {
+        return (KeyRecoveryAuthority) getSubsystem(KeyRecoveryAuthority.ID);
+    }
+
     public KeyRequestRepository getKeyRequestRepository() {
         return (KeyRequestRepository) requestRepository;
     }
 
+    public KeyRepository getKeyRepository() {
+        return keyRepository;
+    }
+
+    public ReplicaIDRepository getReplicaIDRepository() {
+        return replicaIDRepository;
+    }
+
+    public void initKeyRepository() throws Exception {
+
+        logger.info("KRAEngine: Initializing key repository");
+
+        KRAConfig kraConfig = getConfig().getKRAConfig();
+        int increment = kraConfig.getInteger(KeyRecoveryAuthority.PROP_KEYDB_INC, 5);
+        logger.info("KRAEngine: - increment: " + increment);
+
+        SecureRandom secureRandom = jssSubsystem.getRandomNumberGenerator();
+
+        keyRepository = new KeyRepository(secureRandom, dbSubsystem);
+        keyRepository.setCMSEngine(this);
+        keyRepository.init();
+    }
+
+    public void initReplicaIDRepository() throws Exception {
+
+        logger.info("KRAEngine: Initializing replica ID repository");
+
+        replicaIDRepository = new ReplicaIDRepository(dbSubsystem);
+        replicaIDRepository.setCMSEngine(this);
+        replicaIDRepository.init();
+    }
+
     @Override
-    public void initSubsystem(ISubsystem subsystem, ConfigStore subsystemConfig) throws Exception {
+    public void init() throws Exception {
+        initKeyRepository();
+        initReplicaIDRepository();
+        super.init();
+    }
+
+    @Override
+    public void initSubsystem(Subsystem subsystem, ConfigStore subsystemConfig) throws Exception {
 
         if (subsystem instanceof KeyRecoveryAuthority) {
             // skip initialization during installation
@@ -66,13 +118,22 @@ public class KRAEngine extends CMSEngine {
 
         super.startupSubsystems();
 
-        KeyRecoveryAuthority kra = (KeyRecoveryAuthority) getSubsystem(KeyRecoveryAuthority.ID);
         if (!isPreOpMode()) {
             logger.debug("KRAEngine: checking request serial number ranges for the KRA");
             requestRepository.checkRanges();
 
             logger.debug("KRAEngine: checking key serial number ranges");
-            kra.getKeyRepository().checkRanges();
+            keyRepository.checkRanges();
+        }
+    }
+
+    @Override
+    protected void shutdownSubsystems() {
+
+        super.shutdownSubsystems();
+
+        if (keyRepository != null) {
+            keyRepository.shutdown();
         }
     }
 }

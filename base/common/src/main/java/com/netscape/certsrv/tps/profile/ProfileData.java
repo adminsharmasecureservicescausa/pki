@@ -18,14 +18,15 @@
 
 package com.netscape.certsrv.tps.profile;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonInclude.Include;
+import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import com.netscape.certsrv.util.JSONSerializer;
+import com.netscape.certsrv.util.StringHashMapValueDeserializer;
 
 /**
  * @author Endi S. Dewata
@@ -37,6 +38,7 @@ public class ProfileData implements JSONSerializer {
     String id;
     String profileID;
     String status;
+    @JsonDeserialize(using = StringHashMapValueDeserializer.class)
     Map<String, String> properties;
 
     public String getID() {
@@ -47,6 +49,7 @@ public class ProfileData implements JSONSerializer {
         this.id = id;
     }
 
+    @JsonProperty("ProfileID")
     public String getProfileID() {
         return profileID;
     }
@@ -55,6 +58,7 @@ public class ProfileData implements JSONSerializer {
         this.profileID = profileID;
     }
 
+    @JsonProperty("Status")
     public String getStatus() {
         return status;
     }
@@ -63,24 +67,13 @@ public class ProfileData implements JSONSerializer {
         this.status = status;
     }
 
+    @JsonProperty("Properties")
     public Map<String, String> getProperties() {
         return properties;
     }
 
     public void setProperties(Map<String, String> properties) {
         this.properties = properties;
-    }
-
-
-    public static class PropertyList {
-        public List<Property> properties = new ArrayList<>();
-    }
-
-    public static class Property {
-
-        public String name;
-
-        public String value;
     }
 
     @Override

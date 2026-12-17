@@ -20,7 +20,7 @@ package org.dogtagpki.cli;
 
 import org.apache.commons.cli.CommandLine;
 import org.dogtagpki.util.logging.PKILogger;
-import org.dogtagpki.util.logging.PKILogger.Level;
+import org.dogtagpki.util.logging.PKILogger.LogLevel;
 
 /**
  * @author Endi S. Dewata
@@ -31,28 +31,40 @@ public class CommandCLI extends CLI {
 
     public CommandCLI(String name, String description, CLI parent) {
         super(name, description, parent);
-
-        createOptions();
     }
 
+    @Override
     public void createOptions() {
+        options.addOption("v", "verbose", false, "Run in verbose mode.");
+        options.addOption(null, "debug", false, "Run in debug mode.");
+        options.addOption(null, "help", false, "Show help message.");
+    }
+
+    @Override
+    public CommandLine parseOptions(String[] args) throws Exception {
+
+        CommandLine cmd = super.parseOptions(args);
+
+        if (cmd.hasOption("debug")) {
+            PKILogger.setLevel(PKILogger.LogLevel.DEBUG);
+
+        } else if (cmd.hasOption("verbose")) {
+            PKILogger.setLevel(LogLevel.INFO);
+        }
+
+        return cmd;
     }
 
     @Override
     public void execute(String[] args) throws Exception {
 
-        CommandLine cmd = parser.parse(options, args);
+        createOptions();
+
+        CommandLine cmd = parseOptions(args);
 
         if (cmd.hasOption("help")) {
             printHelp();
             return;
-        }
-
-        if (cmd.hasOption("debug")) {
-            PKILogger.setLevel(PKILogger.Level.DEBUG);
-
-        } else if (cmd.hasOption("verbose")) {
-            PKILogger.setLevel(Level.INFO);
         }
 
         execute(cmd);

@@ -20,13 +20,16 @@ package com.netscape.cmscore.dbs;
 import java.math.BigInteger;
 import java.security.PublicKey;
 import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.Enumeration;
-import java.util.Vector;
+import java.util.Iterator;
 
 import org.mozilla.jss.netscape.security.x509.X500Name;
 
 import com.netscape.certsrv.base.EBaseException;
+import com.netscape.certsrv.dbs.DBPagedSearch;
 import com.netscape.certsrv.dbs.Modification;
 import com.netscape.certsrv.dbs.ModificationSet;
 import com.netscape.cmscore.apps.DatabaseConfig;
@@ -39,10 +42,14 @@ import com.netscape.cmscore.apps.DatabaseConfig;
  */
 public class KeyRepository extends Repository {
 
-    public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(KeyRepository.class);
+    public static final org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(KeyRepository.class);
 
     public static final String PROP_KEY_ID_GENERATOR = "key.id.generator";
+    public static final String PROP_KEY_ID_RADIX = "key.id.radix";
+    public static final String DEFAULT_KEY_ID_GENERATOR = "legacy";
+
     public static final String PROP_KEY_ID_LENGTH = "key.id.length";
+    public static final int DEFAULT_KEY_ID_LENGTH = 128;
 
     /**
      * Constructs a key repository. It checks if the key repository
@@ -52,8 +59,21 @@ public class KeyRepository extends Repository {
      * @param service db service
      * @exception EBaseException failed to setup key repository
      */
-    public KeyRepository(DBSubsystem dbSubsystem) {
-        super(dbSubsystem, 16);
+    public KeyRepository(
+            SecureRandom secureRandom,
+            DBSubsystem dbSubsystem) {
+
+        super(dbSubsystem, HEX);
+        DatabaseConfig dbc = dbSubsystem.getDBConfigStore();
+        try {
+            this.mRadix = dbc.getInteger(PROP_KEY_ID_RADIX, HEX);
+            logger.debug("KeyRepository: number radix {}", this.mRadix);
+            
+        } catch (EBaseException ex) {
+            logger.debug("KeyRepository: error reading number radix config, using default {} for ", HEX);
+        }
+
+        this.secureRandom = secureRandom;
     }
 
     @Override
@@ -64,29 +84,25 @@ public class KeyRepository extends Repository {
         DatabaseConfig dbConfig = dbSubsystem.getDBConfigStore();
 
         mBaseDN = dbConfig.getSerialDN() + "," + dbSubsystem.getBaseDN();
-        logger.info("KeyRepository: - base DN: " + mBaseDN);
+        logger.info("KeyRepository: - base DN: {}", mBaseDN);
 
-        String value = dbConfig.getString(PROP_KEY_ID_GENERATOR, null);
-        logger.info("KeyRepository: - key ID generator: " + value);
+        String value = dbConfig.getString(PROP_KEY_ID_GENERATOR, DEFAULT_KEY_ID_GENERATOR);
+        logger.info("KeyRepository: - key ID generator: {}", value);
+        setIDGenerator(value);
 
-        if (value != null) {
-            setIDGenerator(value);
-        }
+        if (idGenerator == IDGenerator.RANDOM) {
 
-        if (idGenerator == RANDOM) {
-
-            idLength = dbConfig.getInteger(PROP_KEY_ID_LENGTH);
-            logger.info("KeyRepository: - key ID length: " + idLength);
-
-            secureRandom = SecureRandom.getInstance("pkcs11prng", "Mozilla-JSS");
-
+            idLength = dbConfig.getInteger(PROP_KEY_ID_LENGTH, DEFAULT_KEY_ID_LENGTH);
+            logger.info("KeyRepository: - key ID length: {}", idLength);
+        } else if (idGenerator == IDGenerator.LEGACY_2) {
+            initLegacy2Generator();
         } else {
             initLegacyGenerator();
         }
 
         // register key record schema
         DBRegistry reg = dbSubsystem.getRegistry();
-        String keyRecordOC[] = new String[2];
+        String[] keyRecordOC = new String[2];
 
         keyRecordOC[0] = KeyDBSchema.LDAP_OC_TOP;
         keyRecordOC[1] = KeyDBSchema.LDAP_OC_KEYRECORD;
@@ -162,44 +178,75 @@ public class KeyRepository extends Repository {
 
     }
 
+    protected void initLegacy2Generator() throws EBaseException {
+        DatabaseConfig dbConfig = dbSubsystem.getDBConfigStore();
+
+        rangeDN = dbConfig.getSerialRangeDN() + "," + dbSubsystem.getBaseDN();
+        logger.debug("KeyRepository: - range DN: " + rangeDN);
+
+        mMinSerialNo = dbConfig.getBigInteger(DatabaseConfig.MIN_SERIAL_NUMBER, null);
+        logger.debug("KeyRepository: - min serial: " + mMinSerialNo);
+
+        mMaxSerialNo = dbConfig.getBigInteger(DatabaseConfig.MAX_SERIAL_NUMBER, null);
+        logger.debug("KeyRepository: - max serial: " + mMaxSerialNo);
+
+        String nextMinSerial = dbConfig.getNextBeginSerialNumber();
+        if (nextMinSerial == null || nextMinSerial.equals("-1")) {
+            mNextMinSerialNo = null;
+        } else {
+            mNextMinSerialNo = dbConfig.getBigInteger(DatabaseConfig.NEXT_MIN_SERIAL_NUMBER, null);
+        }
+        logger.debug("KeyRepository: - next min serial: " + mNextMinSerialNo);
+
+        String nextMaxSerial = dbConfig.getNextEndSerialNumber();
+        if (nextMaxSerial == null || nextMaxSerial.equals("-1")) {
+            mNextMaxSerialNo = null;
+        } else {
+            mNextMaxSerialNo = dbConfig.getBigInteger(DatabaseConfig.NEXT_MAX_SERIAL_NUMBER, null);
+        }
+        logger.debug("KeyRepository: - next max serial: " + mNextMaxSerialNo);
+
+        mLowWaterMarkNo = dbConfig.getBigInteger(DatabaseConfig.SERIAL_LOW_WATER_MARK, null);
+        logger.debug("KeyRepository: - low water mark serial: " + mNextMaxSerialNo);
+
+        mIncrementNo = dbConfig.getBigInteger(DatabaseConfig.SERIAL_INCREMENT, null);
+        logger.debug("KeyRepository: - increment serial: " + mIncrementNo);
+    }
+
     public void initLegacyGenerator() throws Exception {
 
         DatabaseConfig dbConfig = dbSubsystem.getDBConfigStore();
 
         rangeDN = dbConfig.getSerialRangeDN() + "," + dbSubsystem.getBaseDN();
-        logger.info("KeyRepository: - range DN: " + rangeDN);
+        logger.info("KeyRepository: - range DN: {}", rangeDN);
 
-        minSerialName = DBSubsystem.PROP_MIN_SERIAL_NUMBER;
         String minSerial = dbConfig.getBeginSerialNumber();
         if (minSerial != null) {
             mMinSerialNo = new BigInteger(minSerial, mRadix);
         }
-        logger.info("KeyRepository: - min serial: " + mMinSerialNo);
+        logger.info("KeyRepository: - min serial: {}", mMinSerialNo);
 
-        maxSerialName = DBSubsystem.PROP_MAX_SERIAL_NUMBER;
         String maxSerial = dbConfig.getEndSerialNumber();
         if (maxSerial != null) {
             mMaxSerialNo = new BigInteger(maxSerial, mRadix);
         }
-        logger.info("KeyRepository: - max serial: " + mMaxSerialNo);
+        logger.info("KeyRepository: - max serial: {}", mMaxSerialNo);
 
-        nextMinSerialName = DBSubsystem.PROP_NEXT_MIN_SERIAL_NUMBER;
         String nextMinSerial = dbConfig.getNextBeginSerialNumber();
         if (nextMinSerial == null || nextMinSerial.equals("-1")) {
             mNextMinSerialNo = null;
         } else {
             mNextMinSerialNo = new BigInteger(nextMinSerial, mRadix);
         }
-        logger.info("KeyRepository: - next min serial: " + mNextMinSerialNo);
+        logger.info("KeyRepository: - next min serial: {}", mNextMinSerialNo);
 
-        nextMaxSerialName = DBSubsystem.PROP_NEXT_MAX_SERIAL_NUMBER;
         String nextMaxSerial = dbConfig.getNextEndSerialNumber();
         if (nextMaxSerial == null || nextMaxSerial.equals("-1")) {
             mNextMaxSerialNo = null;
         } else {
             mNextMaxSerialNo = new BigInteger(nextMaxSerial, mRadix);
         }
-        logger.info("KeyRepository: - next max serial: " + mNextMaxSerialNo);
+        logger.info("KeyRepository: - next max serial: {}", mNextMaxSerialNo);
 
         String lowWaterMark = dbConfig.getSerialLowWaterMark();
         if (lowWaterMark != null) {
@@ -209,6 +256,64 @@ public class KeyRepository extends Repository {
         String incrementNo = dbConfig.getSerialIncrement();
         if (incrementNo != null) {
             mIncrementNo = new BigInteger(incrementNo, mRadix);
+        }
+    }
+
+    public void setMinSerialConfig() throws EBaseException {
+
+        DatabaseConfig dbConfig = dbSubsystem.getDBConfigStore();
+        String serial = mMinSerialNo.toString(mRadix);
+        if (mRadix == HEX && idGenerator == IDGenerator.LEGACY_2) {
+           serial = "0x" + serial;
+        }
+        logger.debug("KeyRepository: Setting min serial number: " + serial);
+        dbConfig.setBeginSerialNumber(serial);
+    }
+
+    public void setMaxSerialConfig() throws EBaseException {
+
+        DatabaseConfig dbConfig = dbSubsystem.getDBConfigStore();
+        String serial = mMaxSerialNo.toString(mRadix);
+        if (mRadix == HEX && idGenerator == IDGenerator.LEGACY_2) {
+           serial = "0x" + serial;
+        }
+        logger.debug("KeyRepository: Setting max serial number: " + serial);
+        dbConfig.setEndSerialNumber(serial);
+    }
+
+    public void setNextMinSerialConfig() throws EBaseException {
+
+        DatabaseConfig dbConfig = dbSubsystem.getDBConfigStore();
+
+        if (mNextMinSerialNo == null) {
+            logger.debug("KeyRepository: Removing next min number");
+            dbConfig.removeNextBeginSerialNumber();
+
+        } else {
+            String serial = mNextMinSerialNo.toString(mRadix);
+            if (mRadix == HEX && idGenerator == IDGenerator.LEGACY_2) {
+               serial = "0x" + serial;
+            }
+            logger.debug("KeyRepository: Setting next min number: " + serial);
+            dbConfig.setNextBeginSerialNumber(serial);
+        }
+    }
+
+    public void setNextMaxSerialConfig() throws EBaseException {
+
+        DatabaseConfig dbConfig = dbSubsystem.getDBConfigStore();
+
+        if (mNextMaxSerialNo == null) {
+            logger.debug("KeyRepository: Removing next max number");
+            dbConfig.removeNextEndSerialNumber();
+
+        } else {
+            String serial = mNextMaxSerialNo.toString(mRadix);
+            if (mRadix == HEX && idGenerator == IDGenerator.LEGACY_2) {
+               serial = "0x" + serial;
+            }
+            logger.debug("KeyRepository: Setting next max number: " + serial);
+            dbConfig.setNextEndSerialNumber(serial);
         }
     }
 
@@ -228,11 +333,8 @@ public class KeyRepository extends Repository {
      */
     public void removeAllObjects() throws EBaseException {
         String filter = "(" + KeyRecord.ATTR_OWNER_NAME + "=*" + ")";
-        KeyRecordList list = findKeyRecordsInList(filter, null, "serialno", 10);
-        int size = list.getSize();
-        Enumeration<KeyRecord> e = list.getKeyRecords(0, size - 1);
-        while (e.hasMoreElements()) {
-            KeyRecord rec = e.nextElement();
+        RecordPagedList<KeyRecord> keyRecords = findPagedKeyRecords(filter, null, null);
+        for (KeyRecord rec: keyRecords) {
             deleteKeyRecord(rec.getSerialNumber());
         }
     }
@@ -243,14 +345,14 @@ public class KeyRepository extends Repository {
      * @param record key record
      * @exception EBaseException failed to archive key
      */
-    public void addKeyRecord(KeyRecord record) throws EBaseException {
+    public void addKeyRecord(KeyRecord kRecord) throws EBaseException {
 
         try (DBSSession s = dbSubsystem.createSession()) {
             String name = "cn" + "=" +
-                    record.getSerialNumber().toString() + "," + getDN();
+                    kRecord.getSerialNumber().toString() + "," + getDN();
 
             if (s != null)
-                s.add(name, record);
+                s.add(name, kRecord);
         }
     }
 
@@ -317,7 +419,7 @@ public class KeyRepository extends Repository {
     public KeyRecord readKeyRecord(PublicKey publicKey)
             throws EBaseException {
         // XXX - setup binary search attributes
-        byte data[] = publicKey.getEncoded();
+        byte[] data = publicKey.getEncoded();
 
         if (data == null)
             throw new EBaseException("null data");
@@ -350,7 +452,7 @@ public class KeyRepository extends Repository {
 
         try (DBSSession s = dbSubsystem.createSession()) {
             String filter = "(publicKey=x509cert#\"" + cert + "\")";
-            logger.debug("filter= " + filter);
+            logger.debug("KeyRepository: - filter= {}", filter);
 
             if (s != null) {
                 DBSearchResults res = s.search(getDN(), filter);
@@ -403,8 +505,8 @@ public class KeyRepository extends Repository {
     /**
      * Read RFC-2254
      */
-    public static String escapeBinaryData(byte data[]) {
-        StringBuffer result = new StringBuffer();
+    public static String escapeBinaryData(byte[] data) {
+        StringBuilder result = new StringBuilder();
 
         for (int i = 0; i < data.length; i++) {
             result.append("\\" + Integer.toHexString(data[i]));
@@ -423,15 +525,15 @@ public class KeyRepository extends Repository {
     public Enumeration<KeyRecord> searchKeys(String filter, int maxSize)
             throws EBaseException {
 
-        Vector<KeyRecord> v = new Vector<>();
+        ArrayList<KeyRecord> a = new ArrayList<>();
 
         try (DBSSession s = dbSubsystem.createSession()) {
             DBSearchResults sr = s.search(getDN(), filter, maxSize);
             while (sr.hasMoreElements()) {
-                v.add((KeyRecord) sr.nextElement());
+                a.add((KeyRecord) sr.nextElement());
             }
         }
-        return v.elements();
+        return Collections.enumeration(a);
     }
 
     /**
@@ -446,15 +548,43 @@ public class KeyRepository extends Repository {
     public Enumeration<KeyRecord> searchKeys(String filter, int maxSize, int timeLimit)
             throws EBaseException {
 
-        Vector<KeyRecord> v = new Vector<>();
+        ArrayList<KeyRecord> a = new ArrayList<>();
 
         try (DBSSession s = dbSubsystem.createSession()) {
             DBSearchResults sr = s.search(getDN(), filter, maxSize, timeLimit);
             while (sr.hasMoreElements()) {
-                v.add((KeyRecord) sr.nextElement());
+                a.add((KeyRecord) sr.nextElement());
             }
         }
-        return v.elements();
+        return Collections.enumeration(a);
+    }
+
+    /**
+     * Finds a list of key records that satisfies
+     * the filter.
+     *
+     * @param filter search filter
+     * @param attrs selected attribute
+     * @param sortKey key to use for sorting the returned elements
+     * @return a list of keys
+     * @exception EBaseException failed to search
+     */
+    public RecordPagedList<KeyRecord> findPagedKeyRecords(String filter,
+            String[] attrs, String sortKey)
+            throws EBaseException {
+
+        logger.debug("CertificateRepository.findPagedKeyRecords()");
+
+        try (DBSSession session = dbSubsystem.createSession()) {
+            DBPagedSearch<KeyRecord> page = session.<KeyRecord>createPagedSearch(
+                    KeyRecord.class,
+                    mBaseDN,
+                    filter,
+                    attrs,
+                    sortKey);
+
+            return new RecordPagedList<>(page);
+        }
     }
 
     /**
@@ -480,9 +610,11 @@ public class KeyRepository extends Repository {
      * @param pageSize virtual list page size
      * @return list of key records
      * @exception EBaseException failed to search key records
+     * @deprecated As of release 11.6.0, replaced by {@link #findPagedKeyRecords(String, String[], String)}
      */
+    @Deprecated(since = "11.6.0", forRemoval = true)
     public KeyRecordList findKeyRecordsInList(String filter,
-            String attrs[], int pageSize) throws EBaseException {
+            String[] attrs, int pageSize) throws EBaseException {
         return findKeyRecordsInList(filter, attrs, KeyRecord.ATTR_ID, pageSize);
     }
 
@@ -495,9 +627,11 @@ public class KeyRepository extends Repository {
      * @param pageSize virtual list page size
      * @return list of key records
      * @exception EBaseException failed to search key records
+     * @deprecated As of release 11.6.0, replaced by {@link #findPagedKeyRecords(String, String[], String)}
      */
+    @Deprecated(since = "11.6.0", forRemoval = true)
     public KeyRecordList findKeyRecordsInList(String filter,
-            String attrs[], String sortKey, int pageSize)
+            String[] attrs, String sortKey, int pageSize)
             throws EBaseException {
 
         KeyRecordList list = null;
@@ -512,9 +646,21 @@ public class KeyRepository extends Repository {
         }
         return list;
     }
-
+    /**
+     * Searches for a list of key records.
+     *
+     * @param filter search filter
+     * @param attrs list of attributes to be returned
+     * @param jumpTo jump to index
+     * @param sortKey name of attribute that the list should be sorted by
+     * @param pageSize virtual list page size
+     * @return list of key records
+     * @exception EBaseException failed to search key records
+     *  @deprecated As of release 11.6.0, replaced by {@link #findPagedKeyRecords(String, String[], String)}
+     */
+    @Deprecated(since = "11.6.0", forRemoval = true)
     public KeyRecordList findKeyRecordsInList(String filter,
-            String attrs[], String jumpTo, String sortKey, int pageSize)
+            String[] attrs, String jumpTo, String sortKey, int pageSize)
             throws EBaseException {
 
         KeyRecordList list = null;
@@ -544,69 +690,35 @@ public class KeyRepository extends Repository {
     public BigInteger getLastSerialNumberInRange(BigInteger serial_low_bound, BigInteger serial_upper_bound) throws
             EBaseException {
 
-        logger.debug("KeyRepository:  in getLastSerialNumberInRange: low "
-                + serial_low_bound + " high " + serial_upper_bound);
+        logger.debug("KeyRepository:  in getLastSerialNumberInRange: low {} high {}",
+                serial_low_bound, serial_upper_bound);
 
         if (serial_low_bound == null
                 || serial_upper_bound == null || serial_low_bound.compareTo(serial_upper_bound) >= 0) {
             return null;
         }
 
-        String ldapfilter = "(" + "serialno" + "=*" + ")";
+        String ldapfilter = "(" + KeyRecord.ATTR_ID + "<="+serial_upper_bound+")";
         String[] attrs = null;
 
-        KeyRecordList recList =
-                findKeyRecordsInList(ldapfilter, attrs, serial_upper_bound.toString(10), "serialno",
-                5 * -1);
+        RecordPagedList<KeyRecord> keyRecords = findPagedKeyRecords(ldapfilter, attrs, "-serialno");
+        Iterator<KeyRecord> iRecs = keyRecords.iterator();
 
-        int size = -1;
-        if (recList != null) {
-            size = recList.getSize();
-        }
-
-        logger.debug("KeyRepository: getLastSerialNumberInRange: recList size " + size);
-
-        if (size <= 0) {
-            logger.debug("KeyRepository: getLastSerialNumberInRange: index may be empty");
-
-            BigInteger ret = new BigInteger(serial_low_bound.toString(10));
-
-            ret = ret.add(new BigInteger("-1"));
-
-            logger.debug("KeyRepository: getLastSerialNumberInRange returning: " + ret);
-            return ret;
-        }
-        int ltSize = recList.getSizeBeforeJumpTo();
-
-        logger.debug("KeyRepository:getLastSerialNumberInRange: ltSize " + ltSize);
-
-        int i;
-        KeyRecord curRec = null;
-
-        for (i = 0; i < 5; i++) {
-            curRec = recList.getKeyRecord(i);
-
-            if (curRec != null) {
-
-                BigInteger serial = curRec.getSerialNumber();
-
-                logger.debug("KeyRepository:  getLastCertRecordSerialNo:  serialno  " + serial);
-
-                if (((serial.compareTo(serial_low_bound) == 0) || (serial.compareTo(serial_low_bound) == 1)) &&
-                        ((serial.compareTo(serial_upper_bound) == 0) || (serial.compareTo(serial_upper_bound) == -1))) {
-                    logger.debug("KeyRepository: getLastSerialNumberInRange returning: " + serial);
-                    return serial;
-                }
-            } else {
-                logger.debug("KeyRepository:  getLastSerialNumberInRange:found null from getCertRecord");
-            }
+        if (iRecs.hasNext()) {
+           KeyRecord firstRec = iRecs.next();
+           BigInteger serial = firstRec.getSerialNumber();
+           if ((serial.compareTo(serial_low_bound) >= 0) &&
+                   (serial.compareTo(serial_upper_bound) <= 0)) {
+               logger.debug("KeyRepository: getLastSerialNumberInRange returning: {}", serial);
+               return serial;
+           }
         }
 
         BigInteger ret = new BigInteger(serial_low_bound.toString(10));
 
-        ret = ret.add(new BigInteger("-1"));
+        ret = ret.add(BigInteger.valueOf(-1));
 
-        logger.debug("KeyRepository: getLastSerialNumberInRange returning: " + ret);
+        logger.debug("KeyRepository: getLastSerialNumberInRange returning: {}", ret);
         return ret;
 
     }

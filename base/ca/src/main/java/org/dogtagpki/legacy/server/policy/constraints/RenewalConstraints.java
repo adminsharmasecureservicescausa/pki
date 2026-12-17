@@ -21,9 +21,8 @@ import java.util.Date;
 import java.util.Vector;
 
 import org.dogtagpki.legacy.policy.EPolicyException;
-import org.dogtagpki.legacy.policy.IPolicyProcessor;
-import org.dogtagpki.legacy.policy.IRenewalPolicy;
-import org.dogtagpki.legacy.server.policy.APolicyRule;
+import org.dogtagpki.legacy.policy.PolicyProcessor;
+import org.dogtagpki.legacy.policy.RenewalPolicy;
 import org.mozilla.jss.netscape.security.x509.CertificateValidity;
 import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 import org.mozilla.jss.netscape.security.x509.X509CertInfo;
@@ -48,8 +47,7 @@ import com.netscape.cmscore.request.Request;
  *
  * @version $Revision$, $Date$
  */
-public class RenewalConstraints extends APolicyRule
-        implements IRenewalPolicy, IExtendedPluginInfo {
+public class RenewalConstraints extends RenewalPolicy implements IExtendedPluginInfo {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(RenewalConstraints.class);
 
@@ -103,7 +101,7 @@ public class RenewalConstraints extends APolicyRule
      * @param config The config store reference
      */
     @Override
-    public void init(IPolicyProcessor owner, ConfigStore config) throws EPolicyException {
+    public void init(PolicyProcessor owner, ConfigStore config) throws EPolicyException {
         // Get min and max validity in days and configure them.
         try {
             mAllowExpiredCerts =
@@ -146,28 +144,26 @@ public class RenewalConstraints extends APolicyRule
             }
 
             if (mAllowExpiredCerts) {
-                logger.debug("checking validity of each cert");
-                // check if each cert to be renewed is expired for more than 		    // allowed days.
+                logger.info("RenewalConstraints: Checking cert validity");
+                // check if each cert to be renewed is expired for more than allowed days
                 for (int i = 0; i < oldCerts.length; i++) {
-                    X509CertInfo oldCertInfo = (X509CertInfo)
-                            oldCerts[i].get(X509CertImpl.NAME + "." +
-                                    X509CertImpl.INFO);
-                    CertificateValidity oldValidity = (CertificateValidity)
-                            oldCertInfo.get(X509CertInfo.VALIDITY);
-                    Date notAfter = (Date)
-                            oldValidity.get(CertificateValidity.NOT_AFTER);
+                    X509CertInfo oldCertInfo = (X509CertInfo) oldCerts[i].get(X509CertImpl.NAME + "." + X509CertImpl.INFO);
+                    logger.info("RenewalConstraints: - " + oldCertInfo.getSubjectObj());
+
+                    CertificateValidity oldValidity = (CertificateValidity) oldCertInfo.get(X509CertInfo.VALIDITY);
+                    Date notAfter = (Date) oldValidity.get(CertificateValidity.NOT_AFTER);
+                    logger.info("RenewalConstraints:   - not after: " + notAfter);
 
                     // Is the Certificate eligible for renewal ?
 
                     Date now = new Date();
 
-                    Date renewedNotAfter = new Date(notAfter.getTime() +
-                            mRenewalNotAfter);
+                    Date renewedNotAfter = new Date(notAfter.getTime() + mRenewalNotAfter);
 
                     logger.debug("RenewalConstraints: cert " + i + " renewedNotAfter " + renewedNotAfter + " now=" + now);
 
                     if (renewedNotAfter.before(now)) {
-                        logger.debug("One or more certificates is expired for more than "
+                        logger.info("RenewalConstraints: Certificate has expired for more than "
                                         + (mRenewalNotAfter / DAYS_TO_MS_FACTOR) + " days");
                         String params[] = { getInstanceName(), Long.toString(mRenewalNotAfter / DAYS_TO_MS_FACTOR) };
 

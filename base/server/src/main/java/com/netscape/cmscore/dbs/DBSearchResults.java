@@ -19,8 +19,10 @@ package com.netscape.cmscore.dbs;
 
 import java.util.Enumeration;
 
+import netscape.ldap.LDAPAttribute;
+import netscape.ldap.LDAPAttributeSet;
 import netscape.ldap.LDAPEntry;
-import netscape.ldap.LDAPException;
+import netscape.ldap.LDAPSearchResults;
 
 /**
  * A class represents the search results. A search
@@ -28,19 +30,18 @@ import netscape.ldap.LDAPException;
  * Java objects that are just read from the database.
  *
  * @author thomask
- * @version $Revision$, $Date$
  */
-public class DBSearchResults implements Enumeration<Object> {
+public class DBSearchResults {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(DBSearchResults.class);
 
     private DBRegistry mRegistry = null;
-    private Enumeration<Object> mRes = null;
+    private LDAPSearchResults mRes;
 
     /**
      * Constructs search results.
      */
-    public DBSearchResults(DBRegistry registry, Enumeration<Object> res) {
+    public DBSearchResults(DBRegistry registry, LDAPSearchResults res) {
         mRegistry = registry;
         mRes = res;
     }
@@ -48,7 +49,6 @@ public class DBSearchResults implements Enumeration<Object> {
     /**
      * Checks if any element is available.
      */
-    @Override
     public boolean hasMoreElements() {
         return mRes.hasMoreElements();
     }
@@ -56,24 +56,20 @@ public class DBSearchResults implements Enumeration<Object> {
     /**
      * Retrieves next element.
      */
-    @Override
     public Object nextElement() {
-        LDAPEntry entry = null;
 
         try {
-            Object o = mRes.nextElement();
+            LDAPEntry entry = mRes.next();
+            logger.info("DBSearchResults: - " + entry.getDN());
 
-            if (o instanceof LDAPEntry) {
-                entry = (LDAPEntry) o;
-                return mRegistry.createObject(entry.getAttributeSet());
-            } else {
-                if (o instanceof LDAPException)
-                    ;
-                // doing nothing because the last object in the search
-                // results is always LDAPException
-                else
-                    logger.warn("DBSearchResults: result format error class=" + o.getClass().getName());
+            LDAPAttributeSet attrs = entry.getAttributeSet();
+            for (Enumeration<LDAPAttribute> e = attrs.getAttributes(); e.hasMoreElements(); ) {
+                LDAPAttribute attr = e.nextElement();
+                logger.debug("DBSearchResults:   - " + attr.getName());
             }
+
+            return mRegistry.createObject(attrs);
+
         } catch (Exception e) {
 
             /*LogDoc

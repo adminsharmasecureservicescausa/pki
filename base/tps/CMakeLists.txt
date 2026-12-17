@@ -5,8 +5,6 @@ add_subdirectory(${APP_SERVER})
 
 # build pki-tps
 javac(pki-tps-classes
-    DEPENDS
-        pki-certsrv-jar pki-cms-jar
     SOURCES
         src/main/java/*.java
     CLASSPATH
@@ -15,14 +13,25 @@ javac(pki-tps-classes
         ${COMMONS_CLI_JAR}
         ${COMMONS_CODEC_JAR}
         ${COMMONS_LANG3_JAR}
-        ${JACKSON2_ANNOTATIONS_JAR}
+        ${JACKSON_ANNOTATIONS_JAR}
+        ${JACKSON_CORE_JAR}
+        ${JACKSON_DATABIND_JAR}
         ${LDAPJDK_JAR}
-        ${JSS_JAR} ${JSS_SYMKEY_JAR}
-        ${JAXRS_API_JAR} ${RESTEASY_JAXRS_JAR}
+        ${JSS_JAR}
+        ${JAXRS_API_JAR}
+        ${RESTEASY_JAXRS_JAR}
         ${SERVLET_JAR} ${TOMCAT_CATALINA_JAR}
-        ${PKI_CERTSRV_JAR} ${PKI_CMS_JAR}
+        ${PKI_COMMON_JAR} ${PKI_SERVER_JAR}
     OUTPUT_DIR
         ${CMAKE_CURRENT_BINARY_DIR}/classes
+    DEPENDS
+        pki-server-jar
+)
+
+add_dependencies(java pki-tps-classes)
+
+set(PKI_TPS_JAR ${CMAKE_BINARY_DIR}/dist/pki-tps.jar
+    CACHE INTERNAL "pki-tps.jar"
 )
 
 configure_file(
@@ -31,17 +40,19 @@ configure_file(
 )
 
 jar(pki-tps-jar
-    DEPENDS
-        pki-tps-classes
     CREATE
-        ${CMAKE_BINARY_DIR}/dist/pki-tps.jar
+        ${PKI_TPS_JAR}
     OPTIONS
         m
     PARAMS
         ${CMAKE_CURRENT_BINARY_DIR}/MANIFEST.MF
     INPUT_DIR
         ${CMAKE_CURRENT_BINARY_DIR}/classes
+    DEPENDS
+        pki-tps-classes
 )
+
+add_dependencies(java pki-tps-jar)
 
 # TPS does not support admin console.
 # Create links in /usr/share/pki/tps/webapps/tps/WEB-INF/lib.
@@ -51,33 +62,40 @@ add_custom_target(pki-tps-links ALL
     COMMENT "Creating links for TPS")
 
 add_custom_command(
-    TARGET pki-tps-links
+    TARGET pki-tps-links POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory webapp/lib
-    COMMAND ${CMAKE_COMMAND} -E create_symlink ${SLF4J_API_JAR} webapp/lib/slf4j-api.jar
-    COMMAND ${CMAKE_COMMAND} -E create_symlink ${SLF4J_JDK14_JAR} webapp/lib/slf4j-jdk14.jar
-    COMMAND ln -sf /usr/share/java/pki/pki-certsrv.jar ${CMAKE_CURRENT_BINARY_DIR}/webapp/lib/pki-certsrv.jar
-    COMMAND ln -sf /usr/share/java/pki/pki-cms.jar ${CMAKE_CURRENT_BINARY_DIR}/webapp/lib/pki-cms.jar
-    COMMAND ln -sf /usr/share/java/pki/pki-tps.jar ${CMAKE_CURRENT_BINARY_DIR}/webapp/lib/pki-tps.jar
+    COMMAND ln -sf ../../../../../lib/slf4j-api.jar webapp/lib/slf4j-api.jar
+    COMMAND ln -sf ../../../../../lib/slf4j-jdk14.jar webapp/lib/slf4j-jdk14.jar
+    COMMAND ln -sf ../../../../../../../..${JAVA_JAR_INSTALL_DIR}/pki/pki-server.jar webapp/lib/pki-server.jar
+    COMMAND ln -sf ../../../../../../../..${JAVA_JAR_INSTALL_DIR}/pki/pki-tps.jar webapp/lib/pki-tps.jar
 )
+
+if(WITH_APIV1)
+add_custom_command(
+    TARGET pki-tps-links POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory webapp/lib
+    COMMAND ln -sf ../../../../../server/common/lib/resteasy-servlet-initializer.jar webapp/lib/resteasy-servlet-initializer.jar
+)
+endif()
 
 add_custom_target(pki-tps-man ALL
     COMMENT "Creating TPS manuals")
 
 add_custom_command(
-    TARGET pki-tps-man
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/man/man5
-    COMMAND go-md2man -in ${CMAKE_SOURCE_DIR}/docs/manuals/man5/pki-tps-connector.5.md -out ${CMAKE_CURRENT_BINARY_DIR}/man/man5/pki-tps-connector.5
-    COMMAND go-md2man -in ${CMAKE_SOURCE_DIR}/docs/manuals/man5/pki-tps-profile.5.md -out ${CMAKE_CURRENT_BINARY_DIR}/man/man5/pki-tps-profile.5
+    TARGET pki-tps-man POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory man/man5
+    COMMAND go-md2man -in ${CMAKE_SOURCE_DIR}/docs/manuals/man5/pki-tps-connector.5.md -out man/man5/pki-tps-connector.5
+    COMMAND go-md2man -in ${CMAKE_SOURCE_DIR}/docs/manuals/man5/pki-tps-profile.5.md -out man/man5/pki-tps-profile.5
 )
 
-install(
-    FILES
-        ${CMAKE_BINARY_DIR}/dist/pki-tps.jar
-    DESTINATION
-        ${JAVA_JAR_INSTALL_DIR}/pki
-)
-
-set(PKI_TPS_JAR ${CMAKE_BINARY_DIR}/dist/pki-tps.jar CACHE INTERNAL "pki-tps jar file")
+if(WITH_JAVA)
+    install(
+        FILES
+            ${CMAKE_BINARY_DIR}/dist/pki-tps.jar
+        DESTINATION
+            ${JAVA_JAR_INSTALL_DIR}/pki
+    )
+endif(WITH_JAVA)
 
 # install directories
 install(

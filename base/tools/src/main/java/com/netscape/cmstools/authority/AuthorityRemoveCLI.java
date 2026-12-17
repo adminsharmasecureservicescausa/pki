@@ -4,12 +4,14 @@ import java.io.BufferedReader;
 import java.io.InputStreamReader;
 
 import org.apache.commons.cli.CommandLine;
-import org.dogtagpki.cli.CommandCLI;
 
 import com.netscape.certsrv.authority.AuthorityClient;
+import com.netscape.certsrv.client.PKIClient;
+import com.netscape.certsrv.client.SubsystemClient;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
-public class AuthorityRemoveCLI extends CommandCLI {
+public class AuthorityRemoveCLI extends SubsystemCommandCLI {
 
     public AuthorityCLI authorityCLI;
 
@@ -20,6 +22,9 @@ public class AuthorityRemoveCLI extends CommandCLI {
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
+
         options.addOption(null, "force", false, "Force delete");
     }
 
@@ -56,7 +61,9 @@ public class AuthorityRemoveCLI extends CommandCLI {
         MainCLI mainCLI = (MainCLI) getRoot();
         mainCLI.init();
 
-        AuthorityClient authorityClient = authorityCLI.getAuthorityClient();
+        PKIClient client = getPKIClient();
+        SubsystemClient subsystemClient = getSubsystemClient(client);
+        AuthorityClient authorityClient = new AuthorityClient(subsystemClient);
         authorityClient.deleteCA(aidString);
 
         MainCLI.printMessage("Deleted authority \"" + aidString + "\"");

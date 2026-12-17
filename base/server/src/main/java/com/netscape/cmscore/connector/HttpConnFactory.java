@@ -17,10 +17,8 @@
 // --- END COPYRIGHT BLOCK ---
 package com.netscape.cmscore.connector;
 
-import org.dogtagpki.server.PKIClientSocketListener;
-
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.ldap.ELdapException;
+import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmsutil.http.JssSSLSocketFactory;
 import com.netscape.cmsutil.net.ISocketFactory;
 
@@ -31,6 +29,7 @@ public class HttpConnFactory {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(HttpConnFactory.class);
 
+    protected CMSEngine engine;
     protected int mMinConns = 1;
     protected int mMaxConns = 30;
 
@@ -52,8 +51,8 @@ public class HttpConnFactory {
     /**
      * Constructor for HttpConnFactory
      *
-     * @param minConns minimum number of connections to have available
-     * @param maxConns max number of connections to have available. This is
+     * @param minConns minimum number of connection handles to have available.
+     * @param maxConns maximum total number of connections to ever have.
      */
     public HttpConnFactory(
             int minConns,
@@ -61,43 +60,50 @@ public class HttpConnFactory {
             RemoteAuthority dest,
             String nickname,
             String clientCiphers,
-            int timeout) throws EBaseException {
+            int timeout) {
 
         logger.debug("In HttpConnFactory constructor mTimeout " + timeout);
+
+        mMinConns = minConns;
+        mMaxConns = maxConns;
+
+        mClientCiphers = clientCiphers;
         if (mClientCiphers != null)
             logger.debug("In HttpConnFactory constructor mClientCiphers: " + mClientCiphers);
         else
             logger.debug("In HttpConnFactory constructor mClientCiphers not specified, will take default ");
+
         mDest = dest;
         mNickname = nickname;
-        mClientCiphers = clientCiphers;
         mTimeout = timeout;
+    }
 
-        init(minConns, maxConns);
+    public CMSEngine getCMSEngine() {
+        return engine;
+    }
+
+    public void setCMSEngine(CMSEngine engine) {
+        this.engine = engine;
     }
 
     /**
      * initialize parameters obtained from either constructor or
      * config store
-     *
-     * @param minConns minimum number of connection handles to have available.
-     * @param maxConns maximum total number of connections to ever have.
-     * @param connInfo ldap connection info.
-     * @param authInfo ldap authentication info.
-     * @exception ELdapException if any error occurs.
      */
-    private void init(int minConns, int maxConns
-            )
-                    throws EBaseException {
+    public void init() throws EBaseException {
 
-        logger.debug("min conns " + minConns + " maxConns " + maxConns);
-        if (minConns <= 0 || maxConns <= 0 || minConns > maxConns) {
-            logger.warn("bad values from CMS.cfg");
+        logger.debug("HttpConnFactory: min conns: " + mMinConns);
+        if (mMinConns <= 0) {
+            throw new EBaseException("HttpConnFactory: Invalid minimum connection: " + mMinConns);
+        }
 
-        } else {
+        logger.debug("HttpConnFactory: max conns: " + mMaxConns);
+        if (mMaxConns <= 0) {
+            throw new EBaseException("HttpConnFactory: Invalid maximum connection: " + mMaxConns);
+        }
 
-            mMinConns = minConns;
-            mMaxConns = maxConns;
+        if (mMinConns > mMaxConns) {
+            throw new EBaseException("HttpConnFactory: Invalid minimum and maximum connections");
         }
 
         logger.debug("before creating httpconn array");
@@ -126,15 +132,17 @@ public class HttpConnFactory {
 
         try {
             ISocketFactory tFactory = new JssSSLSocketFactory(mNickname, mClientCiphers);
-            PKIClientSocketListener sockListener = new PKIClientSocketListener();
             JssSSLSocketFactory factory = (JssSSLSocketFactory) tFactory;
-            factory.addSocketListener(sockListener);
+            factory.addSocketListener(engine.getClientSocketListener());
 
             if (mTimeout == 0) {
                 retConn = new HttpConnection(mDest, tFactory);
             } else {
                 retConn = new HttpConnection(mDest, tFactory, mTimeout);
             }
+
+            retConn.setCMSEngine(engine);
+            retConn.init();
 
         } catch (Exception e) {
             String message = "Unable to create HTTP connection: " + e.getMessage();

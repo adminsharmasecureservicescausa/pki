@@ -17,6 +17,7 @@
 // --- END COPYRIGHT BLOCK ---
 package org.dogtagpki.server;
 
+import java.math.BigInteger;
 import java.net.InetAddress;
 import java.security.Principal;
 import java.security.cert.Certificate;
@@ -39,16 +40,17 @@ import org.slf4j.LoggerFactory;
 import com.netscape.certsrv.logging.SignedAuditEvent;
 import com.netscape.certsrv.logging.event.AccessSessionEstablishEvent;
 import com.netscape.certsrv.logging.event.AccessSessionTerminatedEvent;
-import com.netscape.cms.logging.SignedAuditLogger;
-import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.apps.CMSEngine;
+import com.netscape.cmscore.logging.Auditor;
 
 public class PKIServerSocketListener implements SSLSocketListener {
 
     private static Logger logger = LoggerFactory.getLogger(PKIServerSocketListener.class);
-    private static SignedAuditLogger signedAuditLogger = SignedAuditLogger.getLogger();
 
     private static final String defaultUnknown = "--";
+
+    protected CMSEngine engine;
+
     /**
      * The socketInfos map is a storage for socket information that may not be available
      * after the socket has been closed such as client IP address and subject ID. The
@@ -58,16 +60,29 @@ public class PKIServerSocketListener implements SSLSocketListener {
      */
     Map<SSLSocket,Map<String,Object>> socketInfos = new WeakHashMap<>();
 
+    public PKIServerSocketListener() {
+    }
+
+    public CMSEngine getCMSEngine() {
+        return engine;
+    }
+
+    public void setCMSEngine(CMSEngine engine) {
+        this.engine = engine;
+    }
+
     @Override
     public void alertReceived(SSLAlertEvent event) {
-        CMSEngine cms = CMS.getCMSEngine();
-        if(cms == null || cms.isInRunningState() == false) {
+
+        if (engine == null || engine.isInRunningState() == false) {
             return;
         }
 
+        Auditor auditor = engine.getAuditor();
+
         try {
             SSLSocket socket = event.getSocket();
-            JSSEngine engine = event.getEngine();
+            JSSEngine sslEngine = event.getEngine();
 
             InetAddress clientAddress = null;
             InetAddress serverAddress = null;
@@ -79,6 +94,8 @@ public class PKIServerSocketListener implements SSLSocketListener {
             String clientIP = defaultUnknown;
             String serverIP = defaultUnknown;
             String subjectID = defaultUnknown;
+            String certID = defaultUnknown;
+            String issuerID = defaultUnknown;
             String hostname = defaultUnknown;
             SSLSecurityStatus status = null;
 
@@ -90,18 +107,32 @@ public class PKIServerSocketListener implements SSLSocketListener {
 
                 status = socket.getStatus();
                 X509Certificate peerCertificate = status.getPeerCertificate();
-                Principal subjectDN = peerCertificate == null ? null : peerCertificate.getSubjectDN();
-                subjectID = subjectDN == null ? "" : subjectDN.toString();
+                if (peerCertificate != null){
+                    Principal subjectDN = peerCertificate.getSubjectDN();
+                    subjectID = subjectDN == null ? "" : subjectDN.toString();
+                    BigInteger serial = peerCertificate.getSerialNumber();
+                    certID = serial == null ? "" : serial.toString();
+                    Principal issuerDN = peerCertificate.getIssuerDN();
+                    issuerID = issuerDN == null ? "" : issuerDN.toString();
+                }
             } else {
-                if(engine != null) {
-                    JSSSession session = engine.getSession();
+                if(sslEngine != null) {
+                    JSSSession session = sslEngine.getSession();
                     if(session != null) {
                         Certificate[] certs = session.getPeerCertificates();
                         if(certs != null) {
                             X509Certificate cert = (X509Certificate) certs[0];
                             if(cert != null) {
                                 subjectID = cert.getSubjectDN().toString();
+                                certID = cert.getSerialNumber().toString();
+                                issuerID = cert.getIssuerDN().toString();
                             }
+                        }
+                        if(session.getRemoteAddr() != null) {
+                            clientIP = session.getRemoteAddr();
+                        }
+                        if(session.getLocalAddr() != null) {
+                            serverIP = session.getLocalAddr();
                         }
                     }
                 }
@@ -114,13 +145,16 @@ public class PKIServerSocketListener implements SSLSocketListener {
             logger.debug("- client: " + clientIP);
             logger.debug("- server: " + serverIP);
             logger.debug("- subject: " + subjectID);
+            logger.debug("- serial: " + certID);
+            logger.debug("- issuer: " + issuerID);
 
-            signedAuditLogger.log(AccessSessionTerminatedEvent.createEvent(
+            auditor.log(AccessSessionTerminatedEvent.createEvent(
                     clientIP,
                     serverIP,
                     subjectID,
+                    certID,
+                    issuerID,
                     reason));
-
         } catch (Exception e) {
             logger.error("PKIServerSocketListener: " + e.getMessage(), e);
         }
@@ -128,13 +162,16 @@ public class PKIServerSocketListener implements SSLSocketListener {
 
     @Override
     public void alertSent(SSLAlertEvent event) {
-        CMSEngine cms = CMS.getCMSEngine();
-        if(cms == null || cms.isInRunningState() == false) {
+
+        if (engine == null || engine.isInRunningState() == false) {
             return;
         }
+
+        Auditor auditor = engine.getAuditor();
+
         try {
             SSLSocket socket = event.getSocket();
-            JSSEngine engine = event.getEngine();
+            JSSEngine sslEngine = event.getEngine();
 
             int description = event.getDescription();
             String reason = "serverAlertSent: " + SSLAlertDescription.valueOf(description).toString();
@@ -143,6 +180,8 @@ public class PKIServerSocketListener implements SSLSocketListener {
             String clientIP = defaultUnknown;
             String serverIP = defaultUnknown;
             String subjectID = defaultUnknown;
+            String certID = defaultUnknown;
+            String issuerID = defaultUnknown;
 
             InetAddress clientAddress =  null;
             InetAddress serverAddress = null;
@@ -150,28 +189,40 @@ public class PKIServerSocketListener implements SSLSocketListener {
             if (description == SSLAlertDescription.CLOSE_NOTIFY.getID()) {
 
                 // get socket info from socketInfos map since socket has been closed
-            if(socket != null) {
-                Map<String,Object> info = socketInfos.get(socket);
-                clientIP = (String)info.get("clientIP");
-                serverIP = (String)info.get("serverIP");
-                subjectID = (String)info.get("subjectID");
-            } else {
-                if(engine != null) {
-                    JSSSession session = engine.getSession();
-                    if(session != null) {
-                        Certificate[] certs = session.getPeerCertificates();
-                        if(certs != null) {
-                             X509Certificate cert = (X509Certificate) certs[0];
-                             subjectID = cert.getSubjectDN().toString();
+                if(socket != null) {
+                    Map<String,Object> info = socketInfos.get(socket);
+                    clientIP = (String)info.get("clientIP");
+                    serverIP = (String)info.get("serverIP");
+                    subjectID = (String)info.get("subjectID");
+                    certID = (String)info.get("certID");
+                    issuerID = (String)info.get("issuerID");
+                } else {
+                    if(sslEngine != null) {
+                        JSSSession session = sslEngine.getSession();
+                        if(session != null) {
+                            Certificate[] certs = session.getPeerCertificates();
+                            if(certs != null) {
+                                X509Certificate cert = (X509Certificate) certs[0];
+                                subjectID = cert.getSubjectDN().toString();
+                                certID = cert.getSerialNumber().toString();
+                                issuerID = cert.getIssuerDN().toString();
+                            }
+                            if(session.getRemoteAddr() != null) {
+                                clientIP = session.getRemoteAddr();
+                            }
+                            if(session.getLocalAddr() != null) {
+                                serverIP = session.getLocalAddr();
+                            }
                         }
                     }
                 }
-            }
 
-            auditEvent = AccessSessionTerminatedEvent.createEvent(
+                auditEvent = AccessSessionTerminatedEvent.createEvent(
                     clientIP,
                     serverIP,
                     subjectID,
+                    certID,
+                    issuerID,
                     reason);
 
             } else {
@@ -184,19 +235,32 @@ public class PKIServerSocketListener implements SSLSocketListener {
 
                     SSLSecurityStatus status = socket.getStatus();
                     X509Certificate peerCertificate = status.getPeerCertificate();
-                    Principal subjectDN = peerCertificate == null ? null : peerCertificate.getSubjectDN();
-                    subjectID = subjectDN == null ? "" : subjectDN.toString();
-
+                    if (peerCertificate != null) {
+                        Principal subjectDN = peerCertificate.getSubjectDN();
+                        subjectID = subjectDN == null ? "" : subjectDN.toString();
+                        BigInteger serial = peerCertificate.getSerialNumber();
+                        certID = serial == null ? "" : serial.toString();
+                        Principal issuerDN = peerCertificate.getIssuerDN();
+                        issuerID = issuerDN == null ? "" : issuerDN.toString();
+                    }
                } else {
-                   if(engine != null) {
-                        JSSSession session = engine.getSession();
+                   if(sslEngine != null) {
+                        JSSSession session = sslEngine.getSession();
                         if(session != null) {
                             Certificate[] certs = session.getPeerCertificates();
                             if(certs != null) {
                                  X509Certificate cert = (X509Certificate) certs[0];
                                  if(cert != null) {
                                      subjectID = cert.getSubjectDN().toString();
+                                     certID = cert.getSerialNumber().toString();
+                                     issuerID = cert.getIssuerDN().toString();
                                  }
+                            }
+                            if(session.getRemoteAddr() != null) {
+                                clientIP = session.getRemoteAddr();
+                            }
+                            if(session.getLocalAddr() != null) {
+                                serverIP = session.getLocalAddr();
                             }
                         }
                     }
@@ -206,6 +270,8 @@ public class PKIServerSocketListener implements SSLSocketListener {
                         clientIP,
                         serverIP,
                         subjectID,
+                        certID,
+                        issuerID,
                         reason);
             }
 
@@ -214,8 +280,10 @@ public class PKIServerSocketListener implements SSLSocketListener {
             logger.debug("- client: " + clientIP);
             logger.debug("- server: " + serverIP);
             logger.debug("- subject: " + subjectID);
+            logger.debug("- serial: " + certID);
+            logger.debug("- issuer: " + issuerID);
 
-            signedAuditLogger.log(auditEvent);
+            auditor.log(auditEvent);
 
         } catch (Exception e) {
             logger.error("PKIServerSocketListener: " + e.getMessage(), e);
@@ -224,13 +292,16 @@ public class PKIServerSocketListener implements SSLSocketListener {
 
     @Override
     public void handshakeCompleted(SSLHandshakeCompletedEvent event) {
-        CMSEngine cms = CMS.getCMSEngine();
-        if(cms == null || cms.isInRunningState() == false) {
+
+        if (engine == null || engine.isInRunningState() == false) {
             return;
         }
+
+        Auditor auditor = engine.getAuditor();
+
         try {
             SSLSocket socket = event.getSocket();
-            JSSEngine engine = event.getEngine();
+            JSSEngine sslEngine = event.getEngine();
 
             InetAddress clientAddress = null;
             InetAddress serverAddress = null;
@@ -240,6 +311,10 @@ public class PKIServerSocketListener implements SSLSocketListener {
             X509Certificate peerCertificate = null;
             Principal subjectDN = null;
             String subjectID = defaultUnknown;
+            BigInteger serial = null;
+            String certID = defaultUnknown;
+            Principal issuerDN = null;
+            String issuerID = defaultUnknown;
 
             if(socket != null) {
                 clientAddress = socket.getInetAddress();
@@ -249,25 +324,44 @@ public class PKIServerSocketListener implements SSLSocketListener {
 
                 status = socket.getStatus();
                 peerCertificate = status.getPeerCertificate();
-                subjectDN = peerCertificate == null ? null : peerCertificate.getSubjectDN();
-                subjectID = subjectDN == null ? "" : subjectDN.toString();
+                if (peerCertificate != null) {
+                    subjectDN = peerCertificate.getSubjectDN();
+                    subjectID = subjectDN == null ? "" : subjectDN.toString();
+                    serial = peerCertificate.getSerialNumber();
+                    certID = serial == null ? "" : serial.toString();
+                    issuerDN = peerCertificate.getIssuerDN();
+                    issuerID = issuerDN == null ? "" : issuerDN.toString();
+                }
                 // store socket info in socketInfos map
                 Map<String,Object> info = new HashMap<>();
                 info.put("clientIP", clientIP);
                 info.put("serverIP", serverIP);
                 info.put("subjectID", subjectID);
+                info.put("certID", certID);
+                info.put("issuerID", issuerID);
                 socketInfos.put(socket, info);
             } else {
-                if(engine != null) {
-                    JSSSession session = engine.getSession();
+                if(sslEngine != null) {
+                    JSSSession session = sslEngine.getSession();
                     if(session != null) {
                         Certificate[] certs = session.getPeerCertificates();
                         if(certs != null) {
                             X509Certificate cert = (X509Certificate) certs[0];
                             if(cert != null) {
-                                subjectID = cert.getSubjectDN().toString();
+                                subjectDN = cert.getSubjectDN();
+                                subjectID = subjectDN == null ? "" : subjectDN.toString();
+                                serial = cert.getSerialNumber();
+                                certID = serial == null ? "" : serial.toString();
+                                issuerDN = cert.getIssuerDN();
+                                issuerID = issuerDN == null ? "" : issuerDN.toString();
                             }
                         }
+                    }
+                    if(session.getRemoteAddr() != null) {
+                        clientIP = session.getRemoteAddr();
+                    }
+                    if(session.getLocalAddr() != null) {
+                        serverIP = session.getLocalAddr();
                     }
                 }
             }
@@ -275,11 +369,15 @@ public class PKIServerSocketListener implements SSLSocketListener {
             logger.debug("- client: " + clientIP);
             logger.debug("- server: " + serverIP);
             logger.debug("- subject: " + subjectID);
+            logger.debug("- serial: " + certID);
+            logger.debug("- issuer: " + issuerID);
 
-            signedAuditLogger.log(AccessSessionEstablishEvent.createSuccessEvent(
+            auditor.log(AccessSessionEstablishEvent.createSuccessEvent(
                     clientIP,
                     serverIP,
-                    subjectID));
+                    subjectID,
+                    certID,
+                    issuerID));
         } catch (Exception e) {
             logger.error("PKIServerSocketListener: " + e.getMessage(), e);
         }

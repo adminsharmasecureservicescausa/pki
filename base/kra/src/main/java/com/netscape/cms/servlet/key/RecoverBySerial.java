@@ -26,6 +26,8 @@ import java.util.Vector;
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
 import javax.servlet.ServletOutputStream;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
@@ -39,9 +41,8 @@ import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 import com.netscape.certsrv.authorization.EAuthzAccessDenied;
 import com.netscape.certsrv.authorization.EAuthzException;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
 import com.netscape.certsrv.base.SessionContext;
-import com.netscape.certsrv.dbs.EDBRecordNotFoundException;
+import com.netscape.certsrv.dbs.DBRecordNotFoundException;
 import com.netscape.certsrv.dbs.keydb.KeyId;
 import com.netscape.certsrv.security.Credential;
 import com.netscape.cms.servlet.base.CMSServlet;
@@ -57,9 +58,20 @@ import com.netscape.kra.KeyRecoveryAuthority;
 
 /**
  * A class representing a recoverBySerial servlet.
- *
- * @version $Revision$, $Date$
  */
+@WebServlet(
+        name = "kraKRARecoverBySerial",
+        urlPatterns = "/agent/kra/recoverBySerial",
+        initParams = {
+                @WebInitParam(name="GetClientCert", value="true"),
+                @WebInitParam(name="AuthzMgr",      value="BasicAclAuthz"),
+                @WebInitParam(name="authority",     value="kra"),
+                @WebInitParam(name="templatePath",  value="/agent/kra/recoverBySerial.template"),
+                @WebInitParam(name="ID",            value="kraKRARecoverBySerial"),
+                @WebInitParam(name="AuthMgr",       value="certUserDBAuthMgr"),
+                @WebInitParam(name="resourceID",    value="certServer.kra.key")
+        }
+)
 public class RecoverBySerial extends CMSServlet {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(RecoverBySerial.class);
@@ -104,9 +116,10 @@ public class RecoverBySerial extends CMSServlet {
     @Override
     public void init(ServletConfig sc) throws ServletException {
         super.init(sc);
-        mFormPath = "/" + mAuthority.getId() + "/" + TPL_FILE;
-        mService = (KeyRecoveryAuthority) mAuthority;
-        repo = ((KeyRecoveryAuthority) mAuthority).getKeyRepository();
+        mFormPath = "/kra/" + TPL_FILE;
+        KRAEngine engine = KRAEngine.getInstance();
+        mService = engine.getKRA();
+        repo = engine.getKeyRepository();
 
         mTemplates.remove(CMSRequest.SUCCESS);
         if (mOutputTemplatePath != null)
@@ -193,7 +206,7 @@ public class RecoverBySerial extends CMSServlet {
             KeyRecord rec = null;
             try {
                 rec = repo.readKeyRecord(keyId.toBigInteger());
-            } catch (EDBRecordNotFoundException e) {
+            } catch (DBRecordNotFoundException e) {
                 header.addStringValue(OUT_ERROR, "serialNumber not found");
                 return;
             }
@@ -285,7 +298,7 @@ public class RecoverBySerial extends CMSServlet {
     /**
      * Async Key Recovery - request initiation
      */
-    private void process(IArgBlock header, String seq, String cert,
+    private void process(ArgBlock header, String seq, String cert,
             HttpServletRequest req, String realm) {
 
         // seq is the key id
@@ -298,12 +311,11 @@ public class RecoverBySerial extends CMSServlet {
         if (cert == null || cert.trim().length() == 0) {
             header.addStringValue(OUT_ERROR, "certificate not found");
             return;
-        } else {
-            try {
-                x509cert = Cert.mapCert(cert);
-            } catch (IOException e) {
-                header.addStringValue(OUT_ERROR, e.toString());
-            }
+        }
+        try {
+            x509cert = Cert.mapCert(cert);
+        } catch (IOException e) {
+            header.addStringValue(OUT_ERROR, e.toString());
         }
         if (x509cert == null) {
             header.addStringValue(OUT_ERROR, "invalid X.509 certificate");
@@ -337,7 +349,7 @@ public class RecoverBySerial extends CMSServlet {
      * Recovers a key. The p12 will be protected by the password
      * provided by the administrator.
      */
-    private byte[] process(IArgBlock header, String seq, String localAgents,
+    private byte[] process(ArgBlock header, String seq, String localAgents,
             String password, String passwordAgain,
             String cert, String delivery, String nickname,
             HttpServletRequest req, Locale locale) {
@@ -359,12 +371,11 @@ public class RecoverBySerial extends CMSServlet {
             // perform recovery
             header.addStringValue(OUT_ERROR, "certificate not found");
             return null;
-        } else {
-            try {
-                x509cert = Cert.mapCert(cert);
-            } catch (IOException e) {
-                header.addStringValue(OUT_ERROR, e.toString());
-            }
+        }
+        try {
+            x509cert = Cert.mapCert(cert);
+        } catch (IOException e) {
+            header.addStringValue(OUT_ERROR, e.toString());
         }
         if (x509cert == null) {
             header.addStringValue(OUT_ERROR, "invalid X.509 certificate");
@@ -406,28 +417,27 @@ public class RecoverBySerial extends CMSServlet {
 
                     waitThread.start();
                     return null;
-                } else {
-                    Vector<Credential> v = new Vector<>();
+                }
+                Vector<Credential> v = new Vector<>();
 
-                    for (int i = 0; i < mService.getNoOfRequiredAgents(); i++) {
-                        String uid = req.getParameter(IN_UID + i);
-                        String pwd = req.getParameter(IN_PWD + i);
+                for (int i = 0; i < mService.getNoOfRequiredAgents(); i++) {
+                    String uid = req.getParameter(IN_UID + i);
+                    String pwd = req.getParameter(IN_PWD + i);
 
-                        if (uid != null && pwd != null && !uid.equals("") &&
-                                !pwd.equals("")) {
-                            v.addElement(new Credential(uid, pwd));
-                        } else {
-                            header.addStringValue(OUT_ERROR, "Uid(s) or password(s) are not provided");
-                            return null;
-                        }
-                    }
-                    if (v.size() != mService.getNoOfRequiredAgents()) {
+                    if (uid != null && pwd != null && !uid.equals("") &&
+                            !pwd.equals("")) {
+                        v.addElement(new Credential(uid, pwd));
+                    } else {
                         header.addStringValue(OUT_ERROR, "Uid(s) or password(s) are not provided");
                         return null;
                     }
-                    creds = new Credential[v.size()];
-                    v.copyInto(creds);
                 }
+                if (v.size() != mService.getNoOfRequiredAgents()) {
+                    header.addStringValue(OUT_ERROR, "Uid(s) or password(s) are not provided");
+                    return null;
+                }
+                creds = new Credential[v.size()];
+                v.copyInto(creds);
 
                 header.addStringValue(OUT_OP,
                         req.getParameter(OUT_OP));
@@ -443,29 +453,28 @@ public class RecoverBySerial extends CMSServlet {
                         delivery, nickname, agent);
 
                 return pkcs12;
-            } else {
-                String recoveryID = req.getParameter("recoveryID");
+            }
+            String recoveryID = req.getParameter("recoveryID");
 
-                if (recoveryID == null || recoveryID.equals("")) {
-                    header.addStringValue(OUT_ERROR, "No recovery ID specified");
-                    return null;
-                }
-                Hashtable<String, Object> params = mService.createRecoveryParams(recoveryID);
-
-                params.put("keyID", req.getParameter(IN_SERIALNO));
-
-                header.addStringValue("recoveryID", recoveryID);
-
-                params.put("agent", agent);
-
-                // new thread to wait for pk12
-                Thread waitThread = new WaitApprovalThread(recoveryID,
-                        seq, password, x509cert, delivery, nickname,
-                        SessionContext.getContext());
-
-                waitThread.start();
+            if (recoveryID == null || recoveryID.equals("")) {
+                header.addStringValue(OUT_ERROR, "No recovery ID specified");
                 return null;
             }
+            Hashtable<String, Object> params = mService.createRecoveryParams(recoveryID);
+
+            params.put("keyID", req.getParameter(IN_SERIALNO));
+
+            header.addStringValue("recoveryID", recoveryID);
+
+            params.put("agent", agent);
+
+            // new thread to wait for pk12
+            Thread waitThread = new WaitApprovalThread(recoveryID,
+                    seq, password, x509cert, delivery, nickname,
+                    SessionContext.getContext());
+
+            waitThread.start();
+            return null;
         } catch (EBaseException e) {
             header.addStringValue(OUT_ERROR, e.toString(locale));
         } catch (Exception e) {

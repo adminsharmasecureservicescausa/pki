@@ -31,9 +31,9 @@ import org.mozilla.jss.netscape.security.util.WrappingParams;
 
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.MetaInfo;
-import com.netscape.certsrv.dbs.IDBObj;
 import com.netscape.certsrv.dbs.keydb.KeyState;
 import com.netscape.cms.servlet.key.KeyRecordParser;
+import com.netscape.cmsutil.crypto.CryptoUtil;
 
 /**
  * A class represents a Key record. It maintains the key
@@ -43,7 +43,7 @@ import com.netscape.cms.servlet.key.KeyRecordParser;
  *
  * @author thomask
  */
-public class KeyRecord implements IDBObj {
+public class KeyRecord extends DBRecord {
 
     private static final long serialVersionUID = -3765000841161998984L;
 
@@ -458,25 +458,65 @@ public class KeyRecord implements IDBObj {
         return realm;
     }
 
+    /**
+     * Sets wrapping parameters for key record metadata.
+     * Backwards compatibility method - calls overloaded version with storageKeyAlg=null.
+     */
     public void setWrappingParams(WrappingParams params, boolean doEncrypt) throws Exception {
+        setWrappingParams(params, doEncrypt, null);
+    }
+
+    /**
+     * Sets wrapping parameters for key record metadata.
+     *
+     * Stores all wrapping/encryption parameters that are present in the params object.
+     * For RSA/EC storage certs, the config typically populates both encryption and wrapping
+     * parameters. For ML-KEM storage certs, only wrapping parameters are relevant (ML-KEM
+     * does not support the allowEncDecrypt_archival encryption path).
+     *
+     * ML-KEM-specific handling:
+     * - Skips sessionKeyWrapAlgorithm (ML-KEM uses encapsulation, not RSA wrapping)
+     * - Skips sessionKeyKeyGenAlgorithm (shared secret is derived via KEM, not generated)
+     *
+     * @param params Wrapping parameters from storage unit
+     * @param doEncrypt Whether encryption was used (vs wrapping) - stored in payloadEncrypted field
+     * @param storageKeyAlg Storage cert public key algorithm (e.g., "RSA", "EC", "ML-KEM-1024")
+     */
+    public void setWrappingParams(WrappingParams params, boolean doEncrypt, String storageKeyAlg) throws Exception {
         if (mMetaInfo == null) {
             mMetaInfo = new MetaInfo();
         }
+
+        // Detect if ML-KEM is used
+        boolean isMLKEM = CryptoUtil.isAlgorithmMLKEM(storageKeyAlg);
+
+        // Record the storage key algorithm for ML-KEM only (to distinguish from RSA/EC)
+        if (isMLKEM && storageKeyAlg != null) {
+            mMetaInfo.set(KeyRecordParser.OUT_STORAGE_KEY_ALGORITHM, storageKeyAlg);
+        }
+
         // set session key parameters
         mMetaInfo.set(KeyRecordParser.OUT_SK_LENGTH, String.valueOf(params.getSkLength()));
         if (params.getSkType() != null) {
             mMetaInfo.set(KeyRecordParser.OUT_SK_TYPE, params.getSkType().toString());
         }
-        if (params.getSkKeyGenAlgorithm() != null) {
+
+        // For ML-KEM, skip sessionKeyKeyGenAlgorithm (key is derived via KEM, not generated)
+        if (!isMLKEM && params.getSkKeyGenAlgorithm() != null) {
             // JSS doesn't have a name map or a functional OID map
             // for now, save the "name"
             mMetaInfo.set(KeyRecordParser.OUT_SK_KEYGEN_ALGORITHM, params.getSkKeyGenAlgorithm().toString());
         }
-        if (params.getSkWrapAlgorithm() != null) {
+
+        // For ML-KEM, skip sessionKeyWrapAlgorithm (uses encapsulation, not wrapping)
+        if (!isMLKEM && params.getSkWrapAlgorithm() != null) {
             mMetaInfo.set(KeyRecordParser.OUT_SK_WRAP_ALGORITHM, params.getSkWrapAlgorithm().toString());
         }
 
         // set payload parameters
+        // Store all payload parameters that are present in params.
+        // For RSA/EC: both encryption and wrapping params are set from config
+        // For ML-KEM: only wrapping params are relevant (no encryption path supported)
         if (params.getPayloadEncryptionAlgorithm() != null) {
             EncryptionAlgorithm encrypt = params.getPayloadEncryptionAlgorithm();
             try {
@@ -530,10 +570,11 @@ public class KeyRecord implements IDBObj {
         data = mMetaInfo.get(KeyRecordParser.OUT_PL_WRAP_ALGORITHM);
         if (data != null) params.setPayloadWrapAlgorithm(data.toString());
 
+        // Only set encryption algorithm if present (only stored when doEncrypt=true)
         if (mMetaInfo.get(KeyRecordParser.OUT_PL_ENCRYPTION_OID) != null) {
             String oidString = mMetaInfo.get(KeyRecordParser.OUT_PL_ENCRYPTION_OID).toString();
             params.setPayloadEncryptionAlgorithm(EncryptionAlgorithm.fromOID(new OBJECT_IDENTIFIER(oidString)));
-        } else {
+        } else if (mMetaInfo.get(KeyRecordParser.OUT_PL_ENCRYPTION_ALGORITHM) != null) {
             params.setPayloadEncryptionAlgorithm(
                 mMetaInfo.get(KeyRecordParser.OUT_PL_ENCRYPTION_ALGORITHM).toString(),
                 mMetaInfo.get(KeyRecordParser.OUT_PL_ENCRYPTION_MODE).toString(),

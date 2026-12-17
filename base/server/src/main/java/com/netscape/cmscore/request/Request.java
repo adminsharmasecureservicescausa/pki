@@ -179,6 +179,10 @@ public class Request {
     public static final String NETKEY_ATTR_USERID = "USERID";
     public static final String NETKEY_ATTR_DRMTRANS_DES_KEY = "drm_trans_desKey";
     public static final String NETKEY_ATTR_ARCHIVE_FLAG = "archive";
+    public static final String NETKEY_ATTR_DRMTRANS_AES_KEY = "drm_trans_aesKey";
+    public static final String NETKEY_ATTR_SSKEYGEN_AES_KEY_WRAP_ALG = "drm_aes_wrapAlg";
+
+
     public static final String NETKEY_ATTR_SERVERSIDE_MUSCLE_FLAG = "serverSideMuscle";
     public static final String NETKEY_ATTR_ENC_PRIVKEY_FLAG = "encryptPrivKey";
     public static final String NETKEY_ATTR_USER_CERT = "cert";
@@ -1039,5 +1043,23 @@ public class Request {
 
     public void setRealm(String realm) {
         this.realm = realm;
+    }
+
+    public void printContent() {
+
+        String method = "Request.printContent: ";
+        logger.debug(method + "Content of request: ");
+
+        Enumeration<String> ereq = getExtDataKeys();
+        while (ereq.hasMoreElements()) {
+            String reqKey = ereq.nextElement();
+            String reqVal = getExtDataInString(reqKey);
+
+            if (reqVal != null) {
+                logger.debug("  req entry - " + reqKey + ": " + reqVal);
+            } else {
+                logger.debug("  req entry - " + reqKey + ": no value");
+            }
+        }
     }
 }

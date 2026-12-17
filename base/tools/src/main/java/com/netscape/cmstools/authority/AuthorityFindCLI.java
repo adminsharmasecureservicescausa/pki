@@ -1,16 +1,18 @@
 package com.netscape.cmstools.authority;
 
-import java.util.List;
+import java.util.Collection;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
-import org.dogtagpki.cli.CommandCLI;
 
 import com.netscape.certsrv.authority.AuthorityClient;
 import com.netscape.certsrv.authority.AuthorityData;
+import com.netscape.certsrv.client.PKIClient;
+import com.netscape.certsrv.client.SubsystemClient;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
-public class AuthorityFindCLI extends CommandCLI {
+public class AuthorityFindCLI extends SubsystemCommandCLI {
 
     public AuthorityCLI authorityCLI;
 
@@ -26,6 +28,9 @@ public class AuthorityFindCLI extends CommandCLI {
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
+
         Option option = new Option(null, "id", true, "Authority ID");
         option.setArgName("ID");
         options.addOption(option);
@@ -54,8 +59,10 @@ public class AuthorityFindCLI extends CommandCLI {
         MainCLI mainCLI = (MainCLI) getRoot();
         mainCLI.init();
 
-        AuthorityClient authorityClient = authorityCLI.getAuthorityClient();
-        List<AuthorityData> datas = authorityClient.findCAs(id, parentID, dn, issuerDN);
+        PKIClient client = getPKIClient();
+        SubsystemClient subsystemClient = getSubsystemClient(client);
+        AuthorityClient authorityClient = new AuthorityClient(subsystemClient);
+        Collection<AuthorityData> datas = authorityClient.findCAs(id, parentID, dn, issuerDN);
 
         MainCLI.printMessage(datas.size() + " entries matched");
         if (datas.size() == 0) return;

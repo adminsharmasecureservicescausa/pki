@@ -39,15 +39,13 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import org.apache.commons.io.filefilter.RegexFileFilter;
-import org.dogtagpki.server.ca.CAEngine;
-import org.dogtagpki.server.ca.CAEngineConfig;
 import org.mozilla.jss.netscape.security.util.Utils;
 import org.mozilla.jss.util.Base64OutputStream;
 
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.IExtendedPluginInfo;
-import com.netscape.certsrv.ldap.ELdapException;
-import com.netscape.certsrv.publish.ILdapPublisher;
+import com.netscape.certsrv.dbs.DBException;
+import com.netscape.certsrv.publish.Publisher;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ConfigStore;
 
@@ -56,10 +54,10 @@ import netscape.ldap.LDAPConnection;
 /**
  * This publisher writes certificate and CRL into
  * a directory.
- *
- * @version $Revision$, $Date$
  */
-public class FileBasedPublisher implements ILdapPublisher, IExtendedPluginInfo {
+public class FileBasedPublisher
+        extends Publisher
+        implements IExtendedPluginInfo {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(FileBasedPublisher.class);
 
@@ -214,9 +212,6 @@ public class FileBasedPublisher implements ILdapPublisher, IExtendedPluginInfo {
     @Override
     public void init(ConfigStore config) {
 
-        CAEngine engine = CAEngine.getInstance();
-        CAEngineConfig cs = engine.getConfig();
-
         mConfig = config;
         String dir = null;
 
@@ -247,17 +242,11 @@ public class FileBasedPublisher implements ILdapPublisher, IExtendedPluginInfo {
             mDir = dir;
         } else {
             // maybe it is relative path
-            String mInstanceRoot = null;
+            String instanceDir = CMS.getInstanceDir();
 
-            try {
-                mInstanceRoot = cs.getInstanceDir();
-            } catch (Exception e) {
-                throw new RuntimeException("Invalid Instance Dir " + e);
-            }
-            dirCheck = new File(mInstanceRoot +
-                        File.separator + dir);
+            dirCheck = new File(instanceDir + File.separator + dir);
             if (dirCheck.isDirectory()) {
-                mDir = mInstanceRoot + File.separator + dir;
+                mDir = instanceDir + File.separator + dir;
             } else {
                 throw new RuntimeException("Invalid Directory " + dir);
             }
@@ -330,7 +319,7 @@ public class FileBasedPublisher implements ILdapPublisher, IExtendedPluginInfo {
      */
     @Override
     public void publish(LDAPConnection conn, String dn, Object object)
-            throws ELdapException {
+            throws DBException {
         logger.debug("FileBasedPublisher: publish");
 
         try {
@@ -578,7 +567,7 @@ public class FileBasedPublisher implements ILdapPublisher, IExtendedPluginInfo {
      */
     @Override
     public void unpublish(LDAPConnection conn, String dn, Object object)
-            throws ELdapException {
+            throws DBException {
         logger.debug("FileBasedPublisher: unpublish");
         String name = mDir + File.separator;
         String fileName;

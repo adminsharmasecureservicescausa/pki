@@ -26,7 +26,6 @@ import com.netscape.certsrv.system.SecurityDomainClient;
 import com.netscape.certsrv.system.SecurityDomainHost;
 import com.netscape.certsrv.system.SecurityDomainSubsystem;
 import com.netscape.cmstools.cli.MainCLI;
-import com.netscape.cmstools.cli.SubsystemCLI;
 
 /**
  * @author Endi S. Dewata
@@ -41,6 +40,7 @@ public class SecurityDomainCLI extends CLI {
         this.mainCLI = mainCLI;
 
         addModule(new SecurityDomainJoinCLI(this));
+        addModule(new SecurityDomainLeaveCLI(this));
         addModule(new SecurityDomainShowCLI(this));
 
         addModule(new SecurityDomainHostCLI(this));
@@ -48,12 +48,8 @@ public class SecurityDomainCLI extends CLI {
 
     @Override
     public String getFullName() {
-        if (parent instanceof MainCLI) {
-            // do not include MainCLI's name
-            return name;
-        } else {
-            return parent.getFullName() + "-" + name;
-        }
+        // do not include MainCLI's name
+        return parent instanceof MainCLI ? name : parent.getFullName() + "-" + name;
     }
 
     @Override
@@ -61,23 +57,11 @@ public class SecurityDomainCLI extends CLI {
         return "pki-securitydomain";
     }
 
-    public SecurityDomainClient getSecurityDomainClient() throws Exception {
+    public SecurityDomainClient getSecurityDomainClient(PKIClient client) throws Exception {
 
         if (securityDomainClient != null) return securityDomainClient;
 
-        PKIClient client = getClient();
-
-        // determine the subsystem
-        String subsystem;
-        if (parent instanceof SubsystemCLI) {
-            SubsystemCLI subsystemCLI = (SubsystemCLI)parent;
-            subsystem = subsystemCLI.getName();
-        } else {
-            subsystem = "ca";
-        }
-
-        // create new security domain client
-        securityDomainClient = new SecurityDomainClient(client, subsystem);
+        securityDomainClient = new SecurityDomainClient(client, "ca");
 
         return securityDomainClient;
     }

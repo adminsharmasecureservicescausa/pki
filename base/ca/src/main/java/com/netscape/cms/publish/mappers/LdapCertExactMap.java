@@ -25,9 +25,9 @@ import org.mozilla.jss.netscape.security.x509.X509CRLImpl;
 
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.IExtendedPluginInfo;
-import com.netscape.certsrv.ldap.ELdapException;
+import com.netscape.certsrv.dbs.DBException;
 import com.netscape.certsrv.ldap.ELdapServerDownException;
-import com.netscape.certsrv.publish.ILdapMapper;
+import com.netscape.certsrv.publish.Mapper;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.request.Request;
@@ -41,10 +41,8 @@ import netscape.ldap.LDAPv3;
 /**
  * Maps a X509 certificate to a LDAP entry by using the subject name
  * of the certificate as the LDAP entry DN.
- *
- * @version $Revision$, $Date$
  */
-public class LdapCertExactMap implements ILdapMapper, IExtendedPluginInfo {
+public class LdapCertExactMap extends Mapper implements IExtendedPluginInfo {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(LdapCertExactMap.class);
     protected ConfigStore mConfig;
@@ -115,7 +113,7 @@ public class LdapCertExactMap implements ILdapMapper, IExtendedPluginInfo {
     @Override
     public String
             map(LDAPConnection conn, Object obj)
-                    throws ELdapException {
+                    throws DBException {
         if (conn == null)
             return null;
 
@@ -162,21 +160,20 @@ public class LdapCertExactMap implements ILdapMapper, IExtendedPluginInfo {
                 // "DSA is unavailable" which confuses with DSA PKI.
                 logger.error(CMS.getLogMessage("PUBLISH_NO_LDAP_SERVER"), e);
                 throw new ELdapServerDownException(CMS.getUserMessage("CMS_LDAP_SERVER_UNAVAILABLE", conn.getHost(), "" + conn.getPort()), e);
-            } else {
-                logger.error(CMS.getLogMessage("PUBLISH_DN_MAP_EXCEPTION", e.toString()), e);
-                throw new ELdapException(CMS.getUserMessage("CMS_LDAP_NO_MATCH_FOUND", e.toString()), e);
             }
+            logger.error(CMS.getLogMessage("PUBLISH_DN_MAP_EXCEPTION", e.toString()), e);
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_NO_MATCH_FOUND", e.toString()), e);
         }
 
         /*
          catch (IOException e) {
          logger.error(CMS.getLogMessage("PUBLISH_CANT_GET_SUBJECT", e.toString()), e);
-         throw new ELdapException(
+         throw new DBException(
          LdapResources.GET_CERT_SUBJECT_DN_FAILED, e);
          }
          catch (CertificateEncodingException e) {
          logger.error(CMS.getLogMessage("PUBLISH_CANT_DECODE_CERT", e.toString()), e);
-         throw new ELdapException(
+         throw new DBException(
          LdapResources.GET_DER_ENCODED_CERT_FAILED, e);
          }
          */
@@ -184,7 +181,7 @@ public class LdapCertExactMap implements ILdapMapper, IExtendedPluginInfo {
 
     @Override
     public String map(LDAPConnection conn, Request req, Object obj)
-            throws ELdapException {
+            throws DBException {
         return map(conn, obj);
     }
 }

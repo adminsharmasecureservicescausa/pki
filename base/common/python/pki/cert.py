@@ -19,15 +19,13 @@
 #     Abhishek Koneru <akoneru@redhat.com>
 #     Ade Lee <alee@redhat.com>
 
-from __future__ import absolute_import
-from __future__ import print_function
 import copy
+import inspect
 import json
 import logging
 
-from six import iteritems
-
 import pki
+import pki.ca
 import pki.client as client
 import pki.encoder as encoder
 import pki.profile as profile
@@ -35,7 +33,7 @@ import pki.profile as profile
 logger = logging.getLogger(__name__)
 
 
-class CertData(object):
+class CertData:
     """
     Class containing certificate data as returned from getCert()
     """
@@ -79,7 +77,7 @@ class CertData(object):
         """ Return CertData object from JSON dict """
         cert_data = cls()
 
-        for k, v in iteritems(attr_list):
+        for k, v in attr_list.items():
             if k in CertData.json_attribute_names:
                 setattr(cert_data, CertData.json_attribute_names[k], v)
             else:
@@ -88,7 +86,7 @@ class CertData(object):
         return cert_data
 
 
-class CertDataInfo(object):
+class CertDataInfo:
     """
     Class containing information contained in a CertRecord on the CA.
     This data is returned when searching/listing certificate records.
@@ -98,6 +96,7 @@ class CertDataInfo(object):
         'id': 'serial_number', 'SubjectDN': 'subject_dn', 'Status': 'status',
         'Type': 'type', 'Version': 'version', 'KeyLength': 'key_length',
         'KeyAlgorithmOID': 'key_algorithm_oid',
+        'IssuerDN': 'issuer_dn',
         'NotValidBefore': 'not_valid_before',
         'NotValidAfter': 'not_valid_after', 'IssuedOn': 'issued_on',
         'IssuedBy': 'issued_by'}
@@ -106,6 +105,7 @@ class CertDataInfo(object):
         """ Constructor """
         self.serial_number = None
         self.subject_dn = None
+        self.issuer_dn = None
         self.status = None
         self.type = None
         self.version = None
@@ -131,7 +131,7 @@ class CertDataInfo(object):
     def from_json(cls, attr_list):
         """ Return CertDataInfo object from JSON dict """
         cert_data_info = cls()
-        for k, v in iteritems(attr_list):
+        for k, v in attr_list.items():
             if k in CertDataInfo.json_attribute_names:
                 setattr(cert_data_info,
                         CertDataInfo.json_attribute_names[k], v)
@@ -141,7 +141,7 @@ class CertDataInfo(object):
         return cert_data_info
 
 
-class CertDataInfoCollection(object):
+class CertDataInfoCollection:
     """
     Class containing list of CertDataInfo objects and their respective link
     objects.
@@ -171,7 +171,7 @@ class CertDataInfoCollection(object):
         return ret
 
 
-class CertRequestInfo(object):
+class CertRequestInfo:
     """
        An object of this class stores represents a
        certificate request.
@@ -210,21 +210,28 @@ class CertRequestInfo(object):
     def from_json(cls, attr_list):
         cert_request_info = cls()
 
-        for k, v in iteritems(attr_list):
+        for k, v in attr_list.items():
             if k in CertRequestInfo.json_attribute_names:
                 setattr(cert_request_info,
                         CertRequestInfo.json_attribute_names[k], v)
             else:
                 setattr(cert_request_info, k, v)
 
-        cert_request_info.request_id = \
-            str(cert_request_info.request_url)[(str(
-                cert_request_info.request_url).rfind("/") + 1):]
+        if cert_request_info.request_url:
+            cert_request_info.request_id = \
+                str(cert_request_info.request_url)[(str(
+                    cert_request_info.request_url).rfind("/") + 1):]
+        else:
+            if attr_list.get('requestID').startswith('0x'):
+                cert_request_info.request_id = str(
+                    int(attr_list.get('requestID'), 16))
+            else:
+                cert_request_info.request_id = attr_list.get('requestID')
 
         return cert_request_info
 
 
-class CertRequestStatus(object):
+class CertRequestStatus:
     """
     Class containing valid cert statuses.
     """
@@ -235,7 +242,7 @@ class CertRequestStatus(object):
     COMPLETE = "complete"
 
 
-class CertEnrollmentResult(object):
+class CertEnrollmentResult:
     """
     Class containing results of an enrollment request.
 
@@ -252,7 +259,7 @@ class CertEnrollmentResult(object):
         self.cert = cert
 
 
-class CertRequestInfoCollection(object):
+class CertRequestInfoCollection:
     """
     Class containing list of CertRequestInfo objects.
     This data is returned when listing certificate request records in the CA.
@@ -281,7 +288,7 @@ class CertRequestInfoCollection(object):
         return ret
 
 
-class CertSearchRequest(object):
+class CertSearchRequest:
     """
         An object of this class is used to store the search parameters
         and send them to server.
@@ -296,6 +303,7 @@ class CertSearchRequest(object):
                      'revoked_on_from': 'revokedOnFrom',
                      'revoked_on_to': 'revokedOnTo',
                      'revocation_reason': 'revocationReason',
+                     'issuer_dn': 'issuerDN',
                      'issued_by': 'issuedBy', 'issued_on_from': 'issuedOnFrom',
                      'issued_on_to': 'issuedOnTo',
                      'valid_not_before_from': 'validNotBeforeFrom',
@@ -317,7 +325,7 @@ class CertSearchRequest(object):
         if len(cert_search_params) == 0:
             setattr(self, 'serialNumberRangeInUse', True)
 
-        for param, value in iteritems(cert_search_params):
+        for param, value in cert_search_params.items():
             if param not in CertSearchRequest.search_params:
                 raise ValueError('Invalid search parameter: ' + param)
 
@@ -333,6 +341,9 @@ class CertSearchRequest(object):
                 setattr(self, 'subjectInUse', True)
 
             if param == 'status':
+                setattr(self, CertSearchRequest.search_params[param], value)
+
+            if param == 'issuer_dn':
                 setattr(self, CertSearchRequest.search_params[param], value)
 
             if param == 'revoked_by':
@@ -378,7 +389,7 @@ class CertSearchRequest(object):
                 setattr(self, 'certTypeInUse', True)
 
 
-class CertRevokeRequest(object):
+class CertRevokeRequest:
     """
         An object of this class encapsulates all the
         parameters required for revoking a certificate.
@@ -412,7 +423,7 @@ class CertRevokeRequest(object):
             setattr(self, "Comments", comments)
 
 
-class CertEnrollmentRequest(object):
+class CertEnrollmentRequest:
     """
     This class encapsulates the parameters required for a certificate
      enrollment request.
@@ -480,7 +491,7 @@ class CertEnrollmentRequest(object):
 
         enroll_request = cls()
 
-        for k, v in iteritems(attr_list):
+        for k, v in attr_list.items():
             if k not in ['Input', 'Output']:
                 if k in CertEnrollmentRequest.json_attribute_names:
                     setattr(enroll_request,
@@ -544,10 +555,8 @@ class CertReviewResponse(CertEnrollmentRequest):
                  profile_remote_host=None, profile_remote_address=None,
                  policy_sets=None):
 
-        super(CertReviewResponse, self).__init__(profile_id, renewal,
-                                                 serial_number, remote_host,
-                                                 remote_address, inputs,
-                                                 outputs)
+        super().__init__(profile_id, renewal, serial_number, remote_host, remote_address, inputs,
+                         outputs)
         self.nonce = nonce
         self.request_id = request_id
         self.request_type = request_type
@@ -573,9 +582,9 @@ class CertReviewResponse(CertEnrollmentRequest):
     def from_json(cls, attr_list):
 
         # First read the values for attributes defined in CertEnrollmentRequest
-        review_response = super(CertReviewResponse, cls).from_json(attr_list)
+        review_response = super().from_json(attr_list)
 
-        for k, v in iteritems(attr_list):
+        for k, v in attr_list.items():
             if k not in ['ProfilePolicySet'] and k not in \
                     CertEnrollmentRequest.json_attribute_names:
                 if k in CertReviewResponse.json_attribute_names:
@@ -594,27 +603,30 @@ class CertReviewResponse(CertEnrollmentRequest):
         return review_response
 
 
-class CertClient(object):
+class CertClient:
     """
     Class encapsulating and mirroring the functionality in the CertResource
     Java interface class defining the REST API for Certificate resources.
     """
 
-    def __init__(self, connection):
+    def __init__(self, parent):
         """ Constructor """
 
-        self.connection = connection
+        if isinstance(parent, pki.client.PKIConnection):
 
-        self.cert_url = '/rest/certs'
-        self.agent_cert_url = '/rest/agent/certs'
-        self.cert_requests_url = '/rest/certrequests'
-        self.agent_cert_requests_url = '/rest/agent/certrequests'
+            logger.warning(
+                '%s:%s: The PKIConnection parameter in CertClient.__init__() '
+                'has been deprecated. Provide SubsystemClient instead.',
+                inspect.stack()[1].filename, inspect.stack()[1].lineno)
 
-        if connection.subsystem is None:
-            self.cert_url = '/ca' + self.cert_url
-            self.agent_cert_url = '/ca' + self.agent_cert_url
-            self.cert_requests_url = '/ca' + self.cert_requests_url
-            self.agent_cert_requests_url = '/ca' + self.agent_cert_requests_url
+            self.ca_client = None
+            self.pki_client = None
+            self.connection = parent
+
+        else:
+            self.ca_client = parent
+            self.pki_client = self.ca_client.parent
+            self.connection = self.pki_client.connection
 
         self.headers = {'Content-type': 'application/json',
                         'Accept': 'application/json'}
@@ -627,10 +639,22 @@ class CertClient(object):
         if cert_serial_number is None:
             raise ValueError("Certificate ID must be specified")
 
-        url = self.cert_url + '/' + str(cert_serial_number)
-        r = self.connection.get(url, self.headers)
-        # print r.json()
-        return CertData.from_json(r.json())
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/{}/certs/{}'.format(api_path, cert_serial_number)
+
+        if not self.connection.subsystem:
+            path = '/ca' + path
+
+        response = self.connection.get(path, self.headers)
+
+        json_response = response.json()
+        logger.debug('Response:\n%s', json.dumps(json_response, indent=4))
+
+        return CertData.from_json(json_response)
 
     @pki.handle_exceptions()
     def list_certs(self, max_results=None, max_time=None, start=None, size=None,
@@ -639,16 +663,32 @@ class CertClient(object):
             the certificates that satisfy the search criteria.
             If cert_search_request=None, returns all the certificates.
         """
-        url = self.cert_url + '/search'
+
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/%s/certs/search' % api_path
+
+        if not self.connection.subsystem:
+            path = '/ca' + path
+
+        logger.info('Getting CA certs from %s', path)
+
         query_params = {"maxResults": max_results, "maxTime": max_time,
                         "start": start, "size": size}
         cert_search_request = CertSearchRequest(**cert_search_params)
         search_request = json.dumps(cert_search_request,
                                     cls=encoder.CustomTypeEncoder,
                                     sort_keys=True)
-        response = self.connection.post(url, search_request, self.headers,
+        response = self.connection.post(path, search_request, self.headers,
                                         query_params)
-        return CertDataInfoCollection.from_json(response.json())
+
+        json_response = response.json()
+        logger.debug('Response:\n%s', json.dumps(json_response, indent=4))
+
+        return CertDataInfoCollection.from_json(json_response)
 
     @pki.handle_exceptions()
     def review_cert(self, cert_serial_number):
@@ -659,9 +699,22 @@ class CertClient(object):
         if cert_serial_number is None:
             raise ValueError("Certificate ID must be specified")
 
-        url = self.agent_cert_url + '/' + str(cert_serial_number)
-        r = self.connection.get(url, self.headers)
-        return CertData.from_json(r.json())
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/{}/agent/certs/{}'.format(api_path, cert_serial_number)
+
+        if not self.connection.subsystem:
+            path = '/ca' + path
+
+        response = self.connection.get(path, self.headers)
+
+        json_response = response.json()
+        logger.debug('Response:\n%s', json.dumps(json_response, indent=4))
+
+        return CertData.from_json(json_response)
 
     def _submit_revoke_request(self, url, cert_serial_number,
                                revocation_reason=None, invalidity_date=None,
@@ -691,13 +744,16 @@ class CertClient(object):
         if authority:
             params['issuer-id'] = authority
 
-        r = self.connection.post(
+        response = self.connection.post(
             url,
             revoke_request,
             headers=self.headers,
             params=params)
 
-        return CertRequestInfo.from_json(r.json())
+        json_response = response.json()
+        logger.debug('Response:\n%s', json.dumps(json_response, indent=4))
+
+        return CertRequestInfo.from_json(json_response)
 
     @pki.handle_exceptions()
     def revoke_cert(self, cert_serial_number, revocation_reason=None,
@@ -708,8 +764,18 @@ class CertClient(object):
             This method requires an agent's authentication cert in the
             connection object.
         """
-        url = self.agent_cert_url + '/' + str(cert_serial_number) + '/revoke'
-        return self._submit_revoke_request(url, cert_serial_number,
+
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/{}/agent/certs/{}/revoke'.format(api_path, cert_serial_number)
+
+        if not self.connection.subsystem:
+            path = '/ca' + path
+
+        return self._submit_revoke_request(path, cert_serial_number,
                                            revocation_reason, invalidity_date,
                                            comments, nonce, authority)
 
@@ -722,9 +788,18 @@ class CertClient(object):
             This method requires an agent's authentication cert in the
             connection object.
         """
-        url = self.agent_cert_url + '/' + str(cert_serial_number) + \
-            '/revoke-ca'
-        return self._submit_revoke_request(url, cert_serial_number,
+
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/{}/agent/certs/{}/revoke-ca'.format(api_path, cert_serial_number)
+
+        if not self.connection.subsystem:
+            path = '/ca' + path
+
+        return self._submit_revoke_request(path, cert_serial_number,
                                            revocation_reason, invalidity_date,
                                            comments, nonce, authority)
 
@@ -750,19 +825,30 @@ class CertClient(object):
         if cert_serial_number is None:
             raise ValueError("Certificate ID must be specified")
 
-        url = self.agent_cert_url + '/' + str(cert_serial_number) + '/unrevoke'
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/{}/agent/certs/{}/unrevoke'.format(api_path, cert_serial_number)
+
+        if not self.connection.subsystem:
+            path = '/ca' + path
 
         params = {}
         if authority is not None:
             params['issuer-id'] = authority
 
-        r = self.connection.post(
-            url,
+        response = self.connection.post(
+            path,
             None,
             headers=self.headers,
             params=params)
 
-        return CertRequestInfo.from_json(r.json())
+        json_response = response.json()
+        logger.debug('Response:\n%s', json.dumps(json_response, indent=4))
+
+        return CertRequestInfo.from_json(json_response)
 
     @pki.handle_exceptions()
     def get_request(self, request_id):
@@ -773,10 +859,23 @@ class CertClient(object):
 
         if request_id is None:
             raise ValueError("Request ID must be specified")
-        url = self.cert_requests_url + '/' + str(request_id)
-        r = self.connection.get(url, headers=self.headers)
 
-        return CertRequestInfo.from_json(r.json())
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/{}/certrequests/{}'.format(api_path, request_id)
+
+        if not self.connection.subsystem:
+            path = '/ca' + path
+
+        response = self.connection.get(path, headers=self.headers)
+
+        json_response = response.json()
+        logger.debug('Response:\n%s', json.dumps(json_response, indent=4))
+
+        return CertRequestInfo.from_json(json_response)
 
     @pki.handle_exceptions()
     def list_requests(self, request_status=None, request_type=None,
@@ -787,6 +886,16 @@ class CertClient(object):
         Returns a CertRequestInfoCollection object.
         """
 
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/%s/agent/certrequests' % api_path
+
+        if not self.connection.subsystem:
+            path = '/ca' + path
+
         query_params = {
             'requestStatus': request_status,
             'requestType': request_type,
@@ -795,9 +904,16 @@ class CertClient(object):
             'maxResults': max_results,
             'maxTime': max_time
         }
-        r = self.connection.get(self.agent_cert_requests_url, self.headers,
-                                query_params)
-        return CertRequestInfoCollection.from_json(r.json())
+
+        response = self.connection.get(
+            path,
+            self.headers,
+            query_params)
+
+        json_response = response.json()
+        logger.debug('Response:\n%s', json.dumps(json_response, indent=4))
+
+        return CertRequestInfoCollection.from_json(json_response)
 
     @pki.handle_exceptions()
     def review_request(self, request_id):
@@ -809,9 +925,22 @@ class CertClient(object):
         if request_id is None:
             raise ValueError("Request Id must be specified.")
 
-        url = self.agent_cert_requests_url + '/' + str(request_id)
-        r = self.connection.get(url, headers=self.headers)
-        return CertReviewResponse.from_json(r.json())
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/{}/agent/certrequests/{}'.format(api_path, request_id)
+
+        if not self.connection.subsystem:
+            path = '/ca' + path
+
+        response = self.connection.get(path, headers=self.headers)
+
+        json_response = response.json()
+        logger.debug('Response:\n%s', json.dumps(json_response, indent=4))
+
+        return CertReviewResponse.from_json(json_response)
 
     @pki.handle_exceptions()
     def _perform_action(self, request_id, cert_review_response, action):
@@ -825,12 +954,21 @@ class CertClient(object):
         if cert_review_response is None:
             cert_review_response = self.review_request(request_id)
 
-        url = self.agent_cert_requests_url + '/' + request_id + '/' + action
         review_response = json.dumps(cert_review_response,
                                      cls=encoder.CustomTypeEncoder,
                                      sort_keys=True)
-        # print review_response
-        r = self.connection.post(url, review_response, headers=self.headers)
+
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/{}/agent/certrequests/{}/{}'.format(api_path, request_id, action)
+
+        if not self.connection.subsystem:
+            path = '/ca' + path
+
+        r = self.connection.post(path, review_response, headers=self.headers)
         return r
 
     def approve_request(self, request_id, cert_review_response=None):
@@ -908,13 +1046,26 @@ class CertClient(object):
         Returns a ProfileDataInfoCollection object.
         """
 
-        url = self.cert_requests_url + '/profiles'
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/%s/certrequests/profiles' % api_path
+
+        if not self.connection.subsystem:
+            path = '/ca' + path
+
         query_params = {
             'start': start,
             'size': size
         }
-        r = self.connection.get(url, self.headers, query_params)
-        return profile.ProfileDataInfoCollection.from_json(r.json())
+        response = self.connection.get(path, self.headers, query_params)
+
+        json_response = response.json()
+        logger.debug('Response:\n%s', json.dumps(json_response, indent=4))
+
+        return profile.ProfileDataInfoCollection.from_json(json_response)
 
     @pki.handle_exceptions()
     def get_enrollment_template(self, profile_id):
@@ -930,12 +1081,24 @@ class CertClient(object):
             raise ValueError("Profile ID must be specified.")
         if profile_id in self.enrollment_templates:
             return copy.deepcopy(self.enrollment_templates[profile_id])
-        url = self.cert_requests_url + '/profiles/' + str(profile_id)
-        r = self.connection.get(url, self.headers)
-        enrollment_request = r.json()
-        logger.info('Enrollment request: %s', enrollment_request)
+
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/{}/certrequests/profiles/{}'.format(api_path, profile_id)
+
+        if not self.connection.subsystem:
+            path = '/ca' + path
+
+        response = self.connection.get(path, self.headers)
+
+        json_response = response.json()
+        logger.debug('Response:\n%s', json.dumps(json_response, indent=4))
+
         # Caching the enrollment template object in-memory for future use.
-        enrollment_template = CertEnrollmentRequest.from_json(enrollment_request)
+        enrollment_template = CertEnrollmentRequest.from_json(json_response)
         self.enrollment_templates[profile_id] = enrollment_template
 
         return copy.deepcopy(enrollment_template)
@@ -975,10 +1138,26 @@ class CertClient(object):
         if authority is not None:
             params['issuer-id'] = authority
 
-        # print request_object
-        r = self.connection.post(self.cert_requests_url, request_object,
-                                 self.headers, params)
-        return CertRequestInfoCollection.from_json(r.json())
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/%s/certrequests' % api_path
+
+        if not self.connection.subsystem:
+            path = '/ca' + path
+
+        response = self.connection.post(
+            path,
+            request_object,
+            self.headers,
+            params)
+
+        json_response = response.json()
+        logger.debug('Response:\n%s', json.dumps(json_response, indent=4))
+
+        return CertRequestInfoCollection.from_json(json_response)
 
     @pki.handle_exceptions()
     def enroll_cert(self, profile_id, inputs, authority=None):

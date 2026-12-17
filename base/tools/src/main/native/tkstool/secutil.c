@@ -60,6 +60,7 @@
 #include "secutil.h"
 #include "secpkcs7.h"
 #include <stdarg.h>
+#include <stdint.h>
 #if !defined(_WIN32_WCE)
 #include <sys/stat.h>
 #include <errno.h>
@@ -95,7 +96,7 @@ static char consoleName[] =  {
 };
 
 
-char *
+static char *
 SECU_GetString(int16 error_number)
 {
 
@@ -104,7 +105,7 @@ SECU_GetString(int16 error_number)
     return errString;
 }
 
-void 
+static void __attribute__((format(printf, 4, 5)))
 SECU_PrintErrMsg(FILE *out, int level, const char *progName, const char *msg, ...)
 {
     va_list args;
@@ -124,7 +125,7 @@ SECU_PrintErrMsg(FILE *out, int level, const char *progName, const char *msg, ..
     va_end(args);
 }
 
-void 
+void __attribute__((format(printf, 2, 3)))
 SECU_PrintError(const char *progName, const char *msg, ...)
 {
     va_list args;
@@ -143,7 +144,7 @@ SECU_PrintError(const char *progName, const char *msg, ...)
     va_end(args);
 }
 
-void
+void __attribute__((format(printf, 2, 3)))
 SECU_PrintSystemError(char *progName, char *msg, ...)
 {
     va_list args;
@@ -175,6 +176,9 @@ SECU_GetPasswordString(void *arg, char *prompt)
     char *p = NULL;
     FILE *input, *output;
 
+    /* Mark unused parameter to avoid compiler warning */
+    (void) arg;
+
     /* open terminal */
     input = fopen(consoleName, "r");
     if (input == NULL) {
@@ -203,6 +207,9 @@ SECU_GetPasswordString(void *arg, char *prompt)
 
     char *p = NULL;
 
+    /* Mark unused parameter to avoid compiler warning */
+    (void) arg;
+
     p = SEC_GetPassword (stdin, stdout, prompt, SEC_BlindCheckPassword);
     return p;
 
@@ -226,6 +233,9 @@ SECU_FilePasswd(PK11SlotInfo *slot, PRBool retry, void *arg)
     PRInt32 nb;
     char *pwFile = arg;
     int i;
+
+    /* Mark unused parameter to avoid compiler warning */
+    (void) slot;
 
     if (!pwFile)
 	return 0;
@@ -260,7 +270,7 @@ SECU_GetModulePassword(PK11SlotInfo *slot, PRBool retry, void *arg)
     char prompt[255];
     secuPWData *pwdata = (secuPWData *)arg;
     secuPWData pwnull = { PW_NONE, 0 };
-    secuPWData pwxtrn = { PW_EXTERNAL, "external" };
+    secuPWData pwxtrn = { PW_EXTERNAL, (char *)"external" };
     char *pw;
 
     if (pwdata == NULL)
@@ -304,7 +314,7 @@ SECU_GetModulePassword(PK11SlotInfo *slot, PRBool retry, void *arg)
     return NULL;
 }
 
-char *
+static char *
 secu_InitSlotPassword(PK11SlotInfo *slot, PRBool retry, void *arg)
 {
     char *p0 = NULL;
@@ -391,6 +401,12 @@ SECU_ChangePW(PK11SlotInfo *slot, char *passwd, char *pwFile)
     if (PK11_NeedUserInit(slot)) {
 	newpw = secu_InitSlotPassword(slot, PR_FALSE, &pwdata);
 	rv = PK11_InitPin(slot, (char*)NULL, newpw);
+	if (rv != SECSuccess) {
+	    PR_fprintf(PR_STDERR, "Failed to initialize PIN.\n");
+	    PORT_Memset(newpw, 0, PL_strlen(newpw));
+	    PORT_Free(newpw);
+	    return SECFailure;
+	}
 	goto done;
     }
 
@@ -474,7 +490,7 @@ SECU_ConfigDirectory(const char* base)
 {
     static PRBool initted = PR_FALSE;
     const char *dir = ".netscape";
-    char *home;
+    const char *home;
     static char buf[1000];
 
     if (initted) return buf;
@@ -511,6 +527,10 @@ SECU_GetClientAuthData(void *arg, PRFileDesc *fd,
     CERTCertificate *cert;
     int errsave;
 
+    /* Mark unused parameters to avoid compiler warnings */
+    (void) fd;
+    (void) caNames;
+
     if (arg == NULL) {
         fprintf(stderr, "no key/cert name specified for client auth\n");
         return -1;
@@ -542,7 +562,7 @@ SECU_GetClientAuthData(void *arg, PRFileDesc *fd,
     return 0;
 }
 
-SECStatus
+static SECStatus
 secu_StdinToItem(SECItem *dst)
 {
     unsigned char buf[1000];
@@ -668,7 +688,7 @@ SECU_ReadDERFromFile(SECItem *der, PRFileDesc *inFile, PRBool ascii)
     SECStatus rv;
     if (ascii) {
 	/* First convert ascii to binary */
-	SECItem filedata = {siBuffer,0};
+	SECItem filedata = {siBuffer, NULL, 0};
 	char *asc, *body;
 
 	/* Read in ascii data */
@@ -873,7 +893,7 @@ SECU_PrintBuf(FILE *out, const char *msg, const void *vp, int len)
     }
 }
 
-SECStatus
+static SECStatus
 SECU_StripTagAndLength(SECItem *i)
 {
     unsigned int start;
@@ -1073,7 +1093,7 @@ SECU_PrintTimeChoice(FILE *out, SECItem *t, const char *m, int level)
 
 
 /* This prints a SET or SEQUENCE */
-void
+static void
 SECU_PrintSet(FILE *out, SECItem *t, const char *m, int level)
 {
     int            type        = t->data[0] & SEC_ASN1_TAGNUM_MASK;
@@ -1205,7 +1225,7 @@ secu_PrintDecodedBitString(FILE *out, SECItem *i, const char *m, int level)
 
 
 /* Print a DER encoded Boolean */
-void
+static void
 SECU_PrintEncodedBoolean(FILE *out, SECItem *i, const char *m, int level)
 {
     SECItem my    = *i;
@@ -1214,7 +1234,7 @@ SECU_PrintEncodedBoolean(FILE *out, SECItem *i, const char *m, int level)
 }
 
 /* Print a DER encoded integer */
-void
+static void
 SECU_PrintEncodedInteger(FILE *out, SECItem *i, const char *m, int level)
 {
     SECItem my    = *i;
@@ -1223,7 +1243,7 @@ SECU_PrintEncodedInteger(FILE *out, SECItem *i, const char *m, int level)
 }
 
 /* Print a DER encoded OID */
-void
+static void
 SECU_PrintEncodedObjectID(FILE *out, SECItem *i, const char *m, int level)
 {
     SECItem my    = *i;
@@ -1517,6 +1537,9 @@ secu_PrintSubjectPublicKeyInfo(FILE *out, PRArenaPool *arena,
 {
     SECKEYPublicKey *pk;
 
+    /* Mark unused parameter to avoid compiler warning */
+    (void) arena;
+
     SECU_Indent(out, level); fprintf(out, "%s:\n", msg);
     SECU_PrintAlgorithmID(out, &i->algorithm, "Public Key Algorithm", level+1);
 
@@ -1687,13 +1710,16 @@ static const char * const usageBits[] = {
 
 /* X509KeyUsage is merely a bit string whose bits are displayed symbolically */
 static void
-secu_PrintX509KeyUsage(FILE *out, SECItem *value, char *msg, int level) 
+secu_PrintX509KeyUsage(FILE *out, SECItem *value, char *msg, int level)
 {
     int     unused;
     int     usage;
     int     i;
     int     found   = 0;
     SECItem my      = *value;
+
+    /* Mark unused parameter to avoid compiler warning */
+    (void) msg;
 
     if ((my.data[0] != SEC_ASN1_BIT_STRING) || 
         SECSuccess != SECU_StripTagAndLength(&my)) {
@@ -1801,10 +1827,13 @@ secu_PrintGeneralName(FILE *out, CERTGeneralName *gname, const char *msg, int le
 }
 
 static void
-secu_PrintAuthKeyIDExtension(FILE *out, SECItem *value, char *msg, int level) 
+secu_PrintAuthKeyIDExtension(FILE *out, SECItem *value, char *msg, int level)
 {
     CERTAuthKeyID *kid  = NULL;
     PLArenaPool   *pool = PORT_NewArena(DER_DEFAULT_CHUNKSIZE);
+
+    /* Mark unused parameter to avoid compiler warning */
+    (void) msg;
 
     if (!pool) {
 	SECU_PrintError("Error", "Allocating new ArenaPool");
@@ -1874,6 +1903,9 @@ secu_PrintCRLDistPtsExtension(FILE *out, SECItem *value, char *msg, int level)
     CERTCrlDistributionPoints * dPoints;
     PLArenaPool * pool = PORT_NewArena(DER_DEFAULT_CHUNKSIZE);
 
+    /* Mark unused parameter to avoid compiler warning */
+    (void) msg;
+
     if (!pool) {
 	SECU_PrintError("Error", "Allocating new ArenaPool");
 	return;
@@ -1933,6 +1965,9 @@ secu_PrintNameConstraintsExtension(FILE *out, SECItem *value, char *msg, int lev
     CERTNameConstraints * cnstrnts;
     PLArenaPool * pool = PORT_NewArena(DER_DEFAULT_CHUNKSIZE);
 
+    /* Mark unused parameter to avoid compiler warning */
+    (void) msg;
+
     if (!pool) {
 	SECU_PrintError("Error", "Allocating new ArenaPool");
 	return;
@@ -1958,6 +1993,9 @@ secu_PrintAuthorityInfoAcess(FILE *out, SECItem *value, char *msg, int level)
 {
     CERTAuthInfoAccess **infos = NULL;
     PLArenaPool * pool = PORT_NewArena(DER_DEFAULT_CHUNKSIZE);
+
+    /* Mark unused parameter to avoid compiler warning */
+    (void) msg;
 
     if (!pool) {
 	SECU_PrintError("Error", "Allocating new ArenaPool");
@@ -2122,7 +2160,7 @@ void
 SECU_PrintName(FILE *out, CERTName *name, const char *msg, int level)
 {
     char *nameStr;
-    char *str;
+    const char *str;
     SECItem my;
 
     str = nameStr = CERT_NameToAscii(name);
@@ -2148,7 +2186,7 @@ printflags(char *trusts, unsigned int flags)
 	if (!(flags & CERTDB_TRUSTED_CA) &&
 	    !(flags & CERTDB_TRUSTED_CLIENT_CA))
 	    PORT_Strcat(trusts, "c");
-    if (flags & CERTDB_VALID_PEER)
+    if (flags & CERTDB_TERMINAL_RECORD)
 	if (!(flags & CERTDB_TRUSTED))
 	    PORT_Strcat(trusts, "p");
     if (flags & CERTDB_TRUSTED_CA)
@@ -2176,7 +2214,7 @@ SECU_PrintCertNickname(CERTCertListNode *node, void *data)
     CERTCertificate* cert;
     FILE *out;
     char trusts[30];
-    char *name;
+    const char *name;
 
     cert = node->cert;
 
@@ -2209,7 +2247,7 @@ SECU_PrintCertNickname(CERTCertListNode *node, void *data)
     return (SECSuccess);
 }
 
-int
+static int
 SECU_DecodeAndPrintExtensions(FILE *out, SECItem *any, const char *m, int level)
 {
     CERTCertExtension **extensions = NULL;
@@ -2230,7 +2268,7 @@ SECU_DecodeAndPrintExtensions(FILE *out, SECItem *any, const char *m, int level)
 }
 
 /* print a decoded SET OF or SEQUENCE OF Extensions */
-int
+static int
 SECU_PrintSetOfExtensions(FILE *out, SECItem **any, const char *m, int level)
 {
     int rv = 0;
@@ -2245,7 +2283,7 @@ SECU_PrintSetOfExtensions(FILE *out, SECItem **any, const char *m, int level)
 }
 
 /* print a decoded SET OF or SEQUENCE OF "ANY" */
-int
+static int
 SECU_PrintSetOfAny(FILE *out, SECItem **any, const char *m, int level)
 {
     int rv = 0;
@@ -2259,11 +2297,15 @@ SECU_PrintSetOfAny(FILE *out, SECItem **any, const char *m, int level)
     return rv;
 }
 
-int
+static int
 SECU_PrintCertAttribute(FILE *out, CERTAttribute *attr, const char *m, int level)
 {
     int rv = 0;
     SECOidTag tag;
+
+    /* Mark unused parameter to avoid compiler warning */
+    (void) m;
+
     tag = SECU_PrintObjectID(out, &attr->attrType, "Attribute Type", level);
     if (tag == SEC_OID_PKCS9_EXTENSION_REQUEST) {
 	rv = SECU_PrintSetOfExtensions(out, attr->attrValue, "Extensions", level);
@@ -2273,7 +2315,7 @@ SECU_PrintCertAttribute(FILE *out, CERTAttribute *attr, const char *m, int level
     return rv;
 }
 
-int
+static int
 SECU_PrintCertAttributes(FILE *out, CERTAttribute **attrs, const char *m, int level)
 {
     int rv = 0;
@@ -2948,10 +2990,10 @@ SECU_PrintPKCS7ContentInfo(FILE *out, SECItem *der, char *m, int level)
 ** End of PKCS7 functions
 */
 
-void
+static void
 printFlags(FILE *out, unsigned int flags, int level)
 {
-    if ( flags & CERTDB_VALID_PEER ) {
+    if ( flags & CERTDB_TERMINAL_RECORD ) {
 	SECU_Indent(out, level); fprintf(out, "Valid Peer\n");
     }
     if ( flags & CERTDB_TRUSTED ) {
@@ -3034,6 +3076,9 @@ SECU_ParseCommandLine(int argc, char **argv, char *progName, secuCommand *cmd)
     PLOptStatus status;
     char *optstring;
     int i, j;
+
+    /* Mark unused parameter to avoid compiler warning */
+    (void) progName;
 
     optstring = (char *)malloc(cmd->numCommands + 2*cmd->numOptions);
     j = 0;
@@ -3232,11 +3277,11 @@ SECU_PrintPRandOSError(char *progName)
 {
     char buffer[513];
     PRInt32     errLen = PR_GetErrorTextLength();
-    if (errLen > 0 && errLen < sizeof buffer) {
+    if (errLen > 0 && errLen < (PRInt32)sizeof buffer) {
         PR_GetErrorText(buffer);
     }
     SECU_PrintError(progName, "function failed");
-    if (errLen > 0 && errLen < sizeof buffer) {
+    if (errLen > 0 && errLen < (PRInt32)sizeof buffer) {
         PR_fprintf(PR_STDERR, "\t%s\n", buffer);
     }
 }
@@ -3262,7 +3307,7 @@ SECU_printCertProblems(FILE *outfile, CERTCertDBHandle *handle,
     CERTVerifyLogNode *node   = NULL;
     unsigned int       depth  = (unsigned int)-1;
     unsigned int       flags  = 0;
-    char *             errstr = NULL;
+    const char *       errstr = NULL;
     PRErrorCode	       err    = PORT_GetError();
 
     log.arena = PORT_NewArena(512);
@@ -3296,7 +3341,7 @@ SECU_printCertProblems(FILE *outfile, CERTCertDBHandle *handle,
 	    errstr = NULL;
 	    switch (node->error) {
 	    case SEC_ERROR_INADEQUATE_KEY_USAGE:
-		flags = (unsigned int)node->arg;
+		flags = (unsigned int)(uintptr_t)node->arg;
 		switch (flags) {
 		case KU_DIGITAL_SIGNATURE:
 		    errstr = "Cert cannot sign.";
@@ -3311,8 +3356,9 @@ SECU_printCertProblems(FILE *outfile, CERTCertDBHandle *handle,
 		    errstr = "[unknown usage].";
 		    break;
 		}
+		break;
 	    case SEC_ERROR_INADEQUATE_CERT_TYPE:
-		flags = (unsigned int)node->arg;
+		flags = (unsigned int)(uintptr_t)node->arg;
 		switch (flags) {
 		case NS_CERT_TYPE_SSL_CLIENT:
 		case NS_CERT_TYPE_SSL_SERVER:
@@ -3337,6 +3383,7 @@ SECU_printCertProblems(FILE *outfile, CERTCertDBHandle *handle,
 		    errstr = "[unknown usage].";
 		    break;
 		}
+		break;
 	    case SEC_ERROR_UNKNOWN_ISSUER:
 	    case SEC_ERROR_UNTRUSTED_ISSUER:
 	    case SEC_ERROR_EXPIRED_ISSUER_CERTIFICATE:
@@ -3396,7 +3443,7 @@ SECU_StoreCRL(PK11SlotInfo *slot, SECItem *derCrl, PRFileDesc *outFile,
                        BTOA_DataToAscii(derCrl->data, derCrl->len), 
                        NS_CRL_TRAILER);
         } else {
-            if (PR_Write(outFile, derCrl->data, derCrl->len) != derCrl->len) {
+            if ((unsigned int)PR_Write(outFile, derCrl->data, derCrl->len) != derCrl->len) {
                 return SECFailure;
             }
         }
@@ -3614,6 +3661,9 @@ SECU_FindCrlIssuer(CERTCertDBHandle *dbhandle, SECItem* subject,
 {
     CERTCertificate *issuerCert = NULL;
     CERTCertList *certList = NULL;
+
+    /* Mark unused parameter to avoid compiler warning */
+    (void) authorityKeyID;
 
     if (!subject) {
         PORT_SetError(SEC_ERROR_INVALID_ARGS);

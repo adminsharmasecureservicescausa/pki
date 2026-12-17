@@ -32,6 +32,9 @@ import java.util.NoSuchElementException;
 import java.util.StringTokenizer;
 import java.util.Vector;
 
+import org.dogtagpki.util.cert.CertUtil;
+
+import com.netscape.certsrv.base.EBaseException;
 import com.netscape.management.client.util.Debug;
 
 //this class need some optimization....
@@ -49,8 +52,6 @@ class Response {
     CertInfo _certInfo = null;
     Hashtable<String, String> _certInstInfo = null;
 
-    String startCert = "-----BEGIN NEW CERTIFICATE REQUEST-----";
-    String endCert = "-----END NEW CERTIFICATE REQUEST-----";
     String startCertList = "-----BEGIN CERT LIST-----";
     String endCertList = "-----END CERT LIST-----";
     String startCertInfo = "-----BEGIN CERTIFICATE INFO-----";
@@ -63,15 +64,15 @@ class Response {
     String startCRLCertInstInfo = "-----BEGIN CRL INSTALL INFO-----";
     String endCRLCertInstInfo = "-----END CRL INSTALL INFO-----";
 
-    boolean _fCert = false, _fCertList = false, _fCertInfo = false,
+    boolean _fCertList = false, _fCertInfo = false,
     _fCertInstInfo = false;
     boolean _fsecurityDomestic = false, _fsecurityFortezza = false;
 
     void parseCertificate(String response) {
-        if (response.indexOf(startCert) != -1) {
-            _cert = response.substring(response.indexOf(startCert),
-                    response.indexOf(endCert) + endCert.length());
-            _fCert = true;
+        try {
+            _cert = CertUtil.unwrapCSR(response, false);
+        } catch (EBaseException e) {
+            throw new RuntimeException(e);
         }
     }
 
@@ -376,7 +377,7 @@ class Response {
     }
     public boolean hasCert() {
         parseCertificate(_response);
-        return _fCert;
+        return !_cert.isBlank();
     }
     public boolean hasMessage() {
         return (_messages.size() > 0);
@@ -395,7 +396,7 @@ class Response {
         return _fCertInstInfo;
     }
     public String getCert() {
-        return _fCert ? _cert : "";
+        return _cert;
     }
     public Vector<Message> getMessages() {
         return _messages;

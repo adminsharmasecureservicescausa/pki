@@ -19,7 +19,7 @@ package com.netscape.cmscore.ldap;
 
 import java.util.Vector;
 
-import com.netscape.certsrv.ldap.ELdapException;
+import com.netscape.certsrv.dbs.DBException;
 import com.netscape.cmscore.apps.CMS;
 
 /**
@@ -28,7 +28,7 @@ import com.netscape.cmscore.apps.CMS;
  * Limitations:
  *
  * 1. Currently parentheses are not suported.
- * 2. Only {@Code ==}, {@Code !=}, {@Code <}, {@Code >}, {@Code <=} and {@Code >=} operators are supported.
+ * 2. Only {@code ==}, {@code !=}, {@code <}, {@code >}, {@code <=} and {@code >=} operators are supported.
  * 3. The only boolean operators supported are AND and OR. AND takes precedence
  * over OR. Example: a AND b OR e OR c AND d
  * is treated as (a AND b) OR e OR (c AND d)
@@ -56,8 +56,8 @@ public class LdapPredicateParser {
      * @param predicateExpression The predicate expression as read from the config file.
      * @return expVector The vector of expressions.
      */
-    public static ILdapExpression parse(String predicateExpression)
-            throws ELdapException {
+    public static LdapExpression parse(String predicateExpression)
+            throws DBException {
         if (predicateExpression == null ||
                 predicateExpression.length() == 0)
             return null;
@@ -72,11 +72,11 @@ public class LdapPredicateParser {
 
         if (getOP(token) != EXPRESSION) {
             logger.error("Malformed expression: " + predicateExpression);
-            throw new ELdapException(CMS.getUserMessage("CMS_LDAP_BAD_LDAP_EXPRESSION", predicateExpression));
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_BAD_LDAP_EXPRESSION", predicateExpression));
         }
-        ILdapExpression current = parseExpression(token);
+        LdapExpression current = parseExpression(token);
         boolean malformed = false;
-        Vector<ILdapExpression> expSet = new Vector<>();
+        Vector<LdapExpression> expSet = new Vector<>();
         int prevType = EXPRESSION;
 
         while (pt.hasMoreTokens()) {
@@ -112,7 +112,7 @@ public class LdapPredicateParser {
         }
         if (malformed) {
             logger.error("Malformed expression: " + predicateExpression);
-            throw new ELdapException(
+            throw new DBException(
                     CMS.getUserMessage("CMS_LDAP_BAD_LDAP_EXPRESSION",
                             predicateExpression));
         }
@@ -142,8 +142,8 @@ public class LdapPredicateParser {
             return EXPRESSION;
     }
 
-    private static ILdapExpression parseExpression(String input)
-            throws ELdapException {
+    private static LdapExpression parseExpression(String input)
+            throws DBException {
         // If the expression has multiple parts separated by commas
         // we need to construct an AND expression. Else we will return a
         // simple expression.
@@ -212,7 +212,7 @@ public class LdapPredicateParser {
          * {
          * System.out.println();
          * System.out.println("String: " + array[i]);
-         * ILdapExpression exp = null;
+         * LdapExpression exp = null;
          * try
          * {
          * exp = parse(array[i]);
@@ -236,7 +236,7 @@ public class LdapPredicateParser {
          * {
          * System.out.println();
          * System.out.println("Line Read: " + line);
-         * ILdapExpression exp = null;
+         * LdapExpression exp = null;
          * try
          * {
          * exp = parse(line);
@@ -274,7 +274,7 @@ class PredicateTokenizer {
         return (currentIndex != -1);
     }
 
-    public String nextToken() throws ELdapException {
+    public String nextToken() throws DBException {
         if (nextToken != null) {
             String toReturn = nextToken;
 
@@ -323,15 +323,11 @@ class PredicateTokenizer {
         } else {
             // Cannot happen; Assert here.
             logger.error("Malformed expression: Null Token");
-            throw new ELdapException(CMS.getUserMessage("CMS_LDAP_BAD_LDAP_EXPRESSION"));
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_BAD_LDAP_EXPRESSION"));
         }
 
         String trimmed = toReturn.trim();
-
-        if (trimmed.length() == 0)
-            return nextToken();
-        else
-            return trimmed;
+        return trimmed.length() == 0 ? nextToken() : trimmed;
 
     }
 }

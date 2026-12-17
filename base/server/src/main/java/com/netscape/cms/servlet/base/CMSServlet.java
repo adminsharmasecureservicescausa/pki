@@ -25,7 +25,6 @@ import java.io.PrintStream;
 import java.math.BigInteger;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.security.SecureRandom;
 import java.security.cert.CertificateEncodingException;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
@@ -47,16 +46,11 @@ import javax.servlet.http.HttpServletResponse;
 import org.apache.commons.lang3.StringEscapeUtils;
 import org.dogtagpki.server.authentication.AuthManager;
 import org.dogtagpki.server.authentication.AuthToken;
+import org.dogtagpki.server.authorization.AuthorizationConfig;
 import org.dogtagpki.server.authorization.AuthzToken;
-import org.dogtagpki.server.ca.ICertificateAuthority;
-import org.mozilla.jss.netscape.security.pkcs.ContentInfo;
-import org.mozilla.jss.netscape.security.pkcs.PKCS7;
-import org.mozilla.jss.netscape.security.pkcs.SignerInfo;
 import org.mozilla.jss.netscape.security.util.Utils;
-import org.mozilla.jss.netscape.security.x509.AlgorithmId;
 import org.mozilla.jss.netscape.security.x509.CRLExtensions;
 import org.mozilla.jss.netscape.security.x509.CRLReasonExtension;
-import org.mozilla.jss.netscape.security.x509.CertificateChain;
 import org.mozilla.jss.netscape.security.x509.RevocationReason;
 import org.mozilla.jss.netscape.security.x509.RevokedCertImpl;
 import org.mozilla.jss.netscape.security.x509.X509CertImpl;
@@ -65,17 +59,11 @@ import org.w3c.dom.Node;
 import com.netscape.certsrv.authentication.AuthCredentials;
 import com.netscape.certsrv.authority.IAuthority;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
 import com.netscape.certsrv.base.SessionContext;
-import com.netscape.certsrv.kra.IKeyRecoveryAuthority;
 import com.netscape.certsrv.logging.ILogger;
-import com.netscape.certsrv.logging.LogEvent;
-import com.netscape.certsrv.logging.LogSource;
 import com.netscape.certsrv.logging.event.AuthEvent;
 import com.netscape.certsrv.logging.event.AuthzEvent;
 import com.netscape.certsrv.logging.event.RoleAssumeEvent;
-import com.netscape.cms.logging.Logger;
-import com.netscape.cms.logging.SignedAuditLogger;
 import com.netscape.cms.servlet.common.CMSFileLoader;
 import com.netscape.cms.servlet.common.CMSGateway;
 import com.netscape.cms.servlet.common.CMSLoadTemplate;
@@ -90,7 +78,6 @@ import com.netscape.cms.servlet.common.GenSuccessTemplateFiller;
 import com.netscape.cms.servlet.common.GenSvcPendingTemplateFiller;
 import com.netscape.cms.servlet.common.GenUnexpectedErrorTemplateFiller;
 import com.netscape.cms.servlet.common.ICMSTemplateFiller;
-import com.netscape.cms.servlet.common.ServletUtils;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.apps.CommandQueue;
@@ -98,7 +85,7 @@ import com.netscape.cmscore.apps.EngineConfig;
 import com.netscape.cmscore.authorization.AuthzSubsystem;
 import com.netscape.cmscore.base.ArgBlock;
 import com.netscape.cmscore.base.ConfigStore;
-import com.netscape.cmscore.dbs.CertificateRepository;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.request.Request;
 import com.netscape.cmscore.request.RequestQueue;
 import com.netscape.cmscore.request.RequestRepository;
@@ -115,7 +102,6 @@ import com.netscape.cmsutil.xml.XMLObject;
 public abstract class CMSServlet extends HttpServlet {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CMSServlet.class);
-    protected static Logger signedAuditLogger = SignedAuditLogger.getLogger();
 
     private static final long serialVersionUID = -3886300199374147160L;
     // servlet init params
@@ -131,10 +117,6 @@ public abstract class CMSServlet extends HttpServlet {
     public final static String PROP_CLIENTAUTH = "GetClientCert";
     public final static String PROP_RESOURCEID = "resourceID";
 
-    public final static String AUTHZ_SRC_LDAP = "ldap";
-    public final static String AUTHZ_SRC_TYPE = "sourceType";
-
-    public final static String AUTHZ_SRC_XML = "web.xml";
     public final static String PROP_AUTHZ_MGR = "AuthzMgr";
     public final static String PROP_ACL = "ACLinfo";
     public final static String AUTHZ_MGR_BASIC = "BasicAclAuthz";
@@ -180,7 +162,7 @@ public abstract class CMSServlet extends HttpServlet {
     private final static String PROP_UNAUTHOR_TEMPLATE_FILLER = "unauthorizedTemplateFiller";
     protected final static String PROP_SUCCESS_TEMPLATE_FILLER = "successTemplateFiller";
     private final static String PROP_ERROR_TEMPLATE_FILLER = "errorTemplateFiller";
-    private final static String PROP_PENDING_TEMPLATE_FILLER = "pendingTemplateFiller";
+    protected final static String PROP_PENDING_TEMPLATE_FILLER = "pendingTemplateFiller";
     private final static String PROP_SVC_PENDING_TEMPLATE_FILLER = "svcpendingTemplateFiller";
     private final static String PROP_REJECTED_TEMPLATE_FILLER = "rejectedTemplateFiller";
     private final static String PROP_EXCEPTION_TEMPLATE_FILLER = "exceptionTemplateFiller";
@@ -215,13 +197,12 @@ public abstract class CMSServlet extends HttpServlet {
     // members.
 
     protected ServletConfig servletConfig;
+    protected ServletContext servletContext;
 
     protected boolean mRenderResult = true;
     protected String mFinalErrorMsg = FINAL_ERROR_MSG;
     protected Hashtable<Integer, CMSLoadTemplate> mTemplates = new Hashtable<>();
 
-    protected ServletConfig mServletConfig = null;
-    protected ServletContext mServletContext = null;
     private CMSFileLoader mFileLoader = null;
 
     protected Vector<String> mDontSaveHttpParams = new Vector<>();
@@ -232,12 +213,10 @@ public abstract class CMSServlet extends HttpServlet {
 
     // the authority, RA, CA, KRA this servlet is serving.
     protected IAuthority mAuthority = null;
-    protected ICertificateAuthority certAuthority;
     protected RequestRepository requestRepository;
     protected RequestQueue mRequestQueue;
 
     // system logger.
-    protected LogSource mLogCategory = ILogger.S_OTHER;
     private MessageDigest mSHADigest = null;
 
     protected String mGetClientCert = "false";
@@ -248,8 +227,6 @@ public abstract class CMSServlet extends HttpServlet {
     protected String mAuthzResourceName = null;
 
     protected String mOutputTemplatePath = null;
-    protected CMSEngine engine = CMS.getCMSEngine();
-    private UGSubsystem mUG = engine.getUGSubsystem();
 
     public CMSServlet() {
     }
@@ -266,28 +243,80 @@ public abstract class CMSServlet extends HttpServlet {
         return httpReqHash;
     }
 
+    public CMSEngine getCMSEngine() {
+        return (CMSEngine) servletContext.getAttribute("engine");
+    }
+
+    public String initializeAuthz(
+            ServletConfig sc,
+            AuthzSubsystem authz,
+            String id) throws EBaseException {
+
+        CMSEngine engine = getCMSEngine();
+        EngineConfig cs = engine.getConfig();
+
+        String srcType = AuthorizationConfig.SOURCE_TYPE_LDAP;
+
+        try {
+            AuthorizationConfig authzConfig = cs.getAuthorizationConfig();
+            srcType = authzConfig.getSourceType();
+
+        } catch (EBaseException e) {
+            logger.warn("CMSServlet: " + CMS.getLogMessage("ADMIN_SRVLT_FAIL_SRC_TYPE"));
+        }
+
+        String aclMethod = null;
+
+        if (!srcType.equalsIgnoreCase(AuthorizationConfig.SOURCE_TYPE_XML)) {
+            aclMethod = AUTHZ_MGR_LDAP;
+            logger.debug("CMSServlet: " + CMS.getLogMessage("ADMIN_SRVLT_AUTH_LDAP_NOT_XML", id));
+            return aclMethod;
+        }
+
+        logger.debug("CMSServlet: " + CMS.getLogMessage("ADMIN_SRVLT_AUTHZ_INITED", ""));
+        aclMethod = sc.getInitParameter(PROP_AUTHZ_MGR);
+
+        if (aclMethod == null || !aclMethod.equalsIgnoreCase(AUTHZ_MGR_BASIC)) {
+            logger.warn("CMSServlet: " + CMS.getLogMessage("ADMIN_SRVLT_PROP_ACL_NOT_SPEC",
+                    PROP_AUTHZ_MGR, id, AUTHZ_MGR_LDAP));
+            return aclMethod;
+        }
+
+        String aclInfo = sc.getInitParameter(PROP_ACL);
+
+        if (aclInfo == null) {
+            logger.warn("CMSServlet: " + CMS.getLogMessage("ADMIN_SRVLT_PROP_ACL_NOT_SPEC",
+                    PROP_ACL, id, AUTHZ_MGR_LDAP));
+            return aclMethod;
+        }
+
+        authz.addACLInfo(aclMethod, aclInfo);
+        logger.debug("CMSServlet: " + CMS.getLogMessage("ADMIN_SRVLT_AUTHZ_MGR_INIT_DONE", id));
+
+        return aclMethod;
+    }
+
     @Override
     public void init(ServletConfig sc) throws ServletException {
         super.init(sc);
 
-        this.servletConfig = sc;
+        servletConfig = sc;
+        servletContext = sc.getServletContext();
 
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
         EngineConfig cs = engine.getConfig();
 
         mAuthz = engine.getAuthzSubsystem();
         mId = sc.getInitParameter(PROP_ID);
 
         try {
-            mAclMethod = ServletUtils.initializeAuthz(sc, mAuthz, mId);
-        } catch (ServletException e) {
+            mAclMethod = initializeAuthz(sc, mAuthz, mId);
+        } catch (EBaseException e) {
             logger.error("CMSServlet: " + e.getMessage(), e);
-            throw e;
+            throw new ServletException("Failed to init authz info from xml config file: " + e.getMessage(), e);
         }
 
         mConfig = cs.getSubStore(CMSGateway.PROP_CMSGATEWAY, ConfigStore.class);
-        mServletConfig = sc;
-        mServletContext = sc.getServletContext();
         mFileLoader = new CMSFileLoader();
 
         mGetClientCert = sc.getInitParameter(PROP_CLIENTAUTH);
@@ -302,8 +331,6 @@ public abstract class CMSServlet extends HttpServlet {
 
         if (authority != null) {
             mAuthority = (IAuthority) engine.getSubsystem(authority);
-            if (mAuthority instanceof ICertificateAuthority)
-                certAuthority = (ICertificateAuthority) mAuthority;
         }
 
         requestRepository = engine.getRequestRepository();
@@ -313,18 +340,6 @@ public abstract class CMSServlet extends HttpServlet {
 
         // set default templates.
         setDefaultTemplates(sc);
-
-        // for logging to the right authority category.
-        if (mAuthority == null) {
-            mLogCategory = ILogger.S_OTHER;
-        } else {
-            if (mAuthority instanceof ICertificateAuthority)
-                mLogCategory = ILogger.S_CA;
-            else if (mAuthority instanceof IKeyRecoveryAuthority)
-                mLogCategory = ILogger.S_KRA;
-            else
-                mLogCategory = ILogger.S_OTHER;
-        }
 
         try {
             // get final error message.
@@ -409,7 +424,7 @@ public abstract class CMSServlet extends HttpServlet {
             HttpServletResponse httpResp)
             throws ServletException, IOException {
 
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
         EngineConfig cs = engine.getConfig();
 
         boolean running_state = engine.isInRunningState();
@@ -457,12 +472,12 @@ public abstract class CMSServlet extends HttpServlet {
         cmsRequest.setHttpResp(httpResp);
 
         // set servlet config.
-        cmsRequest.setServletConfig(mServletConfig);
+        cmsRequest.setServletConfig(servletConfig);
 
         // set servlet context.
-        cmsRequest.setServletContext(mServletContext);
+        cmsRequest.setServletContext(servletContext);
 
-        IArgBlock httpArgs = cmsRequest.getHttpParams();
+        ArgBlock httpArgs = cmsRequest.getHttpParams();
 
         // authenticator value from http overrides the value in web.xml.
         String authMgr_http = httpArgs.getValueAsString(AUTHMGR_PARAM, null);
@@ -470,7 +485,7 @@ public abstract class CMSServlet extends HttpServlet {
         if (authMgr_http != null) {
             mAuthMgr = authMgr_http;
         } else {
-            mAuthMgr = mServletConfig.getInitParameter(PROP_AUTHMGR);
+            mAuthMgr = servletConfig.getInitParameter(PROP_AUTHMGR);
         }
 
         // process request.
@@ -492,20 +507,23 @@ public abstract class CMSServlet extends HttpServlet {
             iCommandQueue.unRegisterProccess(cmsRequest, this);
 
         } catch (EBaseException e) {
+            logger.error(getClass().getSimpleName() + ": " + e.getMessage(), e);
             iCommandQueue.unRegisterProccess(cmsRequest, this);
             // ByteArrayOutputStream os = new ByteArrayOutputStream(); for debugging only
             // PrintStream ps = new PrintStream(os);
             //e.printStackTrace(ps);
             log(e.toString());
             renderException(cmsRequest, e);
-        } catch (Exception ex) {
+
+        } catch (Exception e) {
+            logger.error(getClass().getSimpleName() + ": " + e.getMessage(), e);
             iCommandQueue.unRegisterProccess(cmsRequest, this);
             ByteArrayOutputStream os = new ByteArrayOutputStream();
             PrintStream ps = new PrintStream(os);
 
-            ex.printStackTrace(ps);
+            e.printStackTrace(ps);
             log(os.toString());
-            renderFinalError(cmsRequest, ex);
+            renderFinalError(cmsRequest, e);
         }
 
         // destroy SessionContext
@@ -564,7 +582,7 @@ public abstract class CMSServlet extends HttpServlet {
     public static final String TEMPLATE_NAME = "templateName";
 
     protected void outputArgBlockAsXML(XMLObject xmlObj, Node parent,
-                                       String argBlockName, IArgBlock argBlock) {
+                                       String argBlockName, ArgBlock argBlock) {
         Node argBlockContainer = xmlObj.createContainer(parent, argBlockName);
 
         if (argBlock != null) {
@@ -587,11 +605,11 @@ public abstract class CMSServlet extends HttpServlet {
             outputArgBlockAsXML(xmlObj, root, "header", params.getHeader());
             outputArgBlockAsXML(xmlObj, root, "fixed", params.getFixed());
 
-            Enumeration<IArgBlock> records = params.queryRecords();
+            Enumeration<ArgBlock> records = params.queryRecords();
             Node recordsNode = xmlObj.createContainer(root, "records");
             if (records != null) {
                 while (records.hasMoreElements()) {
-                    IArgBlock record = records.nextElement();
+                    ArgBlock record = records.nextElement();
                     outputArgBlockAsXML(xmlObj, recordsNode, "record", record);
                 }
             }
@@ -611,7 +629,7 @@ public abstract class CMSServlet extends HttpServlet {
             CMSRequest cmsReq, String templateName, ICMSTemplateFiller filler)
             throws IOException {
         try {
-            IArgBlock httpParams = cmsReq.getHttpParams();
+            ArgBlock httpParams = cmsReq.getHttpParams();
 
             Locale[] locale = new Locale[1];
             CMSTemplate template =
@@ -652,7 +670,7 @@ public abstract class CMSServlet extends HttpServlet {
                         PRESERVED, null);
 
                 if (preserved != null) {
-                    IArgBlock fixed = templateParams.getFixed();
+                    ArgBlock fixed = templateParams.getFixed();
 
                     if (fixed != null) {
                         fixed.set(PRESERVED, preserved);
@@ -667,7 +685,7 @@ public abstract class CMSServlet extends HttpServlet {
             cmsReq.getHttpResp().setContentLength(bos.size());
             bos.writeTo(cmsReq.getHttpResp().getOutputStream());
         } catch (Exception e) {
-            logger.error(CMS.getLogMessage("CMSGW_ERR_OUT_TEMPLATE", templateName, e.toString()), e);
+            logger.error(getClass().getSimpleName() + ": " + e.getMessage(), e);
             renderException(cmsReq, new ECMSGWException(CMS.getLogMessage("CMSGW_ERROR_DISPLAY_TEMPLATE"), e));
         }
     }
@@ -728,14 +746,16 @@ public abstract class CMSServlet extends HttpServlet {
             cmsReq.getHttpResp().setContentType("text/html");
             cmsReq.getHttpResp().setContentLength(bos.size());
             bos.writeTo(cmsReq.getHttpResp().getOutputStream());
+
         } catch (Exception ex) {
+            logger.error(getClass().getSimpleName() + ": " + ex.getMessage(), ex);
             renderFinalError(cmsReq, ex);
         }
     }
 
     public void renderFinalError(CMSRequest cmsReq, Exception ex)
             throws IOException {
-        logger.debug("Caught exception in renderFinalError: " + ex.getMessage(), ex);
+
         // this template is the last resort for all other unexpected
         // errors in other templates so we can only output text.
         HttpServletResponse httpResp = cmsReq.getHttpResp();
@@ -783,7 +803,7 @@ public abstract class CMSServlet extends HttpServlet {
      * manager.
      */
     public static AuthCredentials getAuthCreds(
-            AuthManager authMgr, IArgBlock argBlock, X509Certificate clientCert)
+            AuthManager authMgr, ArgBlock argBlock, X509Certificate clientCert)
             throws EBaseException {
         // get credentials from http parameters.
         String[] reqCreds = authMgr.getRequiredCreds();
@@ -863,12 +883,11 @@ public abstract class CMSServlet extends HttpServlet {
             String templateName, HttpServletRequest httpReq, Locale[] locale)
             throws EBaseException, IOException {
         // this converts to system dependent file seperator char.
-        if (mServletConfig == null) {
+        if (servletConfig == null) {
             logger.error("CMSServlet:getTemplate() - mServletConfig is null!");
             return null;
         }
-        String realpath =
-                mServletConfig.getServletContext().getRealPath("/" + templateName);
+        String realpath = servletContext.getRealPath("/" + templateName);
 
         if (realpath == null) {
             logger.error(CMS.getLogMessage("CMSGW_NO_FIND_TEMPLATE", templateName));
@@ -970,7 +989,7 @@ public abstract class CMSServlet extends HttpServlet {
      * save http headers in a Request.
      */
     protected void saveHttpParams(
-            IArgBlock httpParams, Request req) {
+            ArgBlock httpParams, Request req) {
         Hashtable<String, String> saveParams = new Hashtable<>();
 
         Enumeration<String> names = httpParams.elements();
@@ -998,55 +1017,6 @@ public abstract class CMSServlet extends HttpServlet {
             }
         }
         req.setExtData(Request.HTTP_PARAMS, saveParams);
-    }
-
-    /**
-     * handy routine for validating if a cert is from this CA.
-     * mAuthority must be a CA.
-     */
-    protected boolean isCertFromCA(X509Certificate cert) {
-        BigInteger serialno = cert.getSerialNumber();
-        X509CertImpl certInDB = (X509CertImpl) getX509Certificate(serialno);
-
-        return certInDB != null && certInDB.equals(cert);
-    }
-
-    /**
-     * handy routine for checking if a list of certs is from this CA.
-     * mAuthortiy must be a CA.
-     */
-    protected boolean areCertsFromCA(X509Certificate[] certs) {
-        for (int i = certs.length - 1; i >= 0; i--) {
-            if (!isCertFromCA(certs[i]))
-                return false;
-        }
-        return true;
-    }
-
-    /**
-     * handy routine for getting a certificate from the certificate
-     * repository. mAuthority must be a CA.
-     */
-    protected X509Certificate getX509Certificate(BigInteger serialNo) {
-        if (!(mAuthority instanceof ICertificateAuthority)) {
-            logger.error(CMS.getLogMessage("CMSGW_NOT_CERT_AUTH"));
-            return null;
-        }
-        CertificateRepository certdb = ((ICertificateAuthority) mAuthority).getCertificateRepository();
-
-        if (certdb == null) {
-            logger.error(CMS.getLogMessage("CMSGW_CERT_DB_NULL", mAuthority.toString()));
-            return null;
-        }
-        X509Certificate cert = null;
-
-        try {
-            cert = certdb.getX509Certificate(serialNo);
-        } catch (EBaseException e) {
-            logger.error(CMS.getLogMessage("CMSGW_NO_CERT_REC", serialNo.toString(16), e.toString()), e);
-            return null;
-        }
-        return cert;
     }
 
     /**
@@ -1224,16 +1194,16 @@ public abstract class CMSServlet extends HttpServlet {
      */
     private static String CMMF_RESPONSE = "cmmfResponse";
 
-    public static boolean doCMMFResponse(IArgBlock httpParams) {
+    public static boolean doCMMFResponse(ArgBlock httpParams) {
         return httpParams.getValueAsBoolean(CMMF_RESPONSE, false);
     }
 
-    private static final String IMPORT_CERT = "importCert";
-    private static final String IMPORT_CHAIN = "importCAChain";
-    private static final String IMPORT_CERT_MIME_TYPE = "importCertMimeType";
+    protected static final String IMPORT_CERT = "importCert";
+    protected static final String IMPORT_CHAIN = "importCAChain";
+    protected static final String IMPORT_CERT_MIME_TYPE = "importCertMimeType";
     // default mime type
-    private static final String NS_X509_USER_CERT = "application/x-x509-user-cert";
-    private static final String NS_X509_EMAIL_CERT = "application/x-x509-email-cert";
+    protected static final String NS_X509_USER_CERT = "application/x-x509-user-cert";
+    protected static final String NS_X509_EMAIL_CERT = "application/x-x509-email-cert";
 
     // CMC mime types
     public static final String SIMPLE_ENROLLMENT_REQUEST = "application/pkcs10";
@@ -1246,97 +1216,8 @@ public abstract class CMSServlet extends HttpServlet {
      */
     public static String FULL_RESPONSE = "fullResponse";
 
-    public static boolean doFullResponse(IArgBlock httpParams) {
+    public static boolean doFullResponse(ArgBlock httpParams) {
         return httpParams.getValueAsBoolean(FULL_RESPONSE, false);
-    }
-
-    /**
-     * @return false if import cert directly set to false.
-     * @return true if import cert directly is true and import cert.
-     */
-    protected boolean checkImportCertToNav(
-            HttpServletResponse httpResp, IArgBlock httpParams, X509CertImpl cert)
-            throws EBaseException {
-        if (!httpParams.getValueAsBoolean(IMPORT_CERT, false)) {
-            return false;
-        }
-        boolean importCAChain =
-                httpParams.getValueAsBoolean(IMPORT_CHAIN, true);
-        // XXX Temporary workaround because of problem with passing Mime type
-        boolean emailCert =
-                httpParams.getValueAsBoolean("emailCert", false);
-        String importMimeType = (emailCert) ?
-                httpParams.getValueAsString(IMPORT_CERT_MIME_TYPE, NS_X509_EMAIL_CERT) :
-                httpParams.getValueAsString(IMPORT_CERT_MIME_TYPE, NS_X509_USER_CERT);
-
-        //		String importMimeType =
-        //			httpParams.getValueAsString(
-        //				IMPORT_CERT_MIME_TYPE, NS_X509_USER_CERT);
-        importCertToNav(httpResp, cert, importMimeType, importCAChain);
-        return true;
-    }
-
-    /**
-     * handy routine to import cert to old navigator in nav mime type.
-     */
-    public void importCertToNav(
-            HttpServletResponse httpResp, X509CertImpl cert,
-            String contentType, boolean importCAChain)
-            throws EBaseException {
-        ServletOutputStream out = null;
-        byte[] encoding = null;
-
-        logger.debug("CMSServlet: importCertToNav " +
-                       "contentType=" + contentType + " " +
-                       "importCAChain=" + importCAChain);
-        try {
-            out = httpResp.getOutputStream();
-            // CA chain.
-            if (importCAChain) {
-                CertificateChain caChain = null;
-                X509Certificate[] caCerts = null;
-                PKCS7 p7 = null;
-
-                caChain = ((ICertificateAuthority) mAuthority).getCACertChain();
-                caCerts = caChain.getChain();
-
-                // set user + CA cert chain in pkcs7
-                X509CertImpl[] userChain =
-                        new X509CertImpl[caCerts.length + 1];
-
-                userChain[0] = cert;
-                int m = 1, n = 0;
-
-                for (; n < caCerts.length; m++, n++) {
-                    userChain[m] = (X509CertImpl) caCerts[n];
-
-                    /*
-                     System.out.println(
-                     m+"th Cert "+userChain[m].toString());
-                     */
-                }
-                p7 = new PKCS7(new AlgorithmId[0],
-                            new ContentInfo(new byte[0]),
-                            userChain,
-                            new SignerInfo[0]);
-                ByteArrayOutputStream bos = new ByteArrayOutputStream();
-
-                p7.encodeSignedData(bos, false);
-                encoding = bos.toByteArray();
-                logger.debug("CMServlet: return P7 " + Utils.base64encode(encoding, true));
-            } else {
-                encoding = cert.getEncoded();
-                logger.debug("CMServlet: return Certificate " + Utils.base64encode(encoding, true));
-            }
-            httpResp.setContentType(contentType);
-            out.write(encoding);
-        } catch (IOException e) {
-            logger.error(CMS.getLogMessage("CMSGW_RET_CERT_IMPORT_ERR", e.toString()), e);
-            throw new ECMSGWException(CMS.getLogMessage("CMSGW_ERROR_RETURNING_CERT"), e);
-        } catch (CertificateEncodingException e) {
-            logger.error(CMS.getLogMessage("CMSGW_NO_ENCODED_IMP_CERT", e.toString()), e);
-            throw new ECMSGWException(CMS.getLogMessage("CMSGW_ERROR_ENCODING_ISSUED_CERT"), e);
-        }
     }
 
     protected static void saveAuthToken(AuthToken token, Request req) {
@@ -1376,29 +1257,6 @@ public abstract class CMSServlet extends HttpServlet {
     }
 
     /**
-     * A system certificate such as the CA signing certificate
-     * should not be allowed to delete.
-     * The main purpose is to avoid revoking the self signed
-     * CA certificate accidentially.
-     */
-    protected boolean isSystemCertificate(BigInteger serialNo) throws EBaseException {
-        if (!(mAuthority instanceof ICertificateAuthority)) {
-            return false;
-        }
-        X509Certificate caCert =
-                ((ICertificateAuthority) mAuthority).getCACert();
-        if (caCert != null) {
-            /* only check this if we are self-signed */
-            if (caCert.getSubjectDN().equals(caCert.getIssuerDN())) {
-                if (caCert.getSerialNumber().equals(serialNo)) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    /**
      * make a CRL entry from a serial number and revocation reason.
      *
      * @return a RevokedCertImpl that can be entered in a CRL.
@@ -1418,15 +1276,10 @@ public abstract class CMSServlet extends HttpServlet {
         return new RevokedCertImpl(serialNo, new Date(), crlentryexts);
     }
 
-    public static String generateSalt() {
-        CMSEngine engine = CMS.getCMSEngine();
-        JssSubsystem jssSubsystem = engine.getJSSSubsystem();
-        SecureRandom rnd = jssSubsystem.getRandomNumberGenerator();
-        return Integer.toString(rnd.nextInt());
-    }
-
     protected String hashPassword(String pwd) {
-        String salt = generateSalt();
+        CMSEngine engine = getCMSEngine();
+        JssSubsystem jssSubsystem = engine.getJSSSubsystem();
+        String salt = jssSubsystem.generateSalt();
         byte[] pwdDigest = mSHADigest.digest((salt + pwd).getBytes());
         String b64E = Utils.base64encode(pwdDigest, true);
 
@@ -1552,6 +1405,9 @@ public abstract class CMSServlet extends HttpServlet {
     public AuthToken authenticate(HttpServletRequest httpReq, String authMgrName)
             throws EBaseException {
 
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
+
         String auditSubjectID = ILogger.UNIDENTIFIED;
         String auditAuthMgrID = ILogger.UNIDENTIFIED;
         String auditUID = ILogger.UNIDENTIFIED;
@@ -1621,13 +1477,16 @@ public abstract class CMSServlet extends HttpServlet {
 
             // reset the "auditAuthMgrID"
             auditAuthMgrID = authMgrName;
-            AuthToken authToken = CMSGateway.checkAuthManager(httpReq,
+
+            CMSGateway gateway = engine.getCMSGateway();
+            AuthToken authToken = gateway.checkAuthManager(httpReq,
                     httpArgs,
                     clientCert,
                     authMgrName);
             if (authToken == null) {
                 return null;
             }
+
             String userid = authToken.getInString(AuthToken.USER_ID);
 
             logger.debug("CMSServlet: userid=" + userid);
@@ -1639,14 +1498,14 @@ public abstract class CMSServlet extends HttpServlet {
             // reset the "auditSubjectID"
             auditSubjectID = auditSubjectID();
 
-            audit(AuthEvent.createSuccessEvent(
+            auditor.log(AuthEvent.createSuccessEvent(
                         auditSubjectID,
                         auditAuthMgrID));
 
             return authToken;
         } catch (EBaseException eAudit1) {
 
-            audit(AuthEvent.createFailureEvent(
+            auditor.log(AuthEvent.createFailureEvent(
                         auditSubjectID,
                         auditAuthMgrID,
                         auditUID));
@@ -1662,6 +1521,9 @@ public abstract class CMSServlet extends HttpServlet {
 
         logger.debug("CMSServlet.authorize(" + authzMgrName + ", " + resource + ")");
 
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
+
         String auditSubjectID = auditSubjectID();
         String auditGroupID = auditGroupID();
         String auditACLResource = resource;
@@ -1671,35 +1533,35 @@ public abstract class CMSServlet extends HttpServlet {
             authzToken = mAuthz.authorize(authzMgrName, authToken, exp);
             if (authzToken != null) {
 
-                audit(AuthzEvent.createSuccessEvent(
+                auditor.log(AuthzEvent.createSuccessEvent(
                             auditSubjectID,
                             auditACLResource,
                             auditOperation));
 
-                audit(RoleAssumeEvent.createSuccessEvent(
+                auditor.log(RoleAssumeEvent.createSuccessEvent(
                             auditSubjectID,
                             auditGroupID));
 
             } else {
 
-                audit(AuthzEvent.createFailureEvent(
+                auditor.log(AuthzEvent.createFailureEvent(
                             auditSubjectID,
                             auditACLResource,
                             auditOperation));
 
-                audit(RoleAssumeEvent.createFailureEvent(
+                auditor.log(RoleAssumeEvent.createFailureEvent(
                             auditSubjectID,
                             auditGroupID));
             }
             return authzToken;
         } catch (Exception e) {
 
-            audit(AuthzEvent.createFailureEvent(
+            auditor.log(AuthzEvent.createFailureEvent(
                         auditSubjectID,
                         auditACLResource,
                         auditOperation));
 
-            audit(RoleAssumeEvent.createFailureEvent(
+            auditor.log(RoleAssumeEvent.createFailureEvent(
                         auditSubjectID,
                         auditGroupID));
 
@@ -1734,6 +1596,9 @@ public abstract class CMSServlet extends HttpServlet {
             throws EBaseException {
 
         logger.debug("CMSServlet.authorize(" + authzMgrName + ")");
+
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
 
         String auditSubjectID = auditSubjectID();
         String auditGroupID = auditGroupID();
@@ -1788,26 +1653,26 @@ public abstract class CMSServlet extends HttpServlet {
 
             if (authzTok != null) {
 
-                audit(AuthzEvent.createSuccessEvent(
+                auditor.log(AuthzEvent.createSuccessEvent(
                             auditSubjectID,
                             auditACLResource,
                             auditOperation));
 
                 if (roles != null) {
-                    audit(RoleAssumeEvent.createSuccessEvent(
+                    auditor.log(RoleAssumeEvent.createSuccessEvent(
                                 auditID,
                                 roles));
                 }
 
             } else {
 
-                audit(AuthzEvent.createFailureEvent(
+                auditor.log(AuthzEvent.createFailureEvent(
                             auditSubjectID,
                             auditACLResource,
                             auditOperation));
 
                 if (roles != null) {
-                    audit(RoleAssumeEvent.createFailureEvent(
+                    auditor.log(RoleAssumeEvent.createFailureEvent(
                                 auditID,
                                 roles));
                 }
@@ -1816,13 +1681,13 @@ public abstract class CMSServlet extends HttpServlet {
             return authzTok;
         } catch (EBaseException eAudit1) {
 
-            audit(AuthzEvent.createFailureEvent(
+            auditor.log(AuthzEvent.createFailureEvent(
                         auditSubjectID,
                         auditACLResource,
                         auditOperation));
 
             if (roles != null) {
-                audit(RoleAssumeEvent.createFailureEvent(
+                auditor.log(RoleAssumeEvent.createFailureEvent(
                             auditID,
                             roles));
             }
@@ -1830,36 +1695,19 @@ public abstract class CMSServlet extends HttpServlet {
             return null;
         } catch (Exception eAudit1) {
 
-            audit(AuthzEvent.createFailureEvent(
+            auditor.log(AuthzEvent.createFailureEvent(
                         auditSubjectID,
                         auditACLResource,
                         auditOperation));
 
             if (roles != null) {
-                audit(RoleAssumeEvent.createFailureEvent(
+                auditor.log(RoleAssumeEvent.createFailureEvent(
                             auditSubjectID,
                             roles));
             }
 
             return null;
         }
-    }
-
-    /**
-     * Signed Audit Log
-     *
-     * This method is inherited by all extended "CMSServlet"s,
-     * and is called to store messages to the signed audit log.
-     * <P>
-     *
-     * @param msg signed audit log message
-     */
-    protected void audit(String msg) {
-        signedAuditLogger.log(msg);
-    }
-
-    protected void audit(LogEvent event) {
-        signedAuditLogger.log(event);
     }
 
     /**
@@ -1942,6 +1790,8 @@ public abstract class CMSServlet extends HttpServlet {
             return null;
         }
 
+        CMSEngine engine = getCMSEngine();
+        UGSubsystem mUG = engine.getUGSubsystem();
         Enumeration<Group> groups = null;
 
         try {

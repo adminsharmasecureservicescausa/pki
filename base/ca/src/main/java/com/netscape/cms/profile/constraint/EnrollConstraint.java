@@ -19,21 +19,27 @@ package com.netscape.cms.profile.constraint;
 
 import java.util.Enumeration;
 import java.util.Locale;
-import java.util.Vector;
 
+import org.dogtagpki.server.ca.CAEngine;
 import org.mozilla.jss.netscape.security.x509.CertificateExtensions;
 import org.mozilla.jss.netscape.security.x509.Extension;
+import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 import org.mozilla.jss.netscape.security.x509.X509CertInfo;
 
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.profile.EProfileException;
 import com.netscape.certsrv.profile.ERejectException;
 import com.netscape.certsrv.property.EPropertyException;
 import com.netscape.certsrv.property.IDescriptor;
+import com.netscape.certsrv.usrgrp.Certificates;
+import com.netscape.certsrv.usrgrp.EUsrGrpException;
 import com.netscape.cms.profile.common.EnrollProfile;
-import com.netscape.cms.profile.def.PolicyDefault;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.request.Request;
+import com.netscape.cmscore.usrgrp.ExactMatchCertUserLocator;
+import com.netscape.cmscore.usrgrp.UGSubsystem;
+import com.netscape.cmscore.usrgrp.User;
+
+import netscape.ldap.LDAPException;
 
 /**
  * This class implements the generic enrollment constraint.
@@ -42,29 +48,9 @@ import com.netscape.cmscore.request.Request;
  */
 public abstract class EnrollConstraint extends PolicyConstraint {
 
-    public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(EnrollConstraint.class);
-
-    public static final String CONFIG_NAME = "name";
     public static final String CONFIG_PARAMS = "params";
 
-    protected ConfigStore mConfig;
-    protected Vector<String> mConfigNames = new Vector<>();
-
     public EnrollConstraint() {
-    }
-
-    @Override
-    public Enumeration<String> getConfigNames() {
-        return mConfigNames.elements();
-    }
-
-    public void addConfigName(String name) {
-        mConfigNames.addElement(name);
-    }
-
-    @Override
-    public IDescriptor getConfigDescriptor(Locale locale, String name) {
-        return null;
     }
 
     public IDescriptor getValueDescriptor(Locale locale, String name) {
@@ -124,16 +110,6 @@ public abstract class EnrollConstraint extends PolicyConstraint {
         }
     }
 
-    @Override
-    public void init(ConfigStore config) throws EProfileException {
-        mConfig = config;
-    }
-
-    @Override
-    public ConfigStore getConfigStore() {
-        return mConfig;
-    }
-
     /**
      * Validates the request. The request is not modified
      * during the validation.
@@ -179,15 +155,6 @@ public abstract class EnrollConstraint extends PolicyConstraint {
         return "Enroll Constraint";
     }
 
-    @Override
-    public String getName(Locale locale) {
-        try {
-            return mConfig.getString(CONFIG_NAME);
-        } catch (EBaseException e) {
-            return null;
-        }
-    }
-
     protected Extension getExtension(String name, X509CertInfo info) {
         CertificateExtensions exts = null;
 
@@ -212,10 +179,7 @@ public abstract class EnrollConstraint extends PolicyConstraint {
     }
 
     protected boolean isOptional(String value) {
-        if (value.equals("") || value.equals("-"))
-            return true;
-        else
-            return false;
+        return value.equals("") || value.equals("-");
     }
 
     protected boolean getBoolean(String value) {
@@ -234,8 +198,32 @@ public abstract class EnrollConstraint extends PolicyConstraint {
         return getInt(getConfig(value));
     }
 
-    @Override
-    public boolean isApplicable(PolicyDefault def) {
-        return true;
+    /**
+     * Check if a certificate belongs to a Certificate Manager Agent.
+     * This is used by RA-related constraints to determine authorization level.
+     *
+     * @param cert The certificate to check
+     * @return true if the certificate owner is a member of "Certificate Manager Agents" group
+     */
+    protected boolean isAgentCert(X509CertImpl cert) {
+        ExactMatchCertUserLocator mcu = new ExactMatchCertUserLocator();
+        CAEngine engine = CAEngine.getInstance();
+        mcu.setCMSEngine(engine);
+        X509CertImpl[] certList = new X509CertImpl[1];
+        certList[0] = cert;
+        Certificates ci = new Certificates(certList);
+        User user;
+        try {
+            user = mcu.locateUser(ci);
+        } catch (EUsrGrpException | LDAPException e) {
+            logger.debug("EnrollConstraint: isAgentCert - could not locate user", e);
+            return false;
+        }
+        UGSubsystem uggroup = engine.getUGSubsystem();
+        if (uggroup.isMemberOf(user, "Certificate Manager Agents")) {
+            logger.debug("EnrollConstraint: User {} is a Certificate Manager Agent", user.getUserID());
+            return true;
+        }
+        return false;
     }
 }

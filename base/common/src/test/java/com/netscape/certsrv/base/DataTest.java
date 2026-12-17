@@ -1,23 +1,26 @@
 package com.netscape.certsrv.base;
 
-import static org.junit.Assert.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
-import javax.ws.rs.core.Response;
-
-import org.junit.Before;
-import org.junit.Test;
+import org.apache.http.HttpStatus;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.netscape.certsrv.base.PKIException.Data;
 import com.netscape.certsrv.util.JSONSerializer;
 
 public class DataTest {
 
+    public static Logger logger = LoggerFactory.getLogger(DataTest.class);
+
     private static Data before = new PKIException("test").getData();
 
-    @Before
-    public void setUpBefore() {
+    @BeforeAll
+    public static void setUpBefore() {
         before.className = PKIException.class.getName();
-        before.code = Response.Status.INTERNAL_SERVER_ERROR.getStatusCode();
+        before.code = HttpStatus.SC_INTERNAL_SERVER_ERROR;
         before.message = "An error has occured";
         before.setAttribute("attr1", "value1");
         before.setAttribute("attr2", "value2");
@@ -27,10 +30,10 @@ public class DataTest {
     public void testXML() throws Exception {
         // Act
         String xml = before.toXML();
-        System.out.println("XML (before): " + xml);
+        logger.debug("XML (before): " + xml);
 
         Data afterXML = Data.fromXML(xml);
-        System.out.println("XML (after): " + afterXML.toXML());
+        logger.debug("XML (after): " + afterXML.toXML());
 
         // Assert
         assertEquals(before, afterXML);
@@ -40,10 +43,10 @@ public class DataTest {
     public void testJSON() throws Exception {
         // Act
         String json = before.toJSON();
-        System.out.println("JSON (before): " + json);
+        logger.debug("JSON (before): " + json);
 
         Data afterJSON = JSONSerializer.fromJSON(json, Data.class);
-        System.out.println("JSON (after): " + afterJSON.toJSON());
+        logger.debug("JSON (after): " + afterJSON.toJSON());
 
         // Assert
         assertEquals(before, afterJSON);

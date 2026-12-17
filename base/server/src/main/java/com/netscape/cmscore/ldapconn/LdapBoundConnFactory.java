@@ -17,11 +17,15 @@
 // --- END COPYRIGHT BLOCK ---
 package com.netscape.cmscore.ldapconn;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.ldap.ELdapException;
 import com.netscape.certsrv.ldap.ELdapServerDownException;
-import com.netscape.certsrv.ldap.ILdapConnFactory;
-import com.netscape.cmsutil.password.IPasswordStore;
+import com.netscape.certsrv.ldap.LdapConnFactory;
+import com.netscape.cmsutil.password.PasswordStore;
 
 import netscape.ldap.LDAPConnection;
 import netscape.ldap.LDAPException;
@@ -42,46 +46,17 @@ import netscape.ldap.LDAPv3;
  * XXX not sure how useful this is given that LDAPConnection itself can
  * be shared by multiple threads and cloned.
  */
-public class LdapBoundConnFactory implements ILdapConnFactory {
+public class LdapBoundConnFactory extends LdapConnFactory {
 
-    public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(LdapBoundConnFactory.class);
-
-    protected String id;
-
-    PKISocketConfig config;
-
-    protected int mMinConns = 5;
-    protected int mMaxConns = 1000;
-    protected int mMaxResults = 0;
-
-    protected LdapConnInfo mConnInfo = null;
-    protected LdapAuthInfo mAuthInfo = null;
-    IPasswordStore passwordStore;
-
-    public static final String PROP_MINCONNS = "minConns";
-    public static final String PROP_MAXCONNS = "maxConns";
-    public static final String PROP_MAXRESULTS = "maxResults";
     public static final String PROP_LDAPCONNINFO = "ldapconn";
     public static final String PROP_LDAPAUTHINFO = "ldapauth";
 
-    public static final String PROP_ERROR_IF_DOWN = "errorIfDown";
+    LdapAuthInfo mAuthInfo;
+    PasswordStore passwordStore;
 
-    private int mNumConns = 0; // number of available conns in array
-    private int mTotal = 0; // total num conns
-
-    private boolean doCloning = true;
-    private LdapBoundConnection mMasterConn = null; // master connection object.
-    private LdapBoundConnection[] mConns;
-
-    /**
-     * return error if server is down at creation time.
-     */
-    private boolean mErrorIfDown;
-
-    /**
-     * default value for the above at init time.
-     */
-    private boolean mDefErrorIfDown = false;
+    boolean doCloning = true;
+    LdapBoundConnection mMasterConn; // master connection object.
+    List<LdapBoundConnection> mConns;
 
     /**
      * Constructor for initializing from the config store.
@@ -96,21 +71,6 @@ public class LdapBoundConnFactory implements ILdapConnFactory {
         logger.debug("Creating LdapBoundConnFactor(" + id + ")");
         this.id = id;
         mDefErrorIfDown = defErrorIfDown;
-    }
-
-    @Override
-    public int totalConn() {
-        return mTotal;
-    }
-
-    @Override
-    public synchronized int freeConn() {
-        return mNumConns;
-    }
-
-    @Override
-    public int maxConn() {
-        return mMaxConns;
     }
 
     /**
@@ -132,7 +92,6 @@ public class LdapBoundConnFactory implements ILdapConnFactory {
         logger.debug("Creating LdapBoundConnFactory(" + id + ")");
 
         this.id = id;
-        this.config = config;
 
         this.mMinConns = minConns;
         this.mMaxConns = maxConns;
@@ -161,7 +120,6 @@ public class LdapBoundConnFactory implements ILdapConnFactory {
         logger.debug("Creating LdapBoundConnFactory(" + id + ")");
 
         this.id = id;
-        this.config = config;
 
         this.mMinConns = minConns;
         this.mMaxConns = maxConns;
@@ -171,35 +129,9 @@ public class LdapBoundConnFactory implements ILdapConnFactory {
         this.mAuthInfo = authInfo;
     }
 
-    public void init(
-            PKISocketConfig config,
-            IPasswordStore passwordStore
-            ) throws ELdapException {
+    public void init(LDAPConfig dbConfig) throws EBaseException, ELdapException {
 
         logger.debug("LdapBoundConnFactory: initialization");
-
-        this.config = config;
-        this.passwordStore = passwordStore;
-
-        init();
-    }
-
-    public void init(
-            PKISocketConfig config,
-            LDAPConfig dbConfig,
-            IPasswordStore passwordStore
-            ) throws EBaseException, ELdapException {
-
-        this.passwordStore = passwordStore;
-
-        init(config, dbConfig);
-    }
-
-    public void init(PKISocketConfig config, LDAPConfig dbConfig) throws EBaseException, ELdapException {
-
-        logger.debug("LdapBoundConnFactory: initialization");
-
-        this.config = config;
 
         this.mMinConns = dbConfig.getInteger(PROP_MINCONNS, mMinConns);
         this.mMaxConns = dbConfig.getInteger(PROP_MAXCONNS, mMaxConns);
@@ -214,9 +146,9 @@ public class LdapBoundConnFactory implements ILdapConnFactory {
 
         this.mAuthInfo.init(
                 authConfig,
-                this.mConnInfo.getHost(),
-                this.mConnInfo.getPort(),
-                this.mConnInfo.getSecure());
+                connConfig.getHostname(),
+                connConfig.getPort(),
+                connConfig.isSecure());
 
         mErrorIfDown = dbConfig.getBoolean(PROP_ERROR_IF_DOWN, mDefErrorIfDown);
 
@@ -230,9 +162,9 @@ public class LdapBoundConnFactory implements ILdapConnFactory {
      * initialize parameters obtained from either constructor or
      * config store
      */
-    private void init() throws ELdapException {
+    public void init() throws ELdapException {
 
-        if (mMinConns <= 0)
+        if (mMinConns < 0)
             throw new ELdapException("Invalid minimum number of connections: " + mMinConns);
 
         if (mMaxConns <= 0)
@@ -257,13 +189,15 @@ public class LdapBoundConnFactory implements ILdapConnFactory {
         logger.debug("LdapBoundConnFactory: secure: " + mConnInfo.getSecure());
         logger.debug("LdapBoundConnFactory: authentication: " + mAuthInfo.getAuthType());
 
-        mConns = new LdapBoundConnection[mMaxConns];
+        mConns = new ArrayList<>(Arrays.asList(new LdapBoundConnection[mMaxConns]));
 
-        // Create connection handle and make initial connection
-        makeConnection(mErrorIfDown);
+        if (mMinConns > 0) {
+            // Create connection handle and make initial connection
+            makeConnection(mErrorIfDown);
 
-        // initalize minimum number of connection handles available.
-        makeMinimum();
+            // initalize minimum number of connection handles available.
+            makeMinimum();
+        }
     }
 
     /**
@@ -275,36 +209,7 @@ public class LdapBoundConnFactory implements ILdapConnFactory {
 
         logger.debug("LdapBoundConnFactory: makeConnection(" + errorIfDown + ")");
 
-        try {
-            PKISocketFactory socketFactory;
-            if (mAuthInfo.getAuthType() == LdapAuthInfo.LDAP_AUTHTYPE_SSLCLIENTAUTH) {
-                socketFactory = new PKISocketFactory(mAuthInfo.getClientCertNickname());
-            } else {
-                socketFactory = new PKISocketFactory(mConnInfo.getSecure());
-            }
-            socketFactory.init(config);
-
-            mMasterConn = new LdapBoundConnection(socketFactory, mConnInfo, mAuthInfo);
-            mMasterConn.connectionFactory = this;
-
-        } catch (EBaseException e) {
-            throw new ELdapException("Unable to create socket factory: " + e.getMessage(), e);
-
-        } catch (LDAPException e) {
-            if (e.getLDAPResultCode() == LDAPException.UNAVAILABLE) {
-                // need to intercept this because message from LDAP is
-                // "DSA is unavailable" which confuses with DSA PKI.
-                String message = "LDAP server is unavailable: " + mConnInfo.getHost() + ":" + mConnInfo.getPort();
-                logger.error("LdapBoundConnFactory: " + message, e);
-                if (errorIfDown) {
-                    throw new ELdapServerDownException(message, e);
-                }
-            } else {
-                String message = "Unable to connect to LDAP server: " + e.getMessage();
-                logger.error("LdapBoundConnFactory: " + message, e);
-                throw new ELdapException(message, e);
-            }
-        }
+       mMasterConn = makeNewConnection(errorIfDown);
     }
 
     /**
@@ -318,16 +223,7 @@ public class LdapBoundConnFactory implements ILdapConnFactory {
 
         LdapBoundConnection conn = null;
         try {
-            PKISocketFactory socketFactory;
-            if (mAuthInfo.getAuthType() == LdapAuthInfo.LDAP_AUTHTYPE_SSLCLIENTAUTH) {
-                socketFactory = new PKISocketFactory(mAuthInfo.getClientCertNickname());
-            } else {
-                socketFactory = new PKISocketFactory(mConnInfo.getSecure());
-            }
-            socketFactory.init(config);
-
             conn = new LdapBoundConnection(socketFactory, mConnInfo, mAuthInfo);
-            conn.connectionFactory = this;
 
         } catch (EBaseException e) {
             throw new ELdapException("Unable to create socket factory: " + e.getMessage(), e);
@@ -356,20 +252,29 @@ public class LdapBoundConnFactory implements ILdapConnFactory {
      */
     private void makeMinimum() throws ELdapException {
         String method = "LdapBoundConnFactory.makeMinimum: ";
-        if (mMasterConn == null || !mMasterConn.isConnected()) {
-            logger.debug(method + "master conn not available; returning");
-            return;
+        boolean cloning = false;
+        int realMin = Math.max(mMinConns, 1);
+        if (mMasterConn != null && mMasterConn.isConnected() && doCloning) {
+            logger.debug(method + "connections will be cloned from the master");
+            cloning = true;
+        } else {
+            logger.debug(method + "master conn not available.");
         }
+
         int increment;
         logger.debug(method + "begins: total connections: " + mTotal);
         logger.debug(method + "begins: available connections: " + mNumConns);
 
-        if (mNumConns < mMinConns && mTotal <= mMaxConns) {
-            increment = Math.min(mMinConns - mNumConns, mMaxConns - mTotal);
+        if (mNumConns < realMin && mTotal <= mMaxConns) {
+            increment = Math.min(realMin - mNumConns, mMaxConns - mTotal);
             logger.debug(method + "increasing minimum connections by " + increment);
 
             for (int i = increment - 1; i >= 0; i--) {
-                mConns[i] = doCloning ? (LdapBoundConnection) mMasterConn.clone() : makeNewConnection(true);
+                if (cloning) {
+                    mConns.set(i, (LdapBoundConnection) mMasterConn.clone());
+                } else {
+                    mConns.set(i, makeNewConnection(true));
+                }
             }
 
             mTotal += increment;
@@ -429,75 +334,72 @@ public class LdapBoundConnFactory implements ILdapConnFactory {
      */
     public synchronized LdapBoundConnection getConn(boolean waitForConn)
             throws ELdapException {
-        boolean waited = false;
-
-        logger.debug("LdapBoundConnFactory: getting a connection");
+        LdapBoundConnection conn = null;
+        String method = "LdapBoundConnFactory (" + id + ").getConn: ";
+        logger.debug(method + "initial values. Total: " + mTotal + ", pool: " + mNumConns);
 
         if (mMasterConn != null)
-            logger.debug("LdapBoundConnFactory: master connection is connected: " + mMasterConn.isConnected());
+            logger.debug(method + "master connection is connected: " + mMasterConn.isConnected());
         else
-            logger.debug("LdapBoundConnFactory: master connection is null");
+            logger.debug(method + "master connection is null");
 
-        if (mMasterConn == null || !mMasterConn.isConnected()) {
+        if ((mMasterConn == null || !mMasterConn.isConnected()) && mMinConns > 0) {
             try {
                 makeConnection(true);
             } catch (ELdapException e) {
                 mMasterConn = null;
-                logger.error("LdapBoundConnFactory: Unable to create master connection: " + e.getMessage(), e);
-                throw e;
+                throw new ELdapException("LdapBoundConnFactory: Unable to create master connection. " + e.getMessage(), e);
             }
         }
-
-        if (mNumConns == 0)
-            makeMinimum();
 
         if (mNumConns == 0) {
-            if (!waitForConn)
-                return null;
-            try {
+            makeMinimum();
+        }
+
+
+        while (mNumConns == 0) {
+            logger.warn("LdapBoundConnFactory: waiting connections for " + mConnInfo.getHost() + ":" + mConnInfo.getPort());
+            if (!waitForConn) {
                 logger.warn("LdapBoundConnFactory: out of LDAP connections");
-                waited = true;
-                while (mNumConns == 0)
-                    wait();
+                return null;
+            }
+            try {
+                wait();
             } catch (InterruptedException e) {
+                logger.warn("LdapBoundConnFactory: connection wait interrupted");
+                return null;
+            }
+            if (mMinConns == 0) {
+                makeMinimum();
             }
         }
+
         mNumConns--;
-        LdapBoundConnection conn = mConns[mNumConns];
+        conn = mConns.get(mNumConns);
+        mConns.set(mNumConns, null);
+        logger.debug("LdapBoundConnFactory: number of connections: " + mNumConns);
 
-        boolean isConnected = false;
-        if (conn != null) {
-            isConnected = conn.isConnected();
-        }
 
-        logger.debug("LdapBoundConnFactory: connection already connected: " + isConnected);
-
-        //If masterConn is still alive, lets try to bring this one
-        //back to life
-
-        if (!isConnected && mMasterConn != null && mMasterConn.isConnected()) {
+        if (conn == null || !conn.isConnected()) {
             logger.debug("LdapBoundConnFactory: reestablishing connection");
-
-            if (doCloning) {
-                mConns[mNumConns] = (LdapBoundConnection) mMasterConn.clone();
-            } else {
-                try {
-                    mConns[mNumConns] = makeNewConnection(true);
-                } catch (ELdapException e) {
-                    mConns[mNumConns] = null;
+            try {
+                if (mMinConns > 0 &&
+                        doCloning &&
+                        mMasterConn != null) {
+                    conn = (LdapBoundConnection) mMasterConn.clone();
+                } else {
+                    conn = makeNewConnection(true);
                 }
+            } catch (ELdapException e) {
+                mTotal--;
+                String message = "Unable to reestablish LDAP connection: " + e.getMessage();
+                logger.error("LdapBoundConnFactory: " + message, e);
+                throw new ELdapException(message, e);
             }
-            conn = mConns[mNumConns];
-
             logger.debug("LdapBoundConnFactory: connection reestablished");
         }
 
-        mConns[mNumConns] = null;
 
-        if (waited) {
-            logger.warn("LdapBoundConnFactory: connections are available for " + mConnInfo.getHost() + ":" + mConnInfo.getPort());
-        }
-        logger.debug("LdapBoundConnFactory: number of connections: " + mNumConns);
 
         try {
             // Before returning the connection, set the SIZELIMIT option; this
@@ -508,7 +410,7 @@ public class LdapBoundConnFactory implements ILdapConnFactory {
         } catch (LDAPException e) {
             throw new ELdapException("Unable to set LDAP size limit: " + e.getMessage(), e);
         }
-
+        logger.debug(method + " final values. Total: " + mTotal + ", pool: " + mNumConns);
         return conn;
     }
 
@@ -532,6 +434,9 @@ public class LdapBoundConnFactory implements ILdapConnFactory {
      */
     @Override
     public synchronized void returnConn(LDAPConnection conn) {
+        String method = "LdapBoundConnFactory (" + id + ").returnConn: ";
+        logger.debug(method + "initial values. Total: " + mTotal + ", pool: " + mNumConns);
+
         if (conn == null) {
             return;
         }
@@ -544,26 +449,26 @@ public class LdapBoundConnFactory implements ILdapConnFactory {
             return;
         }
 
-        if (boundconn.connectionFactory != this) {
-            logger.warn("LdapBoundConnFactory: Unknown connection");
+        if (mConns.contains(conn)) {
+            logger.warn("LdapBoundConnFactory: Connection already returned");
+            --mTotal;
+            notifyAll();
+            return;
         }
 
-        for (int i = 0; i < mNumConns; i++) {
-            if (mConns[i] == conn) {
-                logger.warn("LdapBoundConnFactory: Connection already returned");
+        if (mNumConns < mMinConns) {
+            mConns.set(mNumConns++, boundconn);
+        } else {
+            try {
+                boundconn.disconnect();
+            } catch(LDAPException e) {
+                logger.warn("LdapBoundConnFactory: Unable to disconnect: " + e.getMessage(), e);
             }
+            --mTotal;
         }
+        notifyAll();
+        logger.debug(method + " final values. Total: " + mTotal + ", pool: " + mNumConns);
 
-        mConns[mNumConns++] = boundconn;
-        logger.debug("LdapBoundConnFactory: number of connections: " + mNumConns);
-
-        notify();
-    }
-
-    @Override
-    protected void finalize()
-            throws Exception {
-        reset();
     }
 
     /**
@@ -579,11 +484,11 @@ public class LdapBoundConnFactory implements ILdapConnFactory {
         if (mNumConns == mTotal) {
             for (int i = 0; i < mNumConns; i++) {
                 try {
-                    mConns[i].disconnect();
+                    mConns.get(i).disconnect();
                 } catch (LDAPException e) {
                     logger.warn("LdapBoundConnFactory: Unable to disconnect: " + e.getMessage(), e);
                 }
-                mConns[i] = null;
+                mConns.set(i, null);
             }
             if (mMasterConn != null) {
                 try {
@@ -597,6 +502,7 @@ public class LdapBoundConnFactory implements ILdapConnFactory {
             mMasterConn = null;
             mTotal = 0;
             mNumConns = 0;
+            mConns = new ArrayList<>(Arrays.asList(new LdapBoundConnection[mMaxConns]));
         } else {
             String message = "Unable to reset LDAP connection factory due to outstanding connections";
             logger.error("LdapBoundConnFactory: " + message);
@@ -613,9 +519,9 @@ public class LdapBoundConnFactory implements ILdapConnFactory {
         logger.debug("Destroying LdapBoundConnFactory(" + id + ")");
 
         for (int i = 0; i < mNumConns; i++) {
-            if (mConns[i] != null) {
-                mConns[i].close();
-                mConns[i] = null;
+            if (mConns.get(i) != null) {
+                mConns.get(i).close();
+                mConns.set(i, null);
             }
         }
 
@@ -634,24 +540,17 @@ public class LdapBoundConnFactory implements ILdapConnFactory {
     }
 
     /**
-     * return ldap connection info
-     */
-    public LdapConnInfo getConnInfo() {
-        return mConnInfo;
-    }
-
-    /**
      * return ldap authentication info
      */
     public LdapAuthInfo getAuthInfo() {
         return mAuthInfo;
     }
 
-    public IPasswordStore getPasswordStore() {
+    public PasswordStore getPasswordStore() {
         return passwordStore;
     }
 
-    public void setPasswordStore(IPasswordStore passwordStore) {
+    public void setPasswordStore(PasswordStore passwordStore) {
         this.passwordStore = passwordStore;
     }
 }

@@ -23,19 +23,15 @@ import java.util.StringTokenizer;
 import java.util.Vector;
 
 import org.dogtagpki.legacy.policy.EPolicyException;
-import org.dogtagpki.legacy.policy.IEnrollmentPolicy;
+import org.dogtagpki.legacy.policy.EnrollmentPolicy;
 import org.dogtagpki.legacy.policy.IExpression;
-import org.dogtagpki.legacy.policy.IKeyArchivalPolicy;
-import org.dogtagpki.legacy.policy.IKeyRecoveryPolicy;
-import org.dogtagpki.legacy.policy.IPolicyProcessor;
-import org.dogtagpki.legacy.policy.IPolicyRule;
-import org.dogtagpki.legacy.policy.IPolicySet;
-import org.dogtagpki.legacy.policy.IRenewalPolicy;
-import org.dogtagpki.legacy.policy.IRevocationPolicy;
+import org.dogtagpki.legacy.policy.PolicyProcessor;
+import org.dogtagpki.legacy.policy.RenewalPolicy;
+import org.dogtagpki.legacy.policy.RevocationPolicy;
+import org.dogtagpki.legacy.server.policy.PolicyRule;
 
 import com.netscape.certsrv.authority.IAuthority;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.ISubsystem;
 import com.netscape.certsrv.common.Constants;
 import com.netscape.certsrv.request.PolicyResult;
 import com.netscape.cmscore.apps.CMS;
@@ -61,10 +57,11 @@ import com.netscape.cmscore.request.RequestQueue;
  * @author kanda
  * @version $Revision$, $Date$
  */
-public class GenericPolicyProcessor implements IPolicyProcessor {
+public class GenericPolicyProcessor extends PolicyProcessor {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(GenericPolicyProcessor.class);
 
+    protected CMSEngine engine;
     protected ConfigStore mConfig;
     protected EngineConfig mGlobalStore = null;
     protected IAuthority mAuthority = null;
@@ -85,8 +82,6 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
     PolicySet mEnrollmentRules = new PolicySet("EnrollmentRules");
     PolicySet mRenewalRules = new PolicySet("RenewalRules");
     PolicySet mRevocationRules = new PolicySet("RevocationRules");
-    PolicySet mKeyRecoveryRules = new PolicySet("KeyRecoveryRules");
-    PolicySet mKeyArchivalRules = new PolicySet("KeyArchivalRules");
     private String[] mSystemDefaults = null;
     private boolean mInitSystemPolicies;
 
@@ -100,6 +95,14 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
 
     public GenericPolicyProcessor(boolean initSystemPolicies) {
         mInitSystemPolicies = initSystemPolicies; // KRA
+    }
+
+    public CMSEngine getCMSEngine() {
+        return engine;
+    }
+
+    public void setCMSEngine(CMSEngine engine) {
+        this.engine = engine;
     }
 
     public void setId(String id) throws EBaseException {
@@ -121,7 +124,7 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
     }
 
     @Override
-    public ISubsystem getAuthority() {
+    public IAuthority getAuthority() {
         return mAuthority;
     }
 
@@ -146,7 +149,6 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
     public synchronized void init(IAuthority owner, ConfigStore config) throws EBaseException {
         logger.debug("GenericPolicyProcessor::init begins");
 
-        CMSEngine engine = CMS.getCMSEngine();
         EngineConfig configStore = engine.getConfig();
 
         mAuthority = owner;
@@ -172,7 +174,7 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
                     PKI_Subsystem.trim().equalsIgnoreCase("kra")) {
                 String policyStatus = PKI_Subsystem.trim().toLowerCase()
                                     + "." + "Policy"
-                                    + "." + IPolicyProcessor.PROP_ENABLE;
+                                    + "." + PolicyProcessor.PROP_ENABLE;
 
                 if (configStore.getBoolean(policyStatus, true) == true) {
                     // NOTE:  If "<subsystem>.Policy.enable=<boolean>" is
@@ -207,7 +209,7 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
 
         // Read all registered policies first..
         ConfigStore c = config.getSubStore(PROP_IMPL, ConfigStore.class);
-        Enumeration<String> mImpls = c.getSubStoreNames();
+        Enumeration<String> mImpls = c.getSubStoreNames().elements();
 
         while (mImpls.hasMoreElements()) {
             String id = mImpls.nextElement();
@@ -229,11 +231,9 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
             try {
                 Object o = Class.forName(clPath).getDeclaredConstructor().newInstance();
 
-                if (!(o instanceof IEnrollmentPolicy) &&
-                        !(o instanceof IRenewalPolicy) &&
-                        !(o instanceof IRevocationPolicy) &&
-                        !(o instanceof IKeyRecoveryPolicy) &&
-                        !(o instanceof IKeyArchivalPolicy))
+                if (!(o instanceof EnrollmentPolicy) &&
+                        !(o instanceof RenewalPolicy) &&
+                        !(o instanceof RevocationPolicy))
                     throw new EPolicyException(
                             CMS.getUserMessage("CMS_POLICY_INVALID_POLICY_IMPL", clPath));
             } catch (EBaseException e) {
@@ -257,12 +257,11 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
         if (policyOrder == null) {
             return;
             // throw new EPolicyException(PolicyResources.NO_POLICY_ORDERING);
-        } else {
-            StringTokenizer tokens = new StringTokenizer(policyOrder, ",");
+        }
+        StringTokenizer tokens = new StringTokenizer(policyOrder, ",");
 
-            while (tokens.hasMoreTokens()) {
-                mPolicyOrder.addElement(tokens.nextToken().trim());
-            }
+        while (tokens.hasMoreTokens()) {
+            mPolicyOrder.addElement(tokens.nextToken().trim());
         }
 
         // Now Read Policy configurations and construct policy objects
@@ -281,7 +280,7 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
             if (c == null || c.size() == 0)
                 throw new EPolicyException(CMS.getUserMessage("CMS_POLICY_NO_POLICY_CONFIG",
                             instanceName));
-            IPolicyRule rule = null;
+            PolicyRule rule = null;
             String implName;
             boolean enabled;
             IExpression filterExp;
@@ -314,7 +313,7 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
             String classpath = regPolicy.getClassPath();
 
             try {
-                rule = (IPolicyRule) Class.forName(classpath).getDeclaredConstructor().newInstance();
+                rule = (PolicyRule) Class.forName(classpath).getDeclaredConstructor().newInstance();
                 rule.setInstanceName(instanceName);
                 rule.init(this, c);
             } catch (Throwable e) {
@@ -359,11 +358,7 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
 
     public boolean isProfileRequest(Request request) {
         String profileId = request.getExtDataInString(Request.PROFILE_ID);
-
-        if (profileId == null || profileId.equals(""))
-            return false;
-        else
-            return true;
+        return profileId != null && !profileId.equals("");
     }
 
     /**
@@ -372,9 +367,8 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
      * @param request The given request
      * @return The policy result object.
      */
-    @Override
     public PolicyResult apply(Request request) {
-        IPolicySet rules = null;
+        PolicySet rules = null;
         String op = request.getRequestType();
 
         logger.debug("GenericPolicyProcessor: apply begins");
@@ -399,10 +393,6 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
             rules = mRenewalRules;
         else if (op.equalsIgnoreCase(Request.REVOCATION_REQUEST))
             rules = mRevocationRules;
-        else if (op.equalsIgnoreCase(Request.KEY_RECOVERY_REQUEST))
-            rules = mKeyRecoveryRules;
-        else if (op.equalsIgnoreCase(Request.KEY_ARCHIVAL_REQUEST))
-            rules = mKeyArchivalRules;
         else {
             // It aint' a CMP request. We don't care.
             return PolicyResult.ACCEPTED;
@@ -447,8 +437,6 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
         mEnrollmentRules.printPolicies();
         mRenewalRules.printPolicies();
         mRevocationRules.printPolicies();
-        mKeyRecoveryRules.printPolicies();
-        mKeyArchivalRules.printPolicies();
     }
 
     @Override
@@ -457,17 +445,17 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
     }
 
     @Override
-    public Enumeration<IPolicyRule> getPolicyImpls() {
-        Vector<IPolicyRule> impls = new Vector<>();
+    public Enumeration<PolicyRule> getPolicyImpls() {
+        Vector<PolicyRule> impls = new Vector<>();
         Enumeration<RegisteredPolicy> enum1 = mImplTable.elements();
-        Enumeration<IPolicyRule> ret = null;
+        Enumeration<PolicyRule> ret = null;
 
         try {
             while (enum1.hasMoreElements()) {
                 RegisteredPolicy regPolicy = enum1.nextElement();
 
                 // Make an Instance of it
-                IPolicyRule ruleImpl = (IPolicyRule) Class.forName(regPolicy.getClassPath()).getDeclaredConstructor().newInstance();
+                PolicyRule ruleImpl = (PolicyRule) Class.forName(regPolicy.getClassPath()).getDeclaredConstructor().newInstance();
 
                 impls.addElement(ruleImpl);
             }
@@ -497,15 +485,15 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
     }
 
     @Override
-    public IPolicyRule getPolicyImpl(String id) {
+    public PolicyRule getPolicyImpl(String id) {
         RegisteredPolicy regImpl = mImplTable.get(id);
 
         if (regImpl == null)
             return null;
-        IPolicyRule impl = null;
+        PolicyRule impl = null;
 
         try {
-            impl = (IPolicyRule) Class.forName(regImpl.getClassPath()).getDeclaredConstructor().newInstance();
+            impl = (PolicyRule) Class.forName(regImpl.getClassPath()).getDeclaredConstructor().newInstance();
         } catch (Exception e) {
             logger.warn("Unable to get policy implementation: " + e.getMessage(), e);
         }
@@ -514,7 +502,7 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
 
     @Override
     public Vector<String> getPolicyImplConfig(String id) {
-        IPolicyRule rp = getPolicyImpl(id);
+        PolicyRule rp = getPolicyImpl(id);
 
         if (rp == null)
             return null;
@@ -522,8 +510,8 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
 
         if (v == null)
             v = new Vector<>();
-        v.insertElementAt(IPolicyRule.PROP_ENABLE + "=" + "true", 0);
-        v.insertElementAt(IPolicyRule.PROP_PREDICATE + "=" + " ", 1);
+        v.insertElementAt(PolicyRule.PROP_ENABLE + "=" + "true", 0);
+        v.insertElementAt(PolicyRule.PROP_PREDICATE + "=" + " ", 1);
         return v;
     }
 
@@ -589,11 +577,9 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
         }
 
         // Does the class implement one of the four interfaces?
-        if (!(impl instanceof IEnrollmentPolicy) &&
-                !(impl instanceof IRenewalPolicy) &&
-                !(impl instanceof IRevocationPolicy) &&
-                !(impl instanceof IKeyRecoveryPolicy) &&
-                !(impl instanceof IKeyArchivalPolicy))
+        if (!(impl instanceof EnrollmentPolicy) &&
+                !(impl instanceof RenewalPolicy) &&
+                !(impl instanceof RevocationPolicy))
             throw new EPolicyException(
                     CMS.getUserMessage("CMS_POLICY_INVALID_POLICY_IMPL", classPath));
 
@@ -620,10 +606,10 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
     }
 
     @Override
-    public Enumeration<IPolicyRule> getPolicyInstances() {
-        Vector<IPolicyRule> rules = new Vector<>();
+    public Enumeration<PolicyRule> getPolicyInstances() {
+        Vector<PolicyRule> rules = new Vector<>();
         Enumeration<String> enum1 = mPolicyOrder.elements();
-        Enumeration<IPolicyRule> ret = null;
+        Enumeration<PolicyRule> ret = null;
 
         try {
             while (enum1.hasMoreElements()) {
@@ -659,7 +645,7 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
     }
 
     @Override
-    public IPolicyRule getPolicyInstance(String id) {
+    public PolicyRule getPolicyInstance(String id) {
         PolicyInstance policyInstance = mInstanceTable.get(id);
 
         return (policyInstance == null) ? null : policyInstance.getRule();
@@ -727,18 +713,14 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
             throw new EPolicyException(message, e);
         }
 
-        IPolicyRule rule = instance.getRule();
+        PolicyRule rule = instance.getRule();
 
-        if (rule instanceof IEnrollmentPolicy)
+        if (rule instanceof EnrollmentPolicy)
             mEnrollmentRules.removeRule(id);
-        if (rule instanceof IRenewalPolicy)
+        if (rule instanceof RenewalPolicy)
             mRenewalRules.removeRule(id);
-        if (rule instanceof IRevocationPolicy)
+        if (rule instanceof RevocationPolicy)
             mRevocationRules.removeRule(id);
-        if (rule instanceof IKeyRecoveryPolicy)
-            mKeyRecoveryRules.removeRule(id);
-        if (rule instanceof IKeyArchivalPolicy)
-            mKeyArchivalRules.removeRule(id);
 
         // Delete the instance
         mInstanceTable.remove(id);
@@ -752,10 +734,10 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
             throw new EPolicyException(
                     CMS.getUserMessage("CMS_POLICY_DUPLICATE_INST_ID", id));
         // There should be an implmentation for this rule.
-        String implName = ht.get(IPolicyRule.PROP_IMPLNAME);
+        String implName = ht.get(PolicyRule.PROP_IMPLNAME);
 
         // See if there is an implementation with this name.
-        IPolicyRule rule = getPolicyImpl(implName);
+        PolicyRule rule = getPolicyImpl(implName);
 
         if (rule == null)
             throw new EPolicyException(
@@ -781,7 +763,7 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
         rule.init(this, newStore);
 
         // Add the rule to the table.
-        String enabledStr = ht.get(IPolicyRule.PROP_ENABLE);
+        String enabledStr = ht.get(PolicyRule.PROP_ENABLE);
         boolean active = false;
 
         if (enabledStr == null || enabledStr.trim().length() == 0 ||
@@ -789,7 +771,7 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
             active = true;
 
         // Set the predicate if any present on the rule.
-        String predicate = ht.get(IPolicyRule.PROP_PREDICATE).trim();
+        String predicate = ht.get(PolicyRule.PROP_PREDICATE).trim();
         IExpression exp = null;
 
         if (predicate.trim().length() > 0)
@@ -831,17 +813,17 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
         if (policyInstance == null)
             throw new EPolicyException(
                     CMS.getUserMessage("CMS_POLICY_INVALID_POLICY_INSTANCE", id));
-        IPolicyRule rule = policyInstance.getRule();
+        PolicyRule rule = policyInstance.getRule();
 
         // The impl id shouldn't change
-        String implId = ht.get(IPolicyRule.PROP_IMPLNAME);
+        String implId = ht.get(PolicyRule.PROP_IMPLNAME);
 
         if (!implId.equals(policyInstance.getImplId()))
             throw new EPolicyException(
                     CMS.getUserMessage("CMS_POLICY_IMPLCHANGE_ERROR", id));
 
         // Make a new rule instance
-        IPolicyRule newRule = getPolicyImpl(implId);
+        PolicyRule newRule = getPolicyImpl(implId);
 
         if (newRule == null) // Can't happen, but just in case..
             throw new EPolicyException(
@@ -854,7 +836,7 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
         ConfigStore newStore = new ConfigStore(id);
 
         // See if the rule is disabled.
-        String enabledStr = ht.get(IPolicyRule.PROP_ENABLE);
+        String enabledStr = ht.get(PolicyRule.PROP_ENABLE);
         boolean active = false;
 
         if (enabledStr == null || enabledStr.trim().length() == 0 ||
@@ -862,7 +844,7 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
             active = true;
 
         // Set the predicate expression.
-        String predicate = ht.get(IPolicyRule.PROP_PREDICATE).trim();
+        String predicate = ht.get(PolicyRule.PROP_PREDICATE).trim();
         IExpression exp = null;
 
         if (predicate.trim().length() > 0)
@@ -903,7 +885,7 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
         }
 
         // Predicate for the persistent rule can't be changed.
-        ht.put(IPolicyRule.PROP_ENABLE, String.valueOf(active));
+        ht.put(PolicyRule.PROP_ENABLE, String.valueOf(active));
 
         // put old config store parameters first.
         for (Enumeration<String> oldkeys = oldStore.keys(); oldkeys.hasMoreElements();) {
@@ -973,28 +955,20 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
         // If rule is disabled, we need to remove it from the
         // policy set.
         if (!active) {
-            if (rule instanceof IEnrollmentPolicy)
+            if (rule instanceof EnrollmentPolicy)
                 mEnrollmentRules.removeRule(id);
-            if (rule instanceof IRenewalPolicy)
+            if (rule instanceof RenewalPolicy)
                 mRenewalRules.removeRule(id);
-            if (rule instanceof IRevocationPolicy)
+            if (rule instanceof RevocationPolicy)
                 mRevocationRules.removeRule(id);
-            if (rule instanceof IKeyRecoveryPolicy)
-                mKeyRecoveryRules.removeRule(id);
-            if (rule instanceof IKeyArchivalPolicy)
-                mKeyArchivalRules.removeRule(id);
         } else // replace the rule
         {
-            if (rule instanceof IEnrollmentPolicy)
+            if (rule instanceof EnrollmentPolicy)
                 mEnrollmentRules.replaceRule(id, newRule);
-            if (rule instanceof IRenewalPolicy)
+            if (rule instanceof RenewalPolicy)
                 mRenewalRules.replaceRule(id, newRule);
-            if (rule instanceof IRevocationPolicy)
+            if (rule instanceof RevocationPolicy)
                 mRevocationRules.replaceRule(id, newRule);
-            if (rule instanceof IKeyRecoveryPolicy)
-                mKeyRecoveryRules.replaceRule(id, newRule);
-            if (rule instanceof IKeyArchivalPolicy)
-                mKeyArchivalRules.replaceRule(id, newRule);
         }
     }
 
@@ -1026,28 +1000,22 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
         PolicySet enrollmentRules = new PolicySet("EnrollmentRules");
         PolicySet renewalRules = new PolicySet("RenewalRules");
         PolicySet revocationRules = new PolicySet("RevocationRules");
-        PolicySet keyRecoveryRules = new PolicySet("KeyRecoveryRules");
-        PolicySet keyArchivalRules = new PolicySet("KeyArchivalRules");
 
         // add system default rules first.
         try {
             for (int i = 0; i < mSystemDefaults.length; i++) {
                 String defRuleName = mSystemDefaults[i].substring(
                         mSystemDefaults[i].lastIndexOf('.') + 1);
-                IPolicyRule defRule = (IPolicyRule) Class.forName(mSystemDefaults[i]).getDeclaredConstructor().newInstance();
+                PolicyRule defRule = (PolicyRule) Class.forName(mSystemDefaults[i]).getDeclaredConstructor().newInstance();
                 ConfigStore ruleConfig = mConfig.getSubStore(PROP_DEF_POLICIES + "." + defRuleName, ConfigStore.class);
 
                 defRule.init(this, ruleConfig);
-                if (defRule instanceof IEnrollmentPolicy)
+                if (defRule instanceof EnrollmentPolicy)
                     enrollmentRules.addRule(defRuleName, defRule);
-                else if (defRule instanceof IRenewalPolicy)
+                else if (defRule instanceof RenewalPolicy)
                     renewalRules.addRule(defRuleName, defRule);
-                else if (defRule instanceof IRevocationPolicy)
+                else if (defRule instanceof RevocationPolicy)
                     revocationRules.addRule(defRuleName, defRule);
-                else if (defRule instanceof IKeyRecoveryPolicy)
-                    keyRecoveryRules.addRule(defRuleName, defRule);
-                else if (defRule instanceof IKeyArchivalPolicy)
-                    keyArchivalRules.addRule(defRuleName, defRule);
                 // else ignore the darned rule.
             }
         } catch (Throwable e) {
@@ -1069,26 +1037,20 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
 
             // Add the rule to the policy set according to category if a
             // rule is enabled.
-            IPolicyRule rule = pInstance.getRule();
+            PolicyRule rule = pInstance.getRule();
 
-            if (rule instanceof IEnrollmentPolicy)
+            if (rule instanceof EnrollmentPolicy)
                 enrollmentRules.addRule(instanceName, rule);
-            else if (rule instanceof IRenewalPolicy)
+            else if (rule instanceof RenewalPolicy)
                 renewalRules.addRule(instanceName, rule);
-            else if (rule instanceof IRevocationPolicy)
+            else if (rule instanceof RevocationPolicy)
                 revocationRules.addRule(instanceName, rule);
-            else if (rule instanceof IKeyRecoveryPolicy)
-                keyRecoveryRules.addRule(instanceName, rule);
-            else if (rule instanceof IKeyArchivalPolicy)
-                keyArchivalRules.addRule(instanceName, rule);
             // else ignore the darned rule.
         }
 
         mEnrollmentRules = enrollmentRules;
         mRenewalRules = renewalRules;
         mRevocationRules = revocationRules;
-        mKeyRecoveryRules = keyRecoveryRules;
-        mKeyArchivalRules = keyArchivalRules;
         mPolicyOrder = policyOrder;
 
         // Now change the ordering in the config file.
@@ -1132,11 +1094,7 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
 
     private String getRuleOrderString(Vector<String> rules, String newRule) {
         String currentRules = getRuleOrderString(rules);
-
-        if (currentRules == null || currentRules.length() == 0)
-            return newRule;
-        else
-            return currentRules + "," + newRule;
+        return currentRules.length() == 0 ? newRule : currentRules + "," + newRule;
     }
 
     /**
@@ -1214,11 +1172,11 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
                 Class<?> clazz = Class.forName(mSystemDefaults[i]);
                 Object o = clazz.getDeclaredConstructor().newInstance();
 
-                if (!(o instanceof IPolicyRule)) {
+                if (!(o instanceof PolicyRule)) {
                     throw new EPolicyException(className + " does not implement IPolicyRule");
                 }
 
-                IPolicyRule rule = (IPolicyRule) o;
+                PolicyRule rule = (PolicyRule) o;
 
                 String ruleName = className.substring(className.lastIndexOf('.') + 1);
                 ConfigStore ruleConfig = mConfig.getSubStore(PROP_DEF_POLICIES + "." + ruleName, ConfigStore.class);
@@ -1366,17 +1324,13 @@ public class GenericPolicyProcessor implements IPolicyProcessor {
         }
     }
 
-    private void addRule(String ruleName, IPolicyRule rule) {
-        if (rule instanceof IEnrollmentPolicy)
+    private void addRule(String ruleName, PolicyRule rule) {
+        if (rule instanceof EnrollmentPolicy)
             mEnrollmentRules.addRule(ruleName, rule);
-        if (rule instanceof IRenewalPolicy)
+        if (rule instanceof RenewalPolicy)
             mRenewalRules.addRule(ruleName, rule);
-        if (rule instanceof IRevocationPolicy)
+        if (rule instanceof RevocationPolicy)
             mRevocationRules.addRule(ruleName, rule);
-        if (rule instanceof IKeyRecoveryPolicy)
-            mKeyRecoveryRules.addRule(ruleName, rule);
-        if (rule instanceof IKeyArchivalPolicy)
-            mKeyArchivalRules.addRule(ruleName, rule);
     }
 
     private boolean isSystemDefaultPolicy(String clPath) {

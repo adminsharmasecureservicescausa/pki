@@ -17,6 +17,9 @@
 // --- END COPYRIGHT BLOCK ---
 package com.netscape.cmscore.authentication;
 
+import java.util.Enumeration;
+import java.util.Locale;
+
 import org.dogtagpki.server.authentication.AuthManager;
 import org.dogtagpki.server.authentication.AuthManagerConfig;
 import org.dogtagpki.server.authentication.AuthToken;
@@ -25,16 +28,16 @@ import org.dogtagpki.server.authentication.AuthenticationConfig;
 import com.netscape.certsrv.authentication.AuthCredentials;
 import com.netscape.certsrv.authentication.EInvalidCredentials;
 import com.netscape.certsrv.authentication.EMissingCredential;
-import com.netscape.certsrv.authentication.IPasswdUserDBAuthentication;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.ldap.ELdapException;
+import com.netscape.certsrv.dbs.DBException;
+import com.netscape.certsrv.profile.EProfileException;
+import com.netscape.certsrv.property.IDescriptor;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.apps.CMSEngine;
-import com.netscape.cmscore.apps.EngineConfig;
+import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.dbs.DBSubsystem;
 import com.netscape.cmscore.ldapconn.LdapAnonConnFactory;
 import com.netscape.cmscore.ldapconn.LdapConnInfo;
-import com.netscape.cmscore.ldapconn.PKISocketConfig;
+import com.netscape.cmscore.request.Request;
 import com.netscape.cmscore.usrgrp.UGSubsystem;
 import com.netscape.cmscore.usrgrp.User;
 
@@ -46,36 +49,27 @@ import netscape.ldap.LDAPException;
  * Used to authenticate administrators in the Certificate Server Console.
  * Authentications by checking the uid and password against the
  * database.
- * <P>
  *
  * @author lhsiao, cfu
- * @version $Revision$, $Date$
  */
-public class PasswdUserDBAuthentication implements AuthManager, IPasswdUserDBAuthentication {
+public class PasswdUserDBAuthentication extends AuthManager {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(PasswdUserDBAuthentication.class);
 
     /* required credentials. uid, pwd are strings */
+    public static final String CRED_UID = "uid";
+    public static final String CRED_PWD = "pwd";
+
+    /* attribute in returned token */
+    public static final String TOKEN_USERDN = "userdn";
+    public static final String TOKEN_USERID = "userid";
+
+    /* required credentials. uid, pwd are strings */
     protected static String[] mRequiredCred = { CRED_UID, CRED_PWD };
 
-    /* configuration params to pass to console (none) */
-    protected static String[] mConfigParams = null;
-
-    private String mName = null;
-    private String mImplName = null;
-    private AuthenticationConfig authenticationConfig;
-    private AuthManagerConfig mConfig;
     private LdapAnonConnFactory mAnonConnFactory = null;
 
     public PasswdUserDBAuthentication() {
-    }
-
-    public AuthenticationConfig getAuthenticationConfig() {
-        return authenticationConfig;
-    }
-
-    public void setAuthenticationConfig(AuthenticationConfig authenticationConfig) {
-        this.authenticationConfig = authenticationConfig;
     }
 
     /**
@@ -89,22 +83,23 @@ public class PasswdUserDBAuthentication implements AuthManager, IPasswdUserDBAut
      *            authentication subsystem.
      */
     @Override
-    public void init(String name, String implName, AuthManagerConfig config)
+    public void init(
+            AuthenticationConfig authenticationConfig,
+            String name, String implName, AuthManagerConfig config)
             throws EBaseException {
+        this.authenticationConfig = authenticationConfig;
         mName = name;
         mImplName = implName;
         mConfig = config;
 
-        CMSEngine engine = CMS.getCMSEngine();
-        EngineConfig cs = engine.getConfig();
-
-        PKISocketConfig socketConfig = cs.getSocketConfig();
-
         DBSubsystem dbSubsystem = engine.getDBSubsystem();
         LdapConnInfo ldapinfo = dbSubsystem.getLdapConnInfo();
 
-        mAnonConnFactory = new LdapAnonConnFactory("PasswdUserDBAuthentication", 3, 20, ldapinfo);
-        mAnonConnFactory.init(socketConfig);
+        mAnonConnFactory = engine.createLdapAnonConnFactory("PasswdUserDBAuthentication", 0, 20, ldapinfo);
+    }
+
+    @Override
+    public void init(ConfigStore config) throws EProfileException {
     }
 
     /**
@@ -117,11 +112,11 @@ public class PasswdUserDBAuthentication implements AuthManager, IPasswdUserDBAut
      * @return the authentication token (authToken) that contains the following
      *         userdn = [userdn, in case of success]<br>
      *         authMgrName = [authMgrName]<br>
-     * @exception com.netscape.certsrv.base.MissingCredential If either
+     * @exception EMissingCredential If either
      *                "uid" or "pwd" is missing from the given credentials.
-     * @exception com.netscape.certsrv.base.InvalidCredentials If the
+     * @exception EInvalidCredentials If the
      *                the credentials failed to authenticate.
-     * @exception com.netscape.certsrv.base.EBaseException If an internal
+     * @exception EBaseException If an internal
      *                error occurred.
      */
     @Override
@@ -150,7 +145,6 @@ public class PasswdUserDBAuthentication implements AuthManager, IPasswdUserDBAut
             throw new EInvalidCredentials(CMS.getUserMessage("CMS_AUTHENTICATION_INVALID_CREDENTIAL"));
         }
 
-        CMSEngine engine = CMS.getCMSEngine();
         UGSubsystem ug = engine.getUGSubsystem();
         User user;
 
@@ -196,20 +190,33 @@ public class PasswdUserDBAuthentication implements AuthManager, IPasswdUserDBAut
         return authToken;
     }
 
-    /**
-     * gets the name of this authentication manager instance
-     */
     @Override
-    public String getName() {
-        return mName;
+    public void populate(AuthToken token, Request request) throws EProfileException {
     }
 
-    /**
-     * gets the name of the authentication manager plugin
-     */
     @Override
-    public String getImplName() {
-        return mImplName;
+    public String getText(Locale locale) {
+        return null;
+    }
+
+    @Override
+    public Enumeration<String> getValueNames() {
+        return null;
+    }
+
+    @Override
+    public IDescriptor getValueDescriptor(Locale locale, String name) {
+        return null;
+    }
+
+    @Override
+    public boolean isValueWriteable(String name) {
+        return false;
+    }
+
+    @Override
+    public boolean isSSLClientRequired() {
+        return false;
     }
 
     /**
@@ -226,17 +233,6 @@ public class PasswdUserDBAuthentication implements AuthManager, IPasswdUserDBAut
     }
 
     /**
-     * Get the list of configuration parameter names
-     * required by this authentication manager. In this case, an empty list.
-     *
-     * @return String array of configuration parameters.
-     */
-    @Override
-    public String[] getConfigParams() {
-        return mConfigParams;
-    }
-
-    /**
      * disconnects the member connection
      */
     @Override
@@ -244,19 +240,8 @@ public class PasswdUserDBAuthentication implements AuthManager, IPasswdUserDBAut
         try {
             // disconnect all outstanding connections in the factory
             if (mAnonConnFactory != null) mAnonConnFactory.reset();
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             logger.error("Unable to disconnect LDAP connections: " + e.getMessage(), e);
         }
-    }
-
-    /**
-     * gets the configuretion substore used by this authentication
-     * manager
-     *
-     * @return configuration store
-     */
-    @Override
-    public AuthManagerConfig getConfigStore() {
-        return mConfig;
     }
 }

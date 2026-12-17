@@ -29,17 +29,15 @@ import org.mozilla.jss.netscape.security.util.WrappingParams;
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.dbs.keydb.KeyId;
 import com.netscape.certsrv.key.AsymKeyGenerationRequest;
-import com.netscape.certsrv.key.KeyRequestResource;
+import com.netscape.certsrv.key.KeyParameters;
 import com.netscape.certsrv.logging.ILogger;
 import com.netscape.certsrv.logging.event.AsymKeyGenerationProcessedEvent;
 import com.netscape.certsrv.logging.event.ServerSideKeygenEnrollKeygenProcessedEvent;
 import com.netscape.certsrv.request.IService;
 import com.netscape.certsrv.request.RequestId;
-import com.netscape.certsrv.security.IStorageKeyUnit;
-import com.netscape.cms.logging.Logger;
-import com.netscape.cms.logging.SignedAuditLogger;
 import com.netscape.cmscore.dbs.KeyRecord;
 import com.netscape.cmscore.dbs.KeyRepository;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.request.Request;
 import com.netscape.cmsutil.crypto.CryptoUtil;
 
@@ -57,13 +55,12 @@ import com.netscape.cmsutil.crypto.CryptoUtil;
 public class AsymKeyGenService implements IService {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(AsymKeyGenService.class);
-    private static Logger signedAuditLogger = SignedAuditLogger.getLogger();
 
     private static final String ATTR_KEY_RECORD = "keyRecord";
     private static final String STATUS_ACTIVE = "active";
 
     private KeyRecoveryAuthority kra;
-    private IStorageKeyUnit storageUnit = null;
+    private StorageKeyUnit storageUnit;
 
     public AsymKeyGenService(KeyRecoveryAuthority kra) {
         this.kra = kra;
@@ -77,6 +74,8 @@ public class AsymKeyGenService implements IService {
         KRAEngineConfig configStore = engine.getConfig();
 
         String owner = request.getExtDataInString(Request.ATTR_REQUEST_OWNER);
+
+        Auditor auditor = engine.getAuditor();
         String auditSubjectID = owner;
         boolean isSSKeygen = false;
         String isSSKeygenStr = request.getExtDataInString("isServerSideKeygen");
@@ -115,7 +114,7 @@ public class AsymKeyGenService implements IService {
                 default:
                     logger.debug(method + "unknown EC key curve name: " + keySizeStr);
                     errmsg = "unknown EC key curve name: " + keySizeStr;
-                    signedAuditLogger.log(new ServerSideKeygenEnrollKeygenProcessedEvent(
+                    auditor.log(new ServerSideKeygenEnrollKeygenProcessedEvent(
                         auditSubjectID,
                         "Failure",
                         request.getRequestId(),
@@ -133,6 +132,8 @@ public class AsymKeyGenService implements IService {
 
         KeyPairGeneratorSpi.Usage[] usageList = null;
         String usageStr = request.getExtDataInString(Request.KEY_GEN_USAGES);
+        logger.debug("AsymKeyGenService: KEY_GEN_USAGES from request: " + usageStr);
+
         if (usageStr != null) {
             String[] usages = usageStr.split(",");
 
@@ -196,7 +197,7 @@ public class AsymKeyGenService implements IService {
             errmsg = "Unable to generate asymmetric key: " + e.getMessage();
             logger.error("AsymKeyGenService: " + errmsg, e);
             if (isSSKeygen) {
-                signedAuditLogger.log(new ServerSideKeygenEnrollKeygenProcessedEvent(
+                auditor.log(new ServerSideKeygenEnrollKeygenProcessedEvent(
                         auditSubjectID,
                         "Failure",
                         request.getRequestId(),
@@ -213,7 +214,7 @@ public class AsymKeyGenService implements IService {
             errmsg = "Unable to generate asymmetric key";
             logger.error("AsymKeyGenService: " + errmsg);
             if (isSSKeygen) {
-                signedAuditLogger.log(new ServerSideKeygenEnrollKeygenProcessedEvent(
+                auditor.log(new ServerSideKeygenEnrollKeygenProcessedEvent(
                         auditSubjectID,
                         "Failure",
                         request.getRequestId(),
@@ -235,7 +236,7 @@ public class AsymKeyGenService implements IService {
                     request.setExtData(Request.RESULT, Integer.valueOf(4));
                     errmsg = " failed getting publickey encoded";
                     logger.debug(method + errmsg);
-                    signedAuditLogger.log(new ServerSideKeygenEnrollKeygenProcessedEvent(
+                    auditor.log(new ServerSideKeygenEnrollKeygenProcessedEvent(
                         auditSubjectID,
                         "Failure",
                         request.getRequestId(),
@@ -248,7 +249,7 @@ public class AsymKeyGenService implements IService {
             } catch (Exception e) {
                 logger.debug(method + e);
                 request.setExtData(Request.RESULT, Integer.valueOf(4));
-                signedAuditLogger.log(new ServerSideKeygenEnrollKeygenProcessedEvent(
+                auditor.log(new ServerSideKeygenEnrollKeygenProcessedEvent(
                         auditSubjectID,
                         "Failure",
                         request.getRequestId(),
@@ -268,7 +269,7 @@ public class AsymKeyGenService implements IService {
             errmsg = "Unable to wrap asymmetric key: " + e.getMessage();
             logger.error("AsymKeyGenService: " + errmsg, e);
             if (isSSKeygen) {
-                signedAuditLogger.log(new ServerSideKeygenEnrollKeygenProcessedEvent(
+                auditor.log(new ServerSideKeygenEnrollKeygenProcessedEvent(
                         auditSubjectID,
                         "Failure",
                         request.getRequestId(),
@@ -287,7 +288,7 @@ public class AsymKeyGenService implements IService {
         KeyRecord record = new KeyRecord(null, kp.getPublic().getEncoded(), privateSecurityData,
                 isSSKeygen? clientKeyId:owner, algorithm, owner);
 
-        KeyRepository storage = kra.getKeyRepository();
+        KeyRepository storage = engine.getKeyRepository();
         BigInteger serialNo = storage.getNextSerialNumber();
 
         if (serialNo == null) {
@@ -295,7 +296,7 @@ public class AsymKeyGenService implements IService {
             logger.error("AsymKeyGenService: " + errmsg);
             if (isSSKeygen) {
                 errmsg = "Failed to get next Key ID";
-                signedAuditLogger.log(new ServerSideKeygenEnrollKeygenProcessedEvent(
+                auditor.log(new ServerSideKeygenEnrollKeygenProcessedEvent(
                         auditSubjectID,
                         "Failure",
                         request.getRequestId(),
@@ -312,7 +313,7 @@ public class AsymKeyGenService implements IService {
         record.set(KeyRecord.ATTR_CLIENT_ID, clientKeyId);
         record.setSerialNumber(serialNo);
         record.set(KeyRecord.ATTR_ID, serialNo);
-        record.set(KeyRecord.ATTR_DATA_TYPE, KeyRequestResource.ASYMMETRIC_KEY_TYPE);
+        record.set(KeyRecord.ATTR_DATA_TYPE, KeyParameters.ASYMMETRIC_KEY_TYPE);
         record.set(KeyRecord.ATTR_STATUS, STATUS_ACTIVE);
         record.set(KeyRecord.ATTR_KEY_SIZE, keySize);
         request.setExtData(ATTR_KEY_RECORD, serialNo);
@@ -325,12 +326,13 @@ public class AsymKeyGenService implements IService {
         }
 
         try {
-            record.setWrappingParams(params, allowEncDecrypt_archival);
+            String storageKeyAlg = storageUnit.getPublicKey().getAlgorithm();
+            record.setWrappingParams(params, allowEncDecrypt_archival, storageKeyAlg);
         } catch (Exception e) {
             errmsg = "Unable to store wrapping parameters: " + e.getMessage();
             logger.error("AsymKeyGenService: " + errmsg);
             if (isSSKeygen) {
-                signedAuditLogger.log(new ServerSideKeygenEnrollKeygenProcessedEvent(
+                auditor.log(new ServerSideKeygenEnrollKeygenProcessedEvent(
                         auditSubjectID,
                         "Failure",
                         request.getRequestId(),
@@ -346,7 +348,7 @@ public class AsymKeyGenService implements IService {
         storage.addKeyRecord(record);
 
         if (isSSKeygen) {
-            signedAuditLogger.log(new ServerSideKeygenEnrollKeygenProcessedEvent(
+            auditor.log(new ServerSideKeygenEnrollKeygenProcessedEvent(
                         auditSubjectID,
                         "Success",
                         request.getRequestId(),
@@ -364,7 +366,11 @@ public class AsymKeyGenService implements IService {
     private void auditAsymKeyGenRequestProcessed(String subjectID, String status, RequestId requestID,
             String clientKeyID,
             KeyId keyID, String reason) {
-        signedAuditLogger.log(new AsymKeyGenerationProcessedEvent(
+
+        KRAEngine engine = KRAEngine.getInstance();
+        Auditor auditor = engine.getAuditor();
+
+        auditor.log(new AsymKeyGenerationProcessedEvent(
                 subjectID,
                 status,
                 requestID,

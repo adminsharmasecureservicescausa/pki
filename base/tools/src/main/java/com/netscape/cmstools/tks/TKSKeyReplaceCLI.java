@@ -7,13 +7,15 @@ package com.netscape.cmstools.tks;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
-import org.dogtagpki.cli.CommandCLI;
 
 import com.netscape.certsrv.client.PKIClient;
+import com.netscape.certsrv.client.SubsystemClient;
 import com.netscape.certsrv.key.KeyData;
 import com.netscape.certsrv.system.TPSConnectorClient;
+import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
-public class TKSKeyReplaceCLI extends CommandCLI {
+public class TKSKeyReplaceCLI extends SubsystemCommandCLI {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(TKSKeyReplaceCLI.class);
 
@@ -31,6 +33,9 @@ public class TKSKeyReplaceCLI extends CommandCLI {
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
+
         Option option = new Option(null, "output-format", true, "Output format: text (default), json");
         option.setArgName("format");
         options.addOption(option);
@@ -48,8 +53,12 @@ public class TKSKeyReplaceCLI extends CommandCLI {
         String keyID = cmdArgs[0];
         String outputFormat = cmd.getOptionValue("output-format", "text");
 
-        PKIClient client = getClient();
-        TPSConnectorClient tpsConnectorClient = tksKeyCLI.getTPSConnectorClient();
+        MainCLI mainCLI = (MainCLI) getRoot();
+        mainCLI.init();
+
+        PKIClient client = getPKIClient();
+        SubsystemClient subsystemClient = getSubsystemClient(client);
+        TPSConnectorClient tpsConnectorClient = new TPSConnectorClient(subsystemClient);
         KeyData keyData = tpsConnectorClient.replaceSharedSecret(keyID);
 
         if ("json".equalsIgnoreCase(outputFormat)) {

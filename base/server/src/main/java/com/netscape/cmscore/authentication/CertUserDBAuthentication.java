@@ -18,23 +18,28 @@
 package com.netscape.cmscore.authentication;
 
 import java.security.cert.X509Certificate;
+import java.util.Enumeration;
+import java.util.Locale;
 
 import org.dogtagpki.server.authentication.AuthManager;
 import org.dogtagpki.server.authentication.AuthManagerConfig;
 import org.dogtagpki.server.authentication.AuthToken;
 import org.dogtagpki.server.authentication.AuthenticationConfig;
+import org.dogtagpki.server.authentication.RevocationCheckingConfig;
 import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 
 import com.netscape.certsrv.authentication.AuthCredentials;
 import com.netscape.certsrv.authentication.EInvalidCredentials;
 import com.netscape.certsrv.authentication.EMissingCredential;
 import com.netscape.certsrv.base.EBaseException;
+import com.netscape.certsrv.profile.EProfileException;
+import com.netscape.certsrv.property.IDescriptor;
 import com.netscape.certsrv.usrgrp.CertUserLocator;
 import com.netscape.certsrv.usrgrp.Certificates;
 import com.netscape.certsrv.usrgrp.EUsrGrpException;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.base.ConfigStore;
+import com.netscape.cmscore.request.Request;
 import com.netscape.cmscore.usrgrp.ExactMatchCertUserLocator;
 import com.netscape.cmscore.usrgrp.User;
 
@@ -48,44 +53,24 @@ import com.netscape.cmscore.usrgrp.User;
  * @author cfu
  * @version $Revision$, $Date$
  */
-public class CertUserDBAuthentication implements AuthManager {
+public class CertUserDBAuthentication extends AuthManager {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CertUserDBAuthentication.class);
 
     /* result auth token attributes */
     public final static String TOKEN_USERDN = "user";
     public final static String TOKEN_USER_DN = "userdn";
-    public final static String TOKEN_USERID = "userid";
     public final static String TOKEN_UID = "uid";
 
     /* required credentials */
-    public final static String CRED_CERT = AuthManager.CRED_SSL_CLIENT_CERT;
-
-    /* required credentials */
-    protected String[] mRequiredCreds = { CRED_CERT };
-
-    /* config parameters to pass to console (none) */
-    protected static String[] mConfigParams = null;
-
-    private String mName = null;
-    private String mImplName = null;
-    private AuthenticationConfig authenticationConfig;
-    private AuthManagerConfig mConfig;
+    protected String[] mRequiredCreds = { AuthManager.CRED_SSL_CLIENT_CERT };
 
     private CertUserLocator mCULocator = null;
 
     private boolean mRevocationCheckingEnabled = false;
-    private ConfigStore mRevocationChecking;
+    private RevocationCheckingConfig mRevocationChecking;
 
     public CertUserDBAuthentication() {
-    }
-
-    public AuthenticationConfig getAuthenticationConfig() {
-        return authenticationConfig;
-    }
-
-    public void setAuthenticationConfig(AuthenticationConfig authenticationConfig) {
-        this.authenticationConfig = authenticationConfig;
     }
 
     /**
@@ -99,22 +84,24 @@ public class CertUserDBAuthentication implements AuthManager {
      *            authentication subsystem
      */
     @Override
-    public void init(String name, String implName, AuthManagerConfig config)
+    public void init(
+            AuthenticationConfig authenticationConfig,
+            String name, String implName, AuthManagerConfig config)
             throws EBaseException {
+        this.authenticationConfig = authenticationConfig;
         mName = name;
         mImplName = implName;
-        CMSEngine engine = CMS.getCMSEngine();
         mConfig = config;
 
         if (authenticationConfig != null) {
-            mRevocationChecking = authenticationConfig.getSubStore("revocationChecking", ConfigStore.class);
+            mRevocationChecking = authenticationConfig.getRevocationCheckingConfig();
         }
         if (mRevocationChecking != null) {
-            mRevocationCheckingEnabled = mRevocationChecking.getBoolean("enabled", false);
+            mRevocationCheckingEnabled = mRevocationChecking.isEnabled();
             if (mRevocationCheckingEnabled) {
-                int size = mRevocationChecking.getInteger("bufferSize", 0);
-                long interval = mRevocationChecking.getInteger("validityInterval", 28800);
-                long unknownStateInterval = mRevocationChecking.getInteger("unknownStateInterval", 1800);
+                int size = mRevocationChecking.getBufferSize();
+                long interval = mRevocationChecking.getValidityInterval();
+                long unknownStateInterval = mRevocationChecking.getUnknownStateInterval();
 
                 if (size > 0)
                     engine.setListOfVerifiedCerts(size, interval, unknownStateInterval);
@@ -122,22 +109,36 @@ public class CertUserDBAuthentication implements AuthManager {
         }
 
         mCULocator = new ExactMatchCertUserLocator();
+        mCULocator.setCMSEngine(engine);
     }
 
-    /**
-     * Gets the name of this authentication manager.
-     */
     @Override
-    public String getName() {
-        return mName;
+    public void init(ConfigStore config) throws EProfileException {
     }
 
-    /**
-     * Gets the plugin name of authentication manager.
-     */
     @Override
-    public String getImplName() {
-        return mImplName;
+    public String getText(Locale locale) {
+        return null;
+    }
+
+    @Override
+    public Enumeration<String> getValueNames() {
+        return null;
+    }
+
+    @Override
+    public IDescriptor getValueDescriptor(Locale locale, String name) {
+        return null;
+    }
+
+    @Override
+    public boolean isValueWriteable(String name) {
+        return false;
+    }
+
+    @Override
+    public boolean isSSLClientRequired() {
+        return false;
     }
 
     /**
@@ -149,8 +150,9 @@ public class CertUserDBAuthentication implements AuthManager {
      *            an usrgrp.Certificates of the user (agent)
      * @return the authentication token that contains the following
      *
-     * @exception com.netscape.certsrv.base.EAuthsException any
-     *                authentication failure or insufficient credentials
+     * @exception EMissingCredential if credentials are missing
+     * @exception EInvalidCredentials if credentials are invalid
+     * @exception EBaseException for any other authentication failure
      * @see org.dogtagpki.server.authentication.AuthToken
      * @see com.netscape.certsrv.usrgrp.Certificates
      */
@@ -161,11 +163,12 @@ public class CertUserDBAuthentication implements AuthManager {
         AuthToken authToken = new AuthToken(this);
         logger.debug("CertUserDBAuth: Retrieving client certificate");
         X509Certificate[] x509Certs =
-                (X509Certificate[]) authCred.get(CRED_CERT);
+                (X509Certificate[]) authCred.get(AuthManager.CRED_SSL_CLIENT_CERT);
 
         if (x509Certs == null) {
             logger.error("CertUserDBAuthentication: " + CMS.getLogMessage("CMSCORE_AUTH_MISSING_CERT"));
-            throw new EMissingCredential(CMS.getUserMessage("CMS_AUTHENTICATION_NULL_CREDENTIAL", CRED_CERT));
+            throw new EMissingCredential(
+                    CMS.getUserMessage("CMS_AUTHENTICATION_NULL_CREDENTIAL", AuthManager.CRED_SSL_CLIENT_CERT));
         }
         logger.debug("CertUserDBAuth: Got client certificate");
 
@@ -175,7 +178,7 @@ public class CertUserDBAuthentication implements AuthManager {
                 logger.error("CertUserDBAuthentication: " + CMS.getLogMessage("CMSCORE_AUTH_NO_CERT"));
                 throw new EInvalidCredentials(CMS.getUserMessage("CMS_AUTHENTICATION_NO_CERT"));
             }
-            CMSEngine engine = CMS.getCMSEngine();
+
             if (engine.isRevoked(x509Certs)) {
                 logger.error("CertUserDBAuthentication: " + CMS.getLogMessage("CMSCORE_AUTH_REVOKED_CERT"));
                 throw new EInvalidCredentials(CMS.getUserMessage("CMS_AUTHENTICATION_INVALID_CREDENTIAL"));
@@ -212,13 +215,17 @@ public class CertUserDBAuthentication implements AuthManager {
 
         authToken.set(TOKEN_USERDN, user.getUserDN());
         authToken.set(TOKEN_USER_DN, user.getUserDN());
-        authToken.set(TOKEN_USERID, user.getUserID());
+        authToken.set(AuthToken.USER_ID, user.getUserID());
         authToken.set(TOKEN_UID, user.getUserID());
-        authToken.set(CRED_CERT, certs);
+        authToken.set(AuthManager.CRED_SSL_CLIENT_CERT, certs);
 
         logger.info("CertUserDBAuthentication: " + CMS.getLogMessage("CMS_AUTH_AUTHENTICATED", user.getUserID()));
 
         return authToken;
+    }
+
+    @Override
+    public void populate(AuthToken token, Request request) throws EProfileException {
     }
 
     /**
@@ -236,37 +243,9 @@ public class CertUserDBAuthentication implements AuthManager {
     }
 
     /**
-     * get the list of configuration parameter names
-     * required by this authentication manager. Generally used by
-     * the Certificate Server Console to display the table for
-     * configuration purposes. CertUserDBAuthentication is currently not
-     * exposed in this case, so this method is not to be used.
-     *
-     * @return configuration parameter names in Hashtable of Vectors
-     *         where each hashtable entry's key is the substore name, value is a
-     *         Vector of parameter names. If no substore, the parameter name
-     *         is the Hashtable key itself, with value same as key.
-     */
-    @Override
-    public String[] getConfigParams() {
-        return (mConfigParams);
-    }
-
-    /**
      * prepare this authentication manager for shutdown.
      */
     @Override
     public void shutdown() {
-    }
-
-    /**
-     * gets the configuretion substore used by this authentication
-     * manager
-     *
-     * @return configuration store
-     */
-    @Override
-    public AuthManagerConfig getConfigStore() {
-        return mConfig;
     }
 }

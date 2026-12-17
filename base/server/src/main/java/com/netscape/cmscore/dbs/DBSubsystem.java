@@ -18,25 +18,23 @@
 package com.netscape.cmscore.dbs;
 
 import java.math.BigInteger;
+import java.util.Set;
 
 import org.mozilla.jss.netscape.security.x509.CertificateValidity;
 
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.EPropertyNotDefined;
-import com.netscape.certsrv.dbs.EDBException;
-import com.netscape.certsrv.dbs.EDBNotAvailException;
-import com.netscape.certsrv.ldap.ELdapException;
+import com.netscape.certsrv.dbs.DBException;
+import com.netscape.certsrv.dbs.DBNotAvailableException;
 import com.netscape.certsrv.ldap.ELdapServerDownException;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.apps.DatabaseConfig;
 import com.netscape.cmscore.apps.EngineConfig;
 import com.netscape.cmscore.ldapconn.LDAPConfig;
 import com.netscape.cmscore.ldapconn.LdapAuthInfo;
 import com.netscape.cmscore.ldapconn.LdapBoundConnFactory;
 import com.netscape.cmscore.ldapconn.LdapConnInfo;
-import com.netscape.cmscore.ldapconn.PKISocketConfig;
-import com.netscape.cmsutil.password.IPasswordStore;
+import com.netscape.cmsutil.password.PasswordStore;
 
 import netscape.ldap.LDAPAttribute;
 import netscape.ldap.LDAPAttributeSchema;
@@ -45,6 +43,7 @@ import netscape.ldap.LDAPEntry;
 import netscape.ldap.LDAPException;
 import netscape.ldap.LDAPObjectClassSchema;
 import netscape.ldap.LDAPSchema;
+import netscape.ldap.LDAPSocketFactory;
 
 /**
  * A class represents the database subsystem that manages
@@ -55,68 +54,46 @@ import netscape.ldap.LDAPSchema;
  * where all the schema information is stored.
  *
  * @author thomask
- * @version $Revision$, $Date$
  */
 public class DBSubsystem {
 
-    public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(DBSubsystem.class);
+    public static final org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(DBSubsystem.class);
 
-    public final static String ID = "dbs";
+    public static final String ID = "dbs";
 
-    private DatabaseConfig mDBConfig;
-    private LDAPConfig ldapConfig;
-    private LdapBoundConnFactory mLdapConnFactory = null;
-    private DBRegistry mRegistry = null;
-    private String mBaseDN = null;
-
-    private boolean mEnableSerialMgmt = false;
-
-    public static final String PROP_ENABLE_SERIAL_NUMBER_RECOVERY =
-            "enableSerialNumberRecovery";
-    // This value is only equal to the next Serial number that the CA's
-    // going to issue when cms just start up or it's just set from console.
-    // It doesn't record the next serial number at other time when cms's
-    // runing not to increase overhead when issuing certs.
-    public static final String PROP_NEXT_SERIAL_NUMBER =
-            "nextSerialNumber";
-    public static final String PROP_MIN_SERIAL_NUMBER = "beginSerialNumber";
-    public static final String PROP_MAX_SERIAL_NUMBER = "endSerialNumber";
-    public static final String PROP_NEXT_MIN_SERIAL_NUMBER = "nextBeginSerialNumber";
-    public static final String PROP_NEXT_MAX_SERIAL_NUMBER = "nextEndSerialNumber";
-    public static final String PROP_SERIAL_LOW_WATER_MARK = "serialLowWaterMark";
-    public static final String PROP_SERIAL_INCREMENT = "serialIncrement";
-    public static final String PROP_SERIAL_BASEDN = "serialDN";
-    public static final String PROP_SERIAL_RANGE_DN = "serialRangeDN";
-
-    public static final String PROP_MIN_REQUEST_NUMBER = "beginRequestNumber";
-    public static final String PROP_MAX_REQUEST_NUMBER = "endRequestNumber";
-    public static final String PROP_NEXT_MIN_REQUEST_NUMBER = "nextBeginRequestNumber";
-    public static final String PROP_NEXT_MAX_REQUEST_NUMBER = "nextEndRequestNumber";
-    public static final String PROP_REQUEST_LOW_WATER_MARK = "requestLowWaterMark";
-    public static final String PROP_REQUEST_INCREMENT = "requestIncrement";
-    public static final String PROP_REQUEST_BASEDN = "requestDN";
-    public static final String PROP_REQUEST_RANGE_DN = "requestRangeDN";
-
-    public static final String PROP_MIN_REPLICA_NUMBER = "beginReplicaNumber";
-    public static final String PROP_MAX_REPLICA_NUMBER = "endReplicaNumber";
-    public static final String PROP_NEXT_MIN_REPLICA_NUMBER = "nextBeginReplicaNumber";
-    public static final String PROP_NEXT_MAX_REPLICA_NUMBER = "nextEndReplicaNumber";
-    public static final String PROP_REPLICA_LOW_WATER_MARK = "replicaLowWaterMark";
-    public static final String PROP_REPLICA_INCREMENT = "replicaIncrement";
-    public static final String PROP_REPLICA_BASEDN = "replicaDN";
-    public static final String PROP_REPLICA_RANGE_DN = "replicaRangeDN";
-
-    public static final String PROP_INFINITE_SERIAL_NUMBER = "1000000000";
-    public static final String PROP_INFINITE_REQUEST_NUMBER = "1000000000";
-    public static final String PROP_INFINITE_REPLICA_NUMBER = "1000";
-    private static final String PROP_LDAP = "ldap";
     public static final String PROP_NEXT_RANGE = "nextRange";
-    public static final String PROP_ENABLE_SERIAL_MGMT = "enableSerialManagement";
+    public static final Set<String> DEFAULT_EXCLUDED_LDAP_ATTRS = Set.of(
+            "req_x509info",
+            "publickey",
+            "req_extensions",
+            "cert_request",
+            "req_archive_options",
+            "req_key"
+    );
+
+    protected EngineConfig engineConfig;
+    private DatabaseConfig mDBConfig;
+    private LDAPSocketFactory socketFactory;
+    private LdapBoundConnFactory mLdapConnFactory;
+    private DBRegistry mRegistry;
+    private String mBaseDN;
+
+    private boolean mEnableSerialMgmt;
+
+    protected Set<String> excludedLdapAttrs;
 
     /**
      * Constructs database subsystem.
      */
     public DBSubsystem() {
+    }
+
+    public EngineConfig getEngineConfig() {
+        return engineConfig;
+    }
+
+    public void setEngineConfig(EngineConfig engineConfig) {
+        this.engineConfig = engineConfig;
     }
 
     /**
@@ -131,6 +108,14 @@ public class DBSubsystem {
      */
     public void setId(String id) throws EBaseException {
         throw new EBaseException(CMS.getUserMessage("CMS_BASE_INVALID_OPERATION"));
+    }
+
+    public LDAPSocketFactory getSocketFactory() {
+        return socketFactory;
+    }
+
+    public void setSocketFactory(LDAPSocketFactory socketFactory) {
+        this.socketFactory = socketFactory;
     }
 
     public boolean enableSerialNumberRecovery() {
@@ -149,9 +134,6 @@ public class DBSubsystem {
     public void setEnableSerialMgmt(boolean v)
             throws EBaseException {
 
-        CMSEngine engine = CMS.getCMSEngine();
-        EngineConfig cs = engine.getConfig();
-
         if (v) {
             logger.debug("DBSubsystem: Enabling Serial Number Management");
         } else {
@@ -159,7 +141,7 @@ public class DBSubsystem {
         }
 
         mDBConfig.setEnableSerialManagement(v);
-        cs.commit(false);
+        engineConfig.commit(false);
         mEnableSerialMgmt = v;
     }
 
@@ -167,6 +149,39 @@ public class DBSubsystem {
             throws EBaseException {
         logger.info("DBSubsystem: Setting next serial number: 0x" + serial.toString(16));
         mDBConfig.setNextSerialNumber(serial.toString(16));
+    }
+
+    public Set<String> getExcludedLdapAttr() {
+        return excludedLdapAttrs;
+    }
+
+    /**
+     * Configure LDAP attributes that need to be excluded from enrollment records.
+     *
+     * Default config:
+     *   excludedLdapAttrs.enabled=false;
+     *   (excludedLdapAttrs.attrs unspecified to take default)
+     */
+    public void configureExcludedLdapAttrs() throws EBaseException {
+
+        logger.info("DBSubsystem: Configuring excluded LDAP attributes");
+
+        boolean enabled = engineConfig.getBoolean("excludedLdapAttrs.enabled", false);
+        logger.debug("DBSubsystem: excludedLdapAttrs.enabled: " + enabled);
+
+        if (!enabled) {
+            // excludedLdapAttrs is null
+            return;
+        }
+
+        String attrs = engineConfig.getString("excludedLdapAttrs.attrs", "");
+        logger.debug("DBSubsystem: excludedLdapAttrs.attrs: " + attrs);
+
+        if (attrs.equals("")) {
+            excludedLdapAttrs = DEFAULT_EXCLUDED_LDAP_ATTRS;
+        } else {
+            excludedLdapAttrs = Set.of(attrs.split(","));
+        }
     }
 
     /**
@@ -178,15 +193,13 @@ public class DBSubsystem {
     public void init(
             DatabaseConfig dbConfig,
             LDAPConfig ldapConfig,
-            PKISocketConfig socketConfig,
-            IPasswordStore passwordStore)
+            PasswordStore passwordStore)
             throws EBaseException {
 
         this.mDBConfig = dbConfig;
-        this.ldapConfig = ldapConfig;
 
         try {
-            mBaseDN = ldapConfig.getBaseDN("o=NetscapeCertificateServer");
+            mBaseDN = ldapConfig.getBaseDN();
 
             mEnableSerialMgmt = mDBConfig.getEnableSerialManagement();
             logger.debug("DBSubsystem: init()  mEnableSerialMgmt="+mEnableSerialMgmt);
@@ -198,17 +211,9 @@ public class DBSubsystem {
             // initialize LDAP connection factory
             // by default return error if server is down at startup time.
             mLdapConnFactory = new LdapBoundConnFactory("DBSubsystem", true);
-
-        } catch (EBaseException e) {
-            logger.error("DBSubsystem: initialization failed: " + e.getMessage(), e);
-            throw e;
-        }
-
-        try {
-            LDAPConfig tmpConfig = (LDAPConfig) ldapConfig.clone();
-            tmpConfig.setBaseDN(mBaseDN);
-
-            mLdapConnFactory.init(socketConfig, tmpConfig, passwordStore);
+            mLdapConnFactory.setSocketFactory(socketFactory);
+            mLdapConnFactory.setPasswordStore(passwordStore);
+            mLdapConnFactory.init(ldapConfig);
 
         } catch (EPropertyNotDefined e) {
             logger.error("DBSubsystem: initialization failed: " + e.getMessage(), e);
@@ -216,12 +221,12 @@ public class DBSubsystem {
 
         } catch (ELdapServerDownException e) {
             logger.error("DBSubsystem: initialization failed: " + e.getMessage(), e);
-            throw new EDBNotAvailException(
+            throw new DBNotAvailableException(
                 CMS.getUserMessage("CMS_DBS_INTERNAL_DIR_UNAVAILABLE"), e);
 
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             logger.error("DBSubsystem: initialization failed: " + e.getMessage(), e);
-            throw new EDBException(CMS.getUserMessage("CMS_DBS_INTERNAL_DIR_ERROR", e.toString()), e);
+            throw new DBException(CMS.getUserMessage("CMS_DBS_INTERNAL_DIR_ERROR", e.toString()), e);
 
         } catch (EBaseException e) {
             logger.error("DBSubsystem: initialization failed: " + e.getMessage(), e);
@@ -360,6 +365,8 @@ public class DBSubsystem {
             logger.error("DBSubsystem: initialization failed: " + e.getMessage(), e);
             throw e;
         }
+
+        configureExcludedLdapAttrs();
     }
 
     public String getEntryAttribute(String dn, String attrName,
@@ -405,13 +412,6 @@ public class DBSubsystem {
     }
 
     /**
-     * Retrieves internal DB configuration store.
-     */
-    public LDAPConfig getLDAPConfig() {
-        return ldapConfig;
-    }
-
-    /**
      * Retrieves DB subsystem configuration store.
      */
     public DatabaseConfig getDBConfigStore() {
@@ -448,7 +448,7 @@ public class DBSubsystem {
             if (mLdapConnFactory != null) {
                 mLdapConnFactory.shutdown();
             }
-        } catch (ELdapException e) {
+        } catch (DBException e) {
 
             /*LogDoc
              *
@@ -472,7 +472,7 @@ public class DBSubsystem {
     /**
      * Creates a database session.
      */
-    public DBSSession createSession() throws EDBException {
+    public DBSSession createSession() throws DBException {
 
         LDAPConnection conn = null;
 
@@ -508,13 +508,12 @@ public class DBSubsystem {
                 }
                 mDBConfig.setNewSchemaEntryAdded("true");
 
-                CMSEngine engine = CMS.getCMSEngine();
-                EngineConfig cs = engine.getConfig();
-                cs.commit(false);
+                engineConfig.commit(false);
             }
-        } catch (ELdapException e) {
+
+        } catch (DBException e) {
             if (e instanceof ELdapServerDownException) {
-                throw new EDBNotAvailException(
+                throw new DBNotAvailableException(
                         CMS.getUserMessage("CMS_DBS_INTERNAL_DIR_UNAVAILABLE"));
             }
 
@@ -523,13 +522,11 @@ public class DBSubsystem {
              * @phase create db session
              */
             logger.error("DBSubsystem: "+ CMS.getLogMessage("CMSCORE_DBS_CONN_ERROR", e.toString()), e);
-            throw new EDBException(
-                    CMS.getUserMessage("CMS_DBS_CONNECT_LDAP_FAILED", e.toString()));
+            throw new DBException(CMS.getUserMessage("CMS_DBS_CONNECT_LDAP_FAILED", e.toString()), e);
         } catch (LDAPException e) {
             if (e.getLDAPResultCode() != 20) {
                 logger.error("DBSubsystem: "+ CMS.getLogMessage("CMSCORE_DBS_SCHEMA_ERROR", e.toString()), e);
-                throw new EDBException(
-                        CMS.getUserMessage("CMS_DBS_ADD_ENTRY_FAILED", e.toString()));
+                throw new DBException(CMS.getUserMessage("CMS_DBS_ADD_ENTRY_FAILED", e.toString()), e);
             }
         } catch (EBaseException e) {
             logger.warn("DBSubsystem: "+ CMS.getLogMessage("CMSCORE_DBS_CONF_ERROR", e.toString()), e);

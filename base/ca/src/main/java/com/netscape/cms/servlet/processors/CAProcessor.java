@@ -34,13 +34,14 @@ import java.util.StringTokenizer;
 
 import javax.servlet.http.HttpServletRequest;
 
+import org.dogtagpki.server.authentication.AuthManager;
 import org.dogtagpki.server.authentication.AuthToken;
+import org.dogtagpki.server.authorization.AuthorizationConfig;
 import org.dogtagpki.server.authorization.AuthzToken;
 import org.dogtagpki.server.ca.CAEngine;
 import org.dogtagpki.server.ca.CAEngineConfig;
 import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 
-import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.authentication.AuthCredentials;
 import com.netscape.certsrv.authentication.EAuthException;
 import com.netscape.certsrv.base.BadRequestException;
@@ -55,17 +56,16 @@ import com.netscape.certsrv.logging.event.AuthzEvent;
 import com.netscape.certsrv.logging.event.RoleAssumeEvent;
 import com.netscape.certsrv.request.RequestId;
 import com.netscape.certsrv.usrgrp.CertUserLocator;
-import com.netscape.certsrv.util.IStatsSubsystem;
-import com.netscape.cms.profile.ProfileAuthenticator;
 import com.netscape.cms.profile.common.Profile;
 import com.netscape.cms.servlet.common.CMSGateway;
-import com.netscape.cms.servlet.common.ServletUtils;
 import com.netscape.cmscore.apps.CMS;
+import com.netscape.cmscore.apps.EngineConfig;
 import com.netscape.cmscore.authorization.AuthzSubsystem;
 import com.netscape.cmscore.base.ArgBlock;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.dbs.CertRecord;
 import com.netscape.cmscore.dbs.CertificateRepository;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.profile.ProfileSubsystem;
 import com.netscape.cmscore.request.Request;
 import com.netscape.cmscore.request.RequestQueue;
@@ -73,6 +73,7 @@ import com.netscape.cmscore.request.RequestRepository;
 import com.netscape.cmscore.usrgrp.ExactMatchCertUserLocator;
 import com.netscape.cmscore.usrgrp.Group;
 import com.netscape.cmscore.usrgrp.UGSubsystem;
+import com.netscape.cmscore.util.StatsSubsystem;
 
 public class CAProcessor extends Processor {
 
@@ -111,6 +112,11 @@ public class CAProcessor extends Processor {
     public final static String ARG_ERROR_REASON = "errorReason";
     public final static String CERT_ATTR = "javax.servlet.request.X509Certificate";
 
+    public static final String PROP_AUTHZ_MGR = "AuthzMgr";
+    public static final String PROP_ACL = "ACLinfo";
+    public static final String AUTHZ_MGR_BASIC = "BasicAclAuthz";
+    public static final String AUTHZ_MGR_LDAP = "DirAclAuthz";
+
     // servlet config constants
     public static final String PROFILE_ID = "profileId";
     public static final String AUTH_ID = "authId";
@@ -129,7 +135,6 @@ public class CAProcessor extends Processor {
     protected String authMgr;
     protected String getClientCert = "false";
     // subsystems
-    protected CertificateAuthority authority;
     protected AuthzSubsystem authz;
     protected UGSubsystem ug;
     protected CertUserLocator ul;
@@ -142,16 +147,63 @@ public class CAProcessor extends Processor {
 
     protected LinkedHashSet<String> statEvents = new LinkedHashSet<>();
 
-    public CAProcessor(String id, Locale locale) throws EPropertyNotFound, EBaseException {
+    public CAProcessor(String id, Locale locale) {
         super(id, locale);
+    }
 
-        CAEngine engine = CAEngine.getInstance();
-        CAEngineConfig config = engine.getConfig();
+    public String getACLMethod(String aclInfo, String authzMgr, String id) throws EBaseException {
 
-        authority = engine.getCA();
+        EngineConfig cs = engine.getConfig();
+
+        String srcType = AuthorizationConfig.SOURCE_TYPE_LDAP;
+        AuthzSubsystem authz = engine.getAuthzSubsystem();
+
+        try {
+            AuthorizationConfig authzConfig = cs.getAuthorizationConfig();
+            srcType = authzConfig.getSourceType();
+        } catch (EBaseException e) {
+            logger.warn("CAProcessor: " + CMS.getLogMessage("ADMIN_SRVLT_FAIL_SRC_TYPE"));
+        }
+
+        String aclMethod = null;
+
+        if (!srcType.equalsIgnoreCase(AuthorizationConfig.SOURCE_TYPE_XML)) {
+            aclMethod = AUTHZ_MGR_LDAP;
+            logger.debug("CAProcessor: " + CMS.getLogMessage("ADMIN_SRVLT_AUTH_LDAP_NOT_XML", id));
+            return aclMethod;
+        }
+
+        logger.debug("CAProcessor: " + CMS.getLogMessage("ADMIN_SRVLT_AUTHZ_INITED", ""));
+        aclMethod = authzMgr;
+
+        if (aclMethod == null || !aclMethod.equalsIgnoreCase(AUTHZ_MGR_BASIC)) {
+            logger.warn("CAProcessor: " + CMS.getLogMessage("ADMIN_SRVLT_PROP_ACL_NOT_SPEC",
+                    PROP_AUTHZ_MGR, id, AUTHZ_MGR_LDAP));
+            return aclMethod;
+        }
+
+        if (aclInfo == null) {
+            logger.warn("CAProcessor: " + CMS.getLogMessage("ADMIN_SRVLT_PROP_ACL_NOT_SPEC",
+                    PROP_ACL, id, AUTHZ_MGR_LDAP));
+            return aclMethod;
+        }
+
+        authz.addACLInfo(aclMethod, aclInfo);
+        logger.debug("CAProcessor: " + CMS.getLogMessage("ADMIN_SRVLT_AUTHZ_MGR_INIT_DONE", id));
+
+        return aclMethod;
+    }
+
+    public void init() throws EPropertyNotFound, EBaseException {
+
+        CAEngine caEngine = (CAEngine) engine;
+        CAEngineConfig config = caEngine.getConfig();
+
         authz = engine.getAuthzSubsystem();
         ug = engine.getUGSubsystem();
+
         ul = new ExactMatchCertUserLocator();
+        ul.setCMSEngine(engine);
 
         ConfigStore cs = config.getSubStore("processor." + id, ConfigStore.class);
         this.profileID = cs.getString(PROFILE_ID, "").isEmpty() ? null : cs.getString(PROFILE_ID);
@@ -164,14 +216,10 @@ public class CAProcessor extends Processor {
 
         String aclInfo = cs.getString(ACL_INFO, "").isEmpty() ? null : cs.getString(ACL_INFO);
         String authzMgr = cs.getString(AUTHZ_MGR, "").isEmpty() ? null : cs.getString(AUTHZ_MGR);
-        this.aclMethod = ServletUtils.getACLMethod(aclInfo, authzMgr, id);
+        this.aclMethod = getACLMethod(aclInfo, authzMgr, id);
 
         // currently unused but in servlet config
         // authId = cs.getString(AUTH_ID, "").isEmpty() ? null : cs.getString(AUTH_ID);
-
-        if (authority == null) {
-            throw new EBaseException("CAProcessor: authority is null");
-        }
 
         requestRepository = engine.getRequestRepository();
 
@@ -184,12 +232,12 @@ public class CAProcessor extends Processor {
             profileSubId = ProfileSubsystem.ID;
         }
 
-        ps = engine.getProfileSubsystem(profileSubId);
+        ps = caEngine.getProfileSubsystem(profileSubId);
         if (ps == null) {
             throw new EBaseException("CAProcessor: Profile Subsystem not found");
         }
 
-        certdb = engine.getCertificateRepository();
+        certdb = caEngine.getCertificateRepository();
         if (certdb == null) {
             throw new EBaseException("CAProcessor: Certificate repository not found");
         }
@@ -213,7 +261,7 @@ public class CAProcessor extends Processor {
 
     public void startTiming(String event) {
         CAEngine engine = CAEngine.getInstance();
-        IStatsSubsystem statsSub = (IStatsSubsystem) engine.getSubsystem(IStatsSubsystem.ID);
+        StatsSubsystem statsSub = (StatsSubsystem) engine.getSubsystem(StatsSubsystem.ID);
         if (statsSub != null) {
             statsSub.startTiming(event, true);
         }
@@ -222,7 +270,7 @@ public class CAProcessor extends Processor {
 
     public void endTiming(String event) {
         CAEngine engine = CAEngine.getInstance();
-        IStatsSubsystem statsSub = (IStatsSubsystem) engine.getSubsystem(IStatsSubsystem.ID);
+        StatsSubsystem statsSub = (StatsSubsystem) engine.getSubsystem(StatsSubsystem.ID);
         if (statsSub != null) {
             statsSub.endTiming(event);
         }
@@ -231,7 +279,7 @@ public class CAProcessor extends Processor {
 
     public void endAllEvents() {
         CAEngine engine = CAEngine.getInstance();
-        IStatsSubsystem statsSub = (IStatsSubsystem) engine.getSubsystem(IStatsSubsystem.ID);
+        StatsSubsystem statsSub = (StatsSubsystem) engine.getSubsystem(StatsSubsystem.ID);
         if (statsSub != null) {
             Iterator<String> iter = statEvents.iterator();
             while (iter.hasNext()) {
@@ -349,12 +397,13 @@ public class CAProcessor extends Processor {
      *   to the session context
      */
     public AuthToken authenticate(
-            ProfileAuthenticator authenticator,
+            AuthManager authenticator,
             HttpServletRequest request,
             Request origReq,
             SessionContext context,
             AuthCredentials credentials) throws EBaseException
     {
+
         AuthToken authToken = authenticate(authenticator, request, credentials);
         // For renewal, fill in necessary params
         if (authToken != null) {
@@ -412,9 +461,11 @@ public class CAProcessor extends Processor {
     }
 
     public AuthToken authenticate(
-            ProfileAuthenticator authenticator,
+            AuthManager authenticator,
             HttpServletRequest request,
             AuthCredentials credentials) throws EBaseException {
+
+        logger.info("CAProcessor: Processing authentication");
 
         if (credentials == null) {
             credentials = new AuthCredentials();
@@ -425,8 +476,8 @@ public class CAProcessor extends Processor {
             if (authNames != null) {
                 while (authNames.hasMoreElements()) {
                     String authName = authNames.nextElement();
-
-                    credentials.set(authName, request.getParameter(authName));
+                    String value = request.getParameter(authName);
+                    credentials.set(authName, value);
                 }
             }
         }
@@ -434,7 +485,13 @@ public class CAProcessor extends Processor {
         credentials.set("clientHost", request.getRemoteHost());
 
         AuthToken authToken = authenticator.authenticate(credentials);
-        logger.debug("CAProcessor: Token: " + authToken);
+
+        // logger.debug("CAProcessor: AuthToken:");
+        for (Enumeration<String> e = authToken.getElements(); e.hasMoreElements(); ) {
+            String name = e.nextElement();
+            Object value = authToken.get(name);
+            // logger.debug("CAProcessor: - " + name + ": " + value);
+        }
 
         SessionContext sc = SessionContext.getContext();
         if (sc != null) {
@@ -451,14 +508,19 @@ public class CAProcessor extends Processor {
     public AuthToken authenticate(
             HttpServletRequest request,
             Request origReq,
-            ProfileAuthenticator authenticator,
+            AuthManager authenticator,
             SessionContext context,
             boolean isRenewal,
             AuthCredentials credentials) throws EBaseException {
 
+        if (isRenewal) {
+            logger.info("CAProcessor: Authenticating renewal request");
+        } else {
+            logger.info("CAProcessor: Authenticating enrollment request");
+        }
+
         startTiming("profile_authentication");
 
-        logger.debug("authenticate: authentication required.");
         String uid_cred = "Unidentified";
         String uid_attempted_cred = "Unidentified";
 
@@ -468,6 +530,8 @@ public class CAProcessor extends Processor {
             while (authIds.hasMoreElements()) {
                 String authName = authIds.nextElement();
                 String value = request.getParameter(authName);
+                logger.debug("CAProcessor: - " + authName + ": " + value);
+
                 if (value != null) {
                     if (authName.equals("uid")) {
                         uid_attempted_cred = value;
@@ -476,6 +540,7 @@ public class CAProcessor extends Processor {
             }
         }
 
+        Auditor auditor = engine.getAuditor();
         String authSubjectID = auditSubjectID();
         String authMgrID = authenticator.getName();
 
@@ -493,7 +558,7 @@ public class CAProcessor extends Processor {
 
             authSubjectID += " : " + uid_cred;
 
-            signedAuditLogger.log(AuthEvent.createFailureEvent(
+            auditor.log(AuthEvent.createFailureEvent(
                     authSubjectID,
                     authMgrID,
                     uid_attempted_cred));
@@ -505,7 +570,7 @@ public class CAProcessor extends Processor {
 
             authSubjectID += " : " + uid_cred;
 
-            signedAuditLogger.log(AuthEvent.createFailureEvent(
+            auditor.log(AuthEvent.createFailureEvent(
                     authSubjectID,
                     authMgrID,
                     uid_attempted_cred));
@@ -523,7 +588,7 @@ public class CAProcessor extends Processor {
 
         authSubjectID = authSubjectID + " : " + uid_cred;
 
-        signedAuditLogger.log(AuthEvent.createSuccessEvent(
+        auditor.log(AuthEvent.createSuccessEvent(
                 authSubjectID,
                 authMgrID));
 
@@ -569,6 +634,7 @@ public class CAProcessor extends Processor {
     public AuthToken authenticate(HttpServletRequest httpReq, String authMgrName)
             throws EBaseException {
 
+        Auditor auditor = engine.getAuditor();
         String auditSubjectID = ILogger.UNIDENTIFIED;
         String auditAuthMgrID = ILogger.UNIDENTIFIED;
         String auditUID = ILogger.UNIDENTIFIED;
@@ -618,29 +684,30 @@ public class CAProcessor extends Processor {
 
                 logger.error("CAProcessor: no authMgrName");
                 return null;
+            }
+            // save the "Subject DN" of this certificate in case it
+            // must be audited as an authentication failure
+            if (clientCert == null) {
+                logger.debug("CAProcessor: no client certificate found");
             } else {
-                // save the "Subject DN" of this certificate in case it
-                // must be audited as an authentication failure
-                if (clientCert == null) {
-                    logger.debug("CAProcessor: no client certificate found");
-                } else {
-                    String certUID = clientCert.getSubjectDN().getName();
-                    logger.debug("CAProcessor: cert UID: " + certUID);
+                String certUID = clientCert.getSubjectDN().getName();
+                logger.debug("CAProcessor: cert UID: " + certUID);
 
-                    if (certUID != null) {
-                        certUID = certUID.trim();
+                if (certUID != null) {
+                    certUID = certUID.trim();
 
-                        if (!(certUID.equals(""))) {
-                            // reset the "auditUID"
-                            auditUID = certUID;
-                        }
+                    if (!(certUID.equals(""))) {
+                        // reset the "auditUID"
+                        auditUID = certUID;
                     }
                 }
-
-                // reset the "auditAuthMgrID"
-                auditAuthMgrID = authMgrName;
             }
-            AuthToken authToken = CMSGateway.checkAuthManager(httpReq,
+
+            // reset the "auditAuthMgrID"
+            auditAuthMgrID = authMgrName;
+
+            CMSGateway gateway = engine.getCMSGateway();
+            AuthToken authToken = gateway.checkAuthManager(httpReq,
                     httpArgs,
                     clientCert,
                     authMgrName);
@@ -658,14 +725,14 @@ public class CAProcessor extends Processor {
             // reset the "auditSubjectID"
             auditSubjectID = auditSubjectID();
 
-            signedAuditLogger.log(AuthEvent.createSuccessEvent(
+            auditor.log(AuthEvent.createSuccessEvent(
                     auditSubjectID,
                     auditAuthMgrID));
 
             return authToken;
         } catch (EBaseException eAudit1) {
 
-            signedAuditLogger.log(AuthEvent.createFailureEvent(
+            auditor.log(AuthEvent.createFailureEvent(
                     auditSubjectID,
                     auditAuthMgrID,
                     auditUID));
@@ -689,8 +756,6 @@ public class CAProcessor extends Processor {
                 String v = t.substring(i + 1);
                 logger.debug("CAProcessor: UID found:" + v);
                 return v;
-            } else {
-                continue;
             }
         }
         return null;
@@ -706,6 +771,7 @@ public class CAProcessor extends Processor {
 
         logger.debug("CAProcessor.authorize(" + authzMgrName + ", " + resource + ")");
 
+        Auditor auditor = engine.getAuditor();
         String auditSubjectID = auditSubjectID();
         String auditGroupID = auditGroupID();
         String auditACLResource = resource;
@@ -715,35 +781,35 @@ public class CAProcessor extends Processor {
             authzToken = authz.authorize(authzMgrName, authToken, exp);
             if (authzToken != null) {
 
-                signedAuditLogger.log(AuthzEvent.createSuccessEvent(
+                auditor.log(AuthzEvent.createSuccessEvent(
                         auditSubjectID,
                         auditACLResource,
                         auditOperation));
 
-                signedAuditLogger.log(RoleAssumeEvent.createSuccessEvent(
+                auditor.log(RoleAssumeEvent.createSuccessEvent(
                         auditSubjectID,
                         auditGroupID));
 
             } else {
 
-                signedAuditLogger.log(AuthzEvent.createFailureEvent(
+                auditor.log(AuthzEvent.createFailureEvent(
                         auditSubjectID,
                         auditACLResource,
                         auditOperation));
 
-                signedAuditLogger.log(RoleAssumeEvent.createFailureEvent(
+                auditor.log(RoleAssumeEvent.createFailureEvent(
                         auditSubjectID,
                         auditGroupID));
             }
             return authzToken;
         } catch (EBaseException e) {
 
-            signedAuditLogger.log(AuthzEvent.createFailureEvent(
+            auditor.log(AuthzEvent.createFailureEvent(
                     auditSubjectID,
                     auditACLResource,
                     auditOperation));
 
-            signedAuditLogger.log(RoleAssumeEvent.createFailureEvent(
+            auditor.log(RoleAssumeEvent.createFailureEvent(
                     auditSubjectID,
                     auditGroupID));
 
@@ -778,6 +844,7 @@ public class CAProcessor extends Processor {
 
         logger.debug("CAProcessor.authorize(" + authzMgrName + ")");
 
+        Auditor auditor = engine.getAuditor();
         String auditSubjectID = auditSubjectID();
         String auditGroupID = auditGroupID();
         String auditID = auditSubjectID;
@@ -831,26 +898,26 @@ public class CAProcessor extends Processor {
 
             if (authzTok != null) {
 
-                signedAuditLogger.log(AuthzEvent.createSuccessEvent(
+                auditor.log(AuthzEvent.createSuccessEvent(
                         auditSubjectID,
                         auditACLResource,
                         auditOperation));
 
                 if (roles != null) {
-                    signedAuditLogger.log(RoleAssumeEvent.createSuccessEvent(
+                    auditor.log(RoleAssumeEvent.createSuccessEvent(
                             auditID,
                             roles));
                 }
 
             } else {
 
-                signedAuditLogger.log(AuthzEvent.createFailureEvent(
+                auditor.log(AuthzEvent.createFailureEvent(
                         auditSubjectID,
                         auditACLResource,
                         auditOperation));
 
                 if (roles != null) {
-                    signedAuditLogger.log(RoleAssumeEvent.createFailureEvent(
+                    auditor.log(RoleAssumeEvent.createFailureEvent(
                             auditID,
                             roles));
                 }
@@ -859,13 +926,13 @@ public class CAProcessor extends Processor {
             return authzTok;
         } catch (Exception eAudit1) {
 
-            signedAuditLogger.log(AuthzEvent.createFailureEvent(
+            auditor.log(AuthzEvent.createFailureEvent(
                     auditSubjectID,
                     auditACLResource,
                     auditOperation));
 
             if (roles != null) {
-                signedAuditLogger.log(RoleAssumeEvent.createFailureEvent(
+                auditor.log(RoleAssumeEvent.createFailureEvent(
                         auditID,
                         roles));
             }
@@ -903,7 +970,7 @@ public class CAProcessor extends Processor {
 
         if (request != null) {
             // overwrite "requesterID" if and only if "id" != null
-            String id = request.getRequestId().toString();
+            String id = request.getRequestId().toHexString();
 
             if (id != null) {
                 requesterID = id.trim();
@@ -1023,7 +1090,8 @@ public class CAProcessor extends Processor {
             throw new BadRequestException("Missing nonce.");
         }
 
-        Map<Object, Long> nonces = authority.getNonces(servletRequest, name);
+        CAEngine engine = CAEngine.getInstance();
+        Map<Object, Long> nonces = engine.getNonces(servletRequest, name);
 
         Long storedNonce = nonces.get(id);
 

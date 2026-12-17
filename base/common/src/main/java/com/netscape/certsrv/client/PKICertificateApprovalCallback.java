@@ -23,11 +23,12 @@ import java.io.InputStreamReader;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.security.Principal;
+import java.security.cert.X509Certificate;
+import java.util.Collection;
 import java.util.Enumeration;
+import java.util.HashSet;
 
 import org.mozilla.jss.CryptoManager;
-import org.mozilla.jss.crypto.InternalCertificate;
-import org.mozilla.jss.crypto.X509Certificate;
 import org.mozilla.jss.pkcs11.PK11Cert;
 import org.mozilla.jss.ssl.SSLCertificateApprovalCallback;
 
@@ -35,10 +36,39 @@ public class PKICertificateApprovalCallback implements SSLCertificateApprovalCal
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(PKICertificateApprovalCallback.class);
 
-    public PKIClient client;
+    Collection<Integer> rejected = new HashSet<>();
+    Collection<Integer> ignored = new HashSet<>();
+    Collection<Integer> processed = new HashSet<>();
 
-    public PKICertificateApprovalCallback(PKIClient client) {
-        this.client = client;
+    public PKICertificateApprovalCallback() {
+    }
+
+    public void reject(Integer status) {
+        rejected.add(status);
+    }
+
+    public void reject(Collection<Integer> statuses) {
+        this.rejected.clear();
+        if (statuses == null) return;
+        this.rejected.addAll(statuses);
+    }
+
+    public boolean isRejected(Integer status) {
+        return rejected.contains(status);
+    }
+
+    public void ignore(Integer status) {
+        ignored.add(status);
+    }
+
+    public void ignore(Collection<Integer> statuses) {
+        this.ignored.clear();
+        if (statuses == null) return;
+        this.ignored.addAll(statuses);
+    }
+
+    public boolean isIgnored(Integer status) {
+        return ignored.contains(status);
     }
 
     // NOTE:  The following helper method defined as
@@ -64,7 +94,7 @@ public class PKICertificateApprovalCallback implements SSLCertificateApprovalCal
                         return f.getName();
                     }
                 } catch (IllegalAccessException e) {
-                    e.printStackTrace();
+                    throw new RuntimeException(e);
                 }
             }
         }
@@ -72,15 +102,21 @@ public class PKICertificateApprovalCallback implements SSLCertificateApprovalCal
         return null;
     }
 
-    public String getMessage(X509Certificate serverCert, int reason) {
+    public String getMessage(org.mozilla.jss.crypto.X509Certificate serverCert, int reason) {
 
         if (reason == SSLCertificateApprovalCallback.ValidityStatus.BAD_CERT_DOMAIN) {
             return "BAD_CERT_DOMAIN encountered on '"+serverCert.getSubjectDN()+"' indicates a common-name mismatch";
         }
 
         if (reason == SSLCertificateApprovalCallback.ValidityStatus.UNTRUSTED_ISSUER) {
-            return "UNTRUSTED ISSUER encountered on '" +
+            return "UNTRUSTED_ISSUER encountered on '" +
                     serverCert.getSubjectDN() + "' indicates a non-trusted CA cert '" +
+                    serverCert.getIssuerDN() + "'";
+        }
+
+        if (reason == SSLCertificateApprovalCallback.ValidityStatus.UNKNOWN_ISSUER) {
+            return "UNKNOWN_ISSUER encountered on '" +
+                    serverCert.getSubjectDN() + "' indicates an unknown CA cert '" +
                     serverCert.getIssuerDN() + "'";
         }
 
@@ -96,7 +132,7 @@ public class PKICertificateApprovalCallback implements SSLCertificateApprovalCal
         return "Unknown/undefined reason "+reason+" encountered on '"+serverCert.getSubjectDN()+"' results in a denied SSL server cert!";
     }
 
-    public boolean handleUntrustedIssuer(X509Certificate serverCert) {
+    public boolean trustCert(org.mozilla.jss.crypto.X509Certificate serverCert) {
         try {
             System.err.print("Trust this certificate (y/N)? ");
 
@@ -115,28 +151,26 @@ public class PKICertificateApprovalCallback implements SSLCertificateApprovalCal
             manager.importCertToPerm(serverCert, nickname);
 
             logger.info("Trusting certificate");
-            InternalCertificate internalCert = (InternalCertificate) serverCert;
+            PK11Cert internalCert = (PK11Cert) serverCert;
             internalCert.setSSLTrust(PK11Cert.TRUSTED_PEER);
 
             return true;
 
         } catch (Exception e) {
-            System.err.println("ERROR: "+e);
-            return false;
+            throw new RuntimeException(e);
         }
     }
 
     // Callback to approve or deny returned SSL server cert.
     // Right now, simply approve the cert.
     @Override
-    public boolean approve(X509Certificate serverCert,
-            SSLCertificateApprovalCallback.ValidityStatus status) {
+    public boolean approve(X509Certificate cert, ValidityStatus status) {
 
-        boolean approval = true;
+        org.mozilla.jss.crypto.X509Certificate serverCert = (org.mozilla.jss.crypto.X509Certificate) cert;
 
-        logger.info("Server certificate: " + serverCert.getSubjectDN());
-
-        SSLCertificateApprovalCallback.ValidityItem item;
+        logger.info("Server certificate:");
+        logger.info("- subject: " + serverCert.getSubjectDN());
+        logger.info("- issuer: " + serverCert.getIssuerDN());
 
         // If there are no items in the Enumeration returned by
         // getReasons(), you can assume that the certificate is
@@ -145,56 +179,60 @@ public class PKICertificateApprovalCallback implements SSLCertificateApprovalCal
         // your own to determine trustworthiness.
         Enumeration<?> errors = status.getReasons();
 
-        while (errors.hasMoreElements()) {
-            item = (SSLCertificateApprovalCallback.ValidityItem) errors.nextElement();
-            int reason = item.getReason();
+        boolean approval = true;
+        boolean prompt = false;
 
-            if (client.isRejected(reason)) {
-                if (!client.statuses.contains(reason)) {
-                    System.err.println("ERROR: " + getMessage(serverCert, reason));
-                }
+        while (errors.hasMoreElements()) {
+            SSLCertificateApprovalCallback.ValidityItem item =
+                    (SSLCertificateApprovalCallback.ValidityItem) errors.nextElement();
+
+            int reason = item.getReason();
+            if (processed.contains(reason)) {
+                // status already processed, skip
+                continue;
+            }
+
+            processed.add(reason);
+
+            if (isRejected(reason)) {
+                System.err.println("ERROR: " + getMessage(serverCert, reason));
                 approval = false;
 
-            } else if (client.isIgnored(reason)) {
+            } else if (isIgnored(reason)) {
                 // Ignore validity status
 
-            } else if (reason == SSLCertificateApprovalCallback.ValidityStatus.UNTRUSTED_ISSUER) {
+            } else if (reason == SSLCertificateApprovalCallback.ValidityStatus.UNTRUSTED_ISSUER
+                    || reason == SSLCertificateApprovalCallback.ValidityStatus.UNKNOWN_ISSUER) {
                 // Issue a WARNING, but allow this process
                 // to continue since we haven't installed a trusted CA
                 // cert for this operation.
-                if (!client.statuses.contains(reason)) {
-                    System.err.println("WARNING: " + getMessage(serverCert, reason));
-                    approval = handleUntrustedIssuer(serverCert);
-                }
+                System.err.println("WARNING: " + getMessage(serverCert, reason));
+                prompt = true;
 
             } else if (reason == SSLCertificateApprovalCallback.ValidityStatus.BAD_CERT_DOMAIN) {
                 // Issue a WARNING, but allow this process to continue on
                 // common-name mismatches.
-                if (!client.statuses.contains(reason)) {
-                    System.err.println("WARNING: " + getMessage(serverCert, reason));
-                }
+                System.err.println("WARNING: " + getMessage(serverCert, reason));
 
             } else if (reason == SSLCertificateApprovalCallback.ValidityStatus.CA_CERT_INVALID) {
                 // Set approval false to deny this
                 // certificate so that the connection is terminated.
                 // (Expect an IOException on the outstanding
                 //  read()/write() on the socket).
-                if (!client.statuses.contains(reason)) {
-                    System.err.println("ERROR: " + getMessage(serverCert, reason));
-                }
+                System.err.println("ERROR: " + getMessage(serverCert, reason));
                 approval = false;
 
             } else {
                 // Set approval false to deny this certificate so that
                 // the connection is terminated. (Expect an IOException
                 // on the outstanding read()/write() on the socket).
-                if (!client.statuses.contains(reason)) {
-                    System.err.println("ERROR: " + getMessage(serverCert, reason));
-                }
+                System.err.println("ERROR: " + getMessage(serverCert, reason));
                 approval = false;
             }
+        }
 
-            client.statuses.add(reason);
+        if (prompt && !trustCert(serverCert)) {
+            approval = false;
         }
 
         return approval;

@@ -21,9 +21,8 @@ import java.io.IOException;
 import java.security.cert.CertificateException;
 import java.util.Vector;
 
-import org.dogtagpki.legacy.policy.IEnrollmentPolicy;
-import org.dogtagpki.legacy.policy.IPolicyProcessor;
-import org.dogtagpki.legacy.server.policy.APolicyRule;
+import org.dogtagpki.legacy.policy.EnrollmentPolicy;
+import org.dogtagpki.legacy.policy.PolicyProcessor;
 import org.mozilla.jss.netscape.security.extensions.OCSPNoCheckExtension;
 import org.mozilla.jss.netscape.security.x509.CertificateExtensions;
 import org.mozilla.jss.netscape.security.x509.CertificateVersion;
@@ -48,8 +47,7 @@ import com.netscape.cmscore.request.Request;
  *
  * @version $Revision$ $Date$
  */
-public class OCSPNoCheckExt extends APolicyRule
-        implements IEnrollmentPolicy, IExtendedPluginInfo {
+public class OCSPNoCheckExt extends EnrollmentPolicy implements IExtendedPluginInfo {
 
     public static final String PROP_CRITICAL = "critical";
     private boolean mCritical = false;
@@ -85,7 +83,7 @@ public class OCSPNoCheckExt extends APolicyRule
      * Performs one-time initialization of the policy.
      */
     @Override
-    public void init(IPolicyProcessor owner, ConfigStore config) throws EBaseException {
+    public void init(PolicyProcessor owner, ConfigStore config) throws EBaseException {
         try {
             mOCSPNoCheck = new OCSPNoCheckExtension();
         } catch (IOException e) {

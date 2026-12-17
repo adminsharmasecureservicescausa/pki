@@ -19,38 +19,39 @@
 # All rights reserved.
 #
 
-from __future__ import absolute_import
-from __future__ import print_function
-
+import argparse
 from contextlib import contextmanager
 import datetime
-import getopt
 import getpass
+import inspect
 import logging
 import os
 import random
 import subprocess
 import sys
 from tempfile import NamedTemporaryFile
-import time
+import textwrap
+import urllib.parse
 
-from six.moves.urllib.parse import quote  # pylint: disable=F0401,E0611
+from urllib.parse import quote  # pylint: disable=F0401,E0611
 
 import pki.cert
 import pki.cli
 import pki.nssdb
 import pki.server
-import pki.server.instance
 
 logger = logging.getLogger(__name__)
 
 
 class CertCLI(pki.cli.CLI):
+
     def __init__(self):
         super().__init__('cert', 'System certificate management commands')
         self.add_module(CertFindCLI())
         self.add_module(CertShowCLI())
+        self.add_module(CertValidateCLI())
         self.add_module(CertUpdateCLI())
+        self.add_module(CertRequestCLI())
         self.add_module(CertCreateCLI())
         self.add_module(CertImportCLI())
         self.add_module(CertExportCLI())
@@ -58,41 +59,41 @@ class CertCLI(pki.cli.CLI):
         self.add_module(CertFixCLI())
 
     @staticmethod
-    def print_system_cert(cert, show_all=False):
-        print('  Cert ID: %s' % cert['id'])
-        print('  Nickname: %s' % cert['nickname'])
+    def print_system_cert(cert_config, cert_info, show_all=False):
+        print('  Cert ID: %s' % cert_config['id'])
+        print('  Nickname: %s' % cert_config['nickname'])
 
-        token = cert.get('token')
+        token = cert_config.get('token')
         if token:
             print('  Token: %s' % token)
 
-        serial_number = cert.get('serial_number')
+        serial_number = cert_info.get('serial_number')
         if serial_number:
             print('  Serial Number: %s' % hex(serial_number))
 
-        subject = cert.get('subject')
+        subject = cert_info.get('subject')
         if subject:
             print('  Subject DN: %s' % subject)
 
-        issuer = cert.get('issuer')
+        issuer = cert_info.get('issuer')
         if issuer:
             print('  Issuer DN: %s' % issuer)
 
-        not_before = cert.get('not_before')
+        not_before = cert_info.get('not_before')
         if not_before:
             print('  Not Valid Before: %s' % CertCLI.convert_millis_to_date(not_before))
 
-        not_after = cert.get('not_after')
+        not_after = cert_info.get('not_after')
         if not_after:
             print('  Not Valid After: %s' % CertCLI.convert_millis_to_date(not_after))
 
-        trust_flags = cert.get('trust_flags')
+        trust_flags = cert_info.get('trust_flags')
         if trust_flags:
             print('  Trust Flags: %s' % trust_flags)
 
         if show_all:
-            print('  Certificate: %s' % cert['data'])
-            print('  Request: %s' % cert['request'])
+            print('  Certificate: %s' % cert_info['data'])
+            print('  Request: %s' % cert_config['request'])
 
     @staticmethod
     def convert_millis_to_date(millis):
@@ -102,6 +103,29 @@ class CertCLI(pki.cli.CLI):
 class CertFindCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('find', 'Find system certificates.')
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '--show-all',
+            action='store_true')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
 
     def print_help(self):
         print('Usage: pki-server cert-find [OPTIONS]')
@@ -113,44 +137,25 @@ class CertFindCLI(pki.cli.CLI):
         print('      --help                      Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=', 'show-all',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
-        show_all = False
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--show-all':
-                show_all = True
+        instance_name = args.instance
+        show_all = args.show_all
 
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('option %s not recognized', o)
-                self.print_help()
-                sys.exit(1)
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             logger.error('Invalid instance %s.', instance_name)
@@ -163,32 +168,71 @@ class CertFindCLI(pki.cli.CLI):
 
         for subsystem in instance.get_subsystems():
 
-            # Retrieve the subsystem's system certificate
-            certs = subsystem.find_system_certs()
+            # get cert tags in subsystem
+            cert_tags = subsystem.get_subsystem_certs()
 
-            # Iterate on all subsystem's system certificate to prepend subsystem name to the ID
-            for cert in certs:
+            for cert_tag in cert_tags:
 
-                if cert['id'] != 'sslserver' and cert['id'] != 'subsystem':
-                    cert['id'] = subsystem.name + '_' + cert['id']
+                # get cert config
+                cert_config = subsystem.get_system_cert_config(cert_tag)
 
-                # Append only unique certificates to other subsystem certificate list
-                if cert['id'] in results:
+                # if nickname not available, skip
+                if not cert_config['nickname']:
                     continue
 
-                results.append(cert['id'])
+                # prepend subsystem name to cert tag creating global cert ID
+                if cert_config['id'] != 'sslserver' and cert_config['id'] != 'subsystem':
+                    cert_config['id'] = subsystem.name + '_' + cert_config['id']
+
+                # if cert already processed, skip
+                if cert_config['id'] in results:
+                    continue
+
+                results.append(cert_config['id'])
 
                 if first:
                     first = False
                 else:
                     print()
 
-                CertCLI.print_system_cert(cert, show_all)
+                # get cert info from NSS database
+                cert_info = subsystem.get_system_cert_info(cert_tag)
+
+                CertCLI.print_system_cert(cert_config, cert_info, show_all)
 
 
 class CertShowCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('show', 'Display system certificate details.')
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '--show-all',
+            action='store_true')
+        self.parser.add_argument(
+            '--pretty-print',
+            action='store_true')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'cert_id',
+            nargs='?')
 
     def print_help(self):
         print('Usage: pki-server cert-show [OPTIONS] <cert ID>')
@@ -201,55 +245,30 @@ class CertShowCLI(pki.cli.CLI):
         print('      --help                      Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=', 'show-all', 'pretty-print',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
-        show_all = False
-        pretty_print = False
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--show-all':
-                show_all = True
+        instance_name = args.instance
+        show_all = args.show_all
+        pretty_print = args.pretty_print
+        cert_id = args.cert_id
 
-            elif o == '--pretty-print':
-                pretty_print = True
+        if cert_id is None:
+            raise pki.cli.CLIException('Missing certificate ID')
 
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('option %s not recognized', o)
-                self.print_help()
-                sys.exit(1)
-
-        if len(args) < 1:
-            logger.error('Missing cert ID.')
-            self.print_help()
-            sys.exit(1)
-
-        cert_id = args[0]
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             logger.error('Invalid instance %s.', instance_name)
@@ -271,8 +290,10 @@ class CertShowCLI(pki.cli.CLI):
                 subsystem_name, instance_name)
             sys.exit(1)
 
-        cert = subsystem.get_subsystem_cert(cert_tag)
-        CertCLI.print_system_cert(cert, show_all)
+        cert_config = subsystem.get_system_cert_config(cert_tag)
+        cert_info = subsystem.get_system_cert_info(cert_tag)
+
+        CertCLI.print_system_cert(cert_config, cert_info, show_all)
 
         if pretty_print:
 
@@ -281,15 +302,129 @@ class CertShowCLI(pki.cli.CLI):
             nssdb = instance.open_nssdb()
             try:
                 nssdb.show_cert(
-                    nickname=cert['nickname'],
-                    token=cert['token'])
+                    nickname=cert_config['nickname'],
+                    token=cert_config['token'])
             finally:
                 nssdb.close()
+
+
+class CertValidateCLI(pki.cli.CLI):
+    '''
+    Validate system certificate
+    '''
+
+    help = '''\
+        Usage: pki-server cert-validate [OPTIONS] <cert ID>
+
+          -i, --instance <instance ID>    Instance ID (default: pki-tomcat)
+          -v, --verbose                   Run in verbose mode.
+              --debug                     Run in debug mode.
+              --help                      Show help message.
+    '''
+
+    def __init__(self):
+        super().__init__(
+            'validate',
+            inspect.cleandoc(self.__class__.__doc__))
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'cert_id',
+            nargs='?')
+
+    def print_help(self):
+        print(textwrap.dedent(self.__class__.help))
+
+    def execute(self, argv, args=None):
+
+        if not args:
+            args = self.parser.parse_args(args=argv)
+
+        if args.help:
+            self.print_help()
+            return
+
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
+
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
+
+        instance_name = args.instance
+        cert_id = args.cert_id
+
+        if cert_id is None:
+            raise pki.cli.CLIException('Missing certificate ID')
+
+        instance = pki.server.PKIServerFactory.create(instance_name)
+
+        if not instance.exists():
+            logger.error('Invalid instance: %s', instance_name)
+            sys.exit(1)
+
+        instance.load()
+
+        # split cert ID into subsystem name and cert tag
+        subsystem_name, cert_tag = pki.server.PKIServer.split_cert_id(cert_id)
+
+        if subsystem_name:
+            subsystem = instance.get_subsystem(subsystem_name)
+        else:
+            # if cert ID doesn't contain subsystem name, get the first subsystem
+            subsystem = instance.get_subsystems()[0]
+
+        if not subsystem:
+            missing = subsystem_name or '<unknown>'
+            raise Exception(
+                'No {} subsystem in instance {}'.format(missing, instance_name))
+
+        subsystem.validate_system_cert(cert_tag)
 
 
 class CertUpdateCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('update', 'Update system certificate.')
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'cert_id',
+            nargs='?')
 
     def print_help(self):
         print('Usage: pki-server cert-update [OPTIONS] <cert ID>')
@@ -300,47 +435,28 @@ class CertUpdateCLI(pki.cli.CLI):
         print('      --help                      Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
+        instance_name = args.instance
+        cert_id = args.cert_id
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
+        if cert_id is None:
+            raise pki.cli.CLIException('Missing certificate ID')
 
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('option %s not recognized', o)
-                self.print_help()
-                sys.exit(1)
-
-        if len(args) < 1:
-            logger.error('Missing cert ID.')
-            self.print_help()
-            sys.exit(1)
-
-        cert_id = args[0]
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             logger.error('Invalid instance %s.', instance_name)
@@ -362,21 +478,16 @@ class CertUpdateCLI(pki.cli.CLI):
                 subsystem_name, instance_name)
             sys.exit(1)
 
-        subsystem_cert = subsystem.get_subsystem_cert(cert_tag)
+        cert_config = subsystem.get_system_cert_config(cert_tag)
+        cert_info = subsystem.get_system_cert_info(cert_tag)
 
         logger.info(
             'Retrieving certificate %s from %s',
-            subsystem_cert['nickname'],
-            subsystem_cert['token'])
-
-        token = subsystem_cert['token']
-        nssdb = instance.open_nssdb(token)
+            cert_config['nickname'],
+            cert_config['token'])
 
         # Get the cert data from NSS DB
-        data = nssdb.get_cert(
-            nickname=subsystem_cert['nickname'],
-            output_format='base64')
-        subsystem_cert['data'] = data
+        data = cert_info['data']
 
         # format cert data for LDAP database
         lines = [data[i:i + 64] for i in range(0, len(data), 64)]
@@ -404,177 +515,265 @@ class CertUpdateCLI(pki.cli.CLI):
             if lines[-1] == '-----END CERTIFICATE REQUEST-----':
                 lines = lines[:-1]
             request = ''.join(lines)
-            subsystem_cert['request'] = request
+            cert_config['request'] = request
 
         else:
             logger.warning('Certificate request not found')
 
-        instance.cert_update_config(cert_id, subsystem_cert)
+        instance.store_csr(cert_id, cert_config['request'])
 
         self.print_message('Updated "%s" system certificate' % cert_id)
 
 
-class CertCreateCLI(pki.cli.CLI):
+class CertRequestCLI(pki.cli.CLI):
+    '''
+    Generate system certificate request.
+    '''
+
+    help = '''\
+        Usage: pki-server cert-request [OPTIONS] <Cert ID>
+
+          -i, --instance <instance ID>    Instance ID (default: pki-tomcat)
+              --token <name>              Token for storing the key pair
+              --subject <DN>              Subject DN
+              --ext <path>                CSR extension configuration
+          -v, --verbose                   Run in verbose mode.
+              --debug                     Run in debug mode.
+              --help                      Show help message.
+    '''  # noqa: E501
+
     def __init__(self):
-        super().__init__('create', 'Create system certificate.')
+        super().__init__('request', inspect.cleandoc(self.__class__.__doc__))
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument('--token')
+        self.parser.add_argument('--subject')
+        self.parser.add_argument('--ext')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'cert_id',
+            nargs='?')
 
     def print_help(self):
-        print('Usage: pki-server cert-create [OPTIONS] <Cert ID>')
-        # CertID:  subsystem, sslserver, kra_storage, kra_transport, ca_ocsp_signing,
-        # ca_audit_signing, kra_audit_signing
-        # ca.cert.list=signing,ocsp_signing,sslserver,subsystem,audit_signing
-        print()
-        print('  -i, --instance <instance ID>    Instance ID (default: pki-tomcat).')
-        print('  -p, --port <port number>        Secure port number (default: 8443).')
-        print('  -d <database>                   Security database location '
-              '(default: ~/.dogtag/nssdb)')
-        print('  -c <NSS DB password>            NSS database password')
-        print('  -C <path>                       Input file containing the password for the'
-              ' NSS database.')
-        print('  -n <nickname>                   Client certificate nickname')
-        print('      --temp                      Create temporary certificate.')
-        print('      --serial <number>           Provide serial number for the certificate.')
-        print('      --output <file>             Provide output file name.')
-        print('      --renew                     Renew permanent certificate.')
-        print('  -u <username>                   Username for basic authentication '
-              '(mutually exclusive to -n option).')
-        print('  -w <password>                   Password for basic authentication '
-              '(mutually exclusive to -W option).')
-        print('  -W <passwordfile>               Password file for basic authentication'
-              '(mutually exclusive to -w option).')
-        print('  -v, --verbose                   Run in verbose mode.')
-        print('      --debug                     Run in debug mode.')
-        print('      --help                      Show help message.')
-        print()
+        print(textwrap.dedent(self.__class__.help))
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:d:c:C:n:u:w:W:p:v', [
-                'instance=', 'temp', 'serial=',
-                'output=', 'renew', 'port=',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
-        temp_cert = False
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
+
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
+
+        instance_name = args.instance
+        token = args.token
+        subject_dn = args.subject
+        ext_conf = args.ext
+        cert_id = args.cert_id
+
+        if cert_id is None:
+            raise pki.cli.CLIException('Missing certificate ID')
+
+        if subject_dn is None:
+            raise Exception('Missing subject DN')
+
+        instance = pki.server.PKIServerFactory.create(instance_name)
+
+        if not instance.exists():
+            raise Exception('Invalid instance: %s' % instance_name)
+
+        instance.load()
+
+        instance.cert_request(
+            cert_id,
+            subject_dn,
+            token=token,
+            ext_conf=ext_conf)
+
+
+class CertCreateCLI(pki.cli.CLI):
+    '''
+    Create system certificate.
+    '''
+
+    help = '''\
+        Usage: pki-server cert-create [OPTIONS] <Cert ID>
+
+          -i, --instance <instance ID>    Instance ID (default: pki-tomcat)
+              --token <name>              Token that stores the signing key
+              --issuer <nickname>         Issuer certificate nickname
+              --ext <path>                Certificate extension configuration
+          -p, --port <port number>        Secure port number (default: 8443)
+          -d <database>                   Security database location (default: ~/.dogtag/nssdb)
+          -c <password>                   Password for NSS database
+          -C <path>                       Password file for NSS database
+          -n <nickname>                   Client certificate nickname
+              --temp                      Create temporary certificate.
+              --serial <number>           Certificate serial number
+              --output <file>             Output file name
+              --renew                     Renew permanent certificate.
+          -u <username>                   Username for basic authentication
+                                          (mutually exclusive to -n option)
+          -w <password>                   Password for basic authentication
+                                          (mutually exclusive to -W option)
+          -W <path>                       Password file for basic authentication
+                                          (mutually exclusive to -w option)
+          -v, --verbose                   Run in verbose mode.
+              --debug                     Run in debug mode.
+              --help                      Show help message.
+
+        Cert ID:
+            ca_signing, ca_ocsp_signing, ca_audit_signing,
+            kra_storage, kra_transport, kra_audit_signing,
+            ocsp_signing, ocsp_audit_signing,
+            tks_audit_signing,
+            tps_audit_signing,
+            subsystem, sslserver
+    '''  # noqa: E501
+
+    def __init__(self):
+        super().__init__('create', inspect.cleandoc(self.__class__.__doc__))
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument('--token')
+        self.parser.add_argument('--issuer')
+        self.parser.add_argument('--ext')
+        self.parser.add_argument(
+            '-p',
+            '--port',
+            type=int,
+            default=8443)
+        self.parser.add_argument('-d')
+        self.parser.add_argument('-c')
+        self.parser.add_argument('-C')
+        self.parser.add_argument('-n')
+        self.parser.add_argument(
+            '--temp',
+            action='store_true')
+        self.parser.add_argument('--serial')
+        self.parser.add_argument('--output')
+        self.parser.add_argument(
+            '--renew',
+            action='store_true')
+        self.parser.add_argument('-u')
+        self.parser.add_argument('-w')
+        self.parser.add_argument('-W')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'cert_id',
+            nargs='?')
+
+    def print_help(self):
+        print(textwrap.dedent(self.__class__.help))
+
+    def execute(self, argv, args=None):
+
+        if not args:
+            args = self.parser.parse_args(args=argv)
+
+        if args.help:
+            self.print_help()
+            return
+
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
+
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
+
+        instance_name = args.instance
+        token = args.token
+        issuer = args.issuer
+        ext_conf = args.ext
+        temp_cert = args.temp
+
         serial = None
+        if args.serial:
+            # string containing the dec or hex value for the identifier
+            serial = str(int(args.serial, 0))
+
         client_nssdb = os.getenv('HOME') + '/.dogtag/nssdb'
-        client_nssdb_password = None
-        client_nssdb_pass_file = None
-        client_cert = None
-        output = None
-        renew = False
-        agent_username = None
-        agent_password = None
-        agent_password_file = None
-        port = '8443'
+        if args.d:
+            client_nssdb = args
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        client_nssdb_password = args.c
+        client_nssdb_pass_file = args.C
+        client_cert = args.n
+        output = args.output
+        renew = args.renew
+        agent_username = args.u
+        agent_password = args.w
+        agent_password_file = args.W
+        cert_id = args.cert_id
 
-            elif o == '-d':
-                client_nssdb = a
+        if cert_id is None:
+            raise pki.cli.CLIException('Missing certificate ID')
 
-            elif o == '-c':
-                client_nssdb_password = a
-
-            elif o == '-C':
-                client_nssdb_pass_file = a
-
-            elif o == '-n':
-                if agent_username:
-                    logger.error('-n cannot be used with -u')
-                    sys.exit(1)
-                client_cert = a
-
-            elif o == '--temp':
-                temp_cert = True
-
-            elif o == '--serial':
-                # string containing the dec or hex value for the identifier
-                serial = str(int(a, 0))
-
-            elif o == '--output':
-                output = a
-
-            elif o == '--renew':
-                renew = True
-
-            elif o == '-u':
-                if client_cert:
-                    logger.error('-u cannot be used with -n')
-                    sys.exit(1)
-                agent_username = a
-
-            elif o == '-w':
-                if agent_password_file:
-                    logger.error('-w cannot be used with -W')
-                    sys.exit(1)
-                agent_password = a
-
-            elif o == '-W':
-                if agent_password:
-                    logger.error('-W cannot be used with -w')
-                    sys.exit(1)
-                agent_password_file = a
-
-            elif o in ('-p', '--port'):
-                port = a
-                try:
-                    n = int(port)
-                    if n < 1 or n > 65535:
-                        raise ValueError
-                except ValueError:
-                    logger.error('-p, --port requires a valid port number as integer')
-                    sys.exit(1)
-
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('option %s not recognized', o)
-                self.print_help()
-                sys.exit(1)
-
-        if len(args) < 1:
-            logger.error('Missing cert ID.')
-            self.print_help()
+        if client_cert and agent_username:
+            logger.error('-n cannot be used with -u')
             sys.exit(1)
+
+        if agent_password and agent_password_file:
+            logger.error('-w cannot be used with -W')
+            sys.exit(1)
+
+        if args.port < 1 or args.port > 65535:
+            raise ValueError('Invalid port number: %d' % args.port)
+
+        port = str(args.port)
 
         # Read the password file for password value
         if agent_password_file:
             with open(agent_password_file, encoding='utf-8') as f:
                 agent_password = f.read().strip()
 
-        if not temp_cert:
-            # For permanent certificate, password of either NSS DB OR agent is required.
-            if not client_nssdb_password and not client_nssdb_pass_file and not agent_password:
-                logger.error('NSS database or agent password is required.')
-                self.print_help()
-                sys.exit(1)
-
-        cert_id = args[0]
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             logger.error('Invalid instance %s.', instance_name)
             sys.exit(1)
 
-        # Load the instance. Default: pki-tomcat
         instance.load()
 
         try:
@@ -584,7 +783,10 @@ class CertCreateCLI(pki.cli.CLI):
                 client_nssdb_pass=client_nssdb_password,
                 client_nssdb_pass_file=client_nssdb_pass_file,
                 serial=serial, temp_cert=temp_cert, renew=renew, output=output,
-                username=agent_username, password=agent_password, secure_port=port)
+                username=agent_username, password=agent_password, secure_port=port,
+                token=token,
+                issuer=issuer,
+                ext_conf=ext_conf)
 
         except pki.server.PKIServerException as e:
             logger.error(str(e))
@@ -592,78 +794,96 @@ class CertCreateCLI(pki.cli.CLI):
 
 
 class CertImportCLI(pki.cli.CLI):
+    '''
+    Import system certificate.
+    '''
+
+    help = '''\
+        Usage: pki-server cert-import [OPTIONS] [Cert ID]
+
+          -i, --instance <instance ID>    Instance ID (default: pki-tomcat)
+              --token <name>              Token to store the certificate
+              --nickname <nickname>       Certificate nickname
+              --input <file>              Certificate file
+          -v, --verbose                   Run in verbose mode.
+              --debug                     Run in debug mode.
+              --help                      Show help message.
+
+        Cert ID:
+            ca_signing, ca_ocsp_signing, ca_audit_signing,
+            kra_storage, kra_transport, kra_audit_signing,
+            ocsp_signing, ocsp_audit_signing,
+            tks_audit_signing,
+            tps_audit_signing,
+            subsystem, sslserver
+    '''  # noqa: E501
+
     def __init__(self):
-        super().__init__('import', 'Import system certificate.')
+        super().__init__('import', inspect.cleandoc(self.__class__.__doc__))
+
+    def create_parser(self, subparsers=None):
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument('--token')
+        self.parser.add_argument('--nickname')
+        self.parser.add_argument('--input')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'cert_id',
+            nargs='?')
 
     def print_help(self):
-        print('Usage: pki-server cert-import [OPTIONS] <Cert ID>')
-        # CertID:  subsystem, sslserver, kra_storage, kra_transport, ca_ocsp_signing,
-        # ca_audit_signing, kra_audit_signing
-        # ca.cert.list=signing,ocsp_signing,sslserver,subsystem,audit_signing
-        print()
-        print('  -i, --instance <instance ID>    Instance ID (default: pki-tomcat).')
-        print('      --input <file>              Provide input file name.')
-        print('  -v, --verbose                   Run in verbose mode.')
-        print('      --debug                     Run in debug mode.')
-        print('      --help                      Show help message.')
-        print()
+        print(textwrap.dedent(self.__class__.help))
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=', 'input=',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
-        cert_file = None
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--input':
-                cert_file = a
+        instance_name = args.instance
+        token = args.token
+        nickname = args.nickname
+        cert_file = args.input
+        cert_id = args.cert_id
 
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('option %s not recognized', o)
-                self.print_help()
-                sys.exit(1)
-
-        if len(args) < 1:
-            logger.error('Missing cert ID.')
-            self.print_help()
-            sys.exit(1)
-
-        cert_id = args[0]
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             logger.error('Invalid instance %s.', instance_name)
             sys.exit(1)
 
-        # Load the instance. Default: pki-tomcat
         instance.load()
 
         try:
-            # Load the cert into NSS db and update all corresponding subsystem's CS.cfg
-            instance.cert_import(cert_id, cert_file)
+            instance.cert_import(
+                cert_id,
+                cert_file=cert_file,
+                token=token,
+                nickname=nickname)
 
         except pki.server.PKIServerException as e:
             logger.error(str(e))
@@ -673,6 +893,49 @@ class CertImportCLI(pki.cli.CLI):
 class CertExportCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('export', 'Export system certificate.')
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument('--cert-file')
+        self.parser.add_argument('--csr-file')
+        self.parser.add_argument('--pkcs12-file')
+        self.parser.add_argument('--pkcs12-password')
+        self.parser.add_argument('--pkcs12-password-file')
+        self.parser.add_argument('--friendly-name')
+        self.parser.add_argument('--cert-encryption')
+        self.parser.add_argument('--key-encryption')
+        self.parser.add_argument(
+            '--append',
+            action='store_true')
+        self.parser.add_argument(
+            '--no-trust-flags',
+            action='store_true')
+        self.parser.add_argument(
+            '--no-key',
+            action='store_true')
+        self.parser.add_argument(
+            '--no-chain',
+            action='store_true')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'cert_id',
+            nargs='?')
 
     def print_help(self):
         print('Usage: pki-server cert-export [OPTIONS] <Cert ID>')
@@ -711,104 +974,45 @@ class CertExportCLI(pki.cli.CLI):
         print(' - PBE/SHA1/DES3/CBC')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=', 'cert-file=', 'csr-file=',
-                'pkcs12-file=', 'pkcs12-password=', 'pkcs12-password-file=',
-                'friendly-name=',
-                'cert-encryption=', 'key-encryption=',
-                'append', 'no-trust-flags', 'no-key', 'no-chain',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
-        cert_file = None
-        csr_file = None
-        pkcs12_file = None
-        pkcs12_password = None
-        pkcs12_password_file = None
-        friendly_name = None
-        cert_encryption = None
-        key_encryption = None
-        append = False
-        include_trust_flags = True
-        include_key = True
-        include_chain = True
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--cert-file':
-                cert_file = a
+        instance_name = args.instance
+        cert_file = args.cert_file
+        csr_file = args.csr_file
+        pkcs12_file = args.pkcs12_file
+        pkcs12_password = args.pkcs12_password
+        pkcs12_password_file = args.pkcs12_password_file
+        friendly_name = args.friendly_name
+        cert_encryption = args.cert_encryption
+        key_encryption = args.key_encryption
+        append = args.append
+        include_trust_flags = not args.no_trust_flags
+        include_key = not args.no_key
+        include_chain = not args.no_chain
+        cert_id = args.cert_id
 
-            elif o == '--csr-file':
-                csr_file = a
-
-            elif o == '--pkcs12-file':
-                pkcs12_file = a
-
-            elif o == '--pkcs12-password':
-                pkcs12_password = a
-
-            elif o == '--pkcs12-password-file':
-                pkcs12_password_file = a
-
-            elif o == '--friendly-name':
-                friendly_name = a
-
-            elif o == '--cert-encryption':
-                cert_encryption = a
-
-            elif o == '--key-encryption':
-                key_encryption = a
-
-            elif o == '--append':
-                append = True
-
-            elif o == '--no-trust-flags':
-                include_trust_flags = False
-
-            elif o == '--no-key':
-                include_key = False
-
-            elif o == '--no-chain':
-                include_chain = False
-
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('option %s not recognized', o)
-                self.print_help()
-                sys.exit(1)
-
-        if len(args) < 1:
-            logger.error('Missing cert ID.')
-            self.print_help()
-            sys.exit(1)
-
-        cert_id = args[0]
+        if cert_id is None:
+            raise pki.cli.CLIException('Missing certificate ID')
 
         if not (cert_file or csr_file or pkcs12_file):
             logger.error('missing output file')
             self.print_help()
             sys.exit(1)
 
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             logger.error('Invalid instance %s.', instance_name)
@@ -830,9 +1034,9 @@ class CertExportCLI(pki.cli.CLI):
                 subsystem_name, instance_name)
             sys.exit(1)
 
-        cert = subsystem.get_subsystem_cert(cert_tag)
+        cert_config = subsystem.get_system_cert_config(cert_tag)
 
-        if not cert:
+        if not cert_config:
             logger.error('missing %s certificate', cert_id)
             self.print_help()
             sys.exit(1)
@@ -857,8 +1061,8 @@ class CertExportCLI(pki.cli.CLI):
 
         else:
             # get nickname and token from CS.cfg
-            nickname = cert['nickname']
-            token = cert['token']
+            nickname = cert_config['nickname']
+            token = cert_config['token']
 
         logger.info('Nickname: %s', nickname)
         logger.info('Token: %s', token)
@@ -870,12 +1074,19 @@ class CertExportCLI(pki.cli.CLI):
 
                 logger.info('Exporting %s certificate into %s.', cert_id, cert_file)
 
-                cert_data = cert.get('data')
-                if cert_data is None:
-                    logger.error('Unable to find certificate data for %s', cert_id)
-                    sys.exit(1)
+                cert_info = subsystem.get_system_cert_info(cert_tag)
+                cert_data = cert_info.get('data')
+                if cert_data:
+                    cert_data = pki.nssdb.convert_cert(cert_data, 'base64', 'pem')
+                else:
+                    crt_path = os.path.join(instance.conf_dir, 'certs', cert_id + '.crt')
+                    try:
+                        with open(crt_path, encoding='utf-8') as f:
+                            cert_data = ''.join(f.readlines())
+                    except FileNotFoundError:
+                        logger.error('Unable to find certificate data for %s', cert_id)
+                        sys.exit(1)
 
-                cert_data = pki.nssdb.convert_cert(cert_data, 'base64', 'pem')
                 with open(cert_file, 'w', encoding='utf-8') as f:
                     f.write(cert_data)
 
@@ -883,12 +1094,18 @@ class CertExportCLI(pki.cli.CLI):
 
                 logger.info('Exporting %s CSR into %s.', cert_id, csr_file)
 
-                cert_request = cert.get('request')
-                if cert_request is None:
-                    logger.error('Unable to find certificate request for %s', cert_id)
-                    sys.exit(1)
+                cert_request = cert_config.get('request')
+                if cert_request:
+                    csr_data = pki.nssdb.convert_csr(cert_request, 'base64', 'pem')
+                else:
+                    csr_path = os.path.join(instance.conf_dir, 'certs', cert_id + '.csr')
+                    try:
+                        with open(csr_path, encoding='utf-8') as f:
+                            csr_data = ''.join(f.readlines())
+                    except FileNotFoundError:
+                        logger.error('Unable to find certificate request for %s', cert_id)
+                        sys.exit(1)
 
-                csr_data = pki.nssdb.convert_csr(cert_request, 'base64', 'pem')
                 with open(csr_file, 'w', encoding='utf-8') as f:
                     f.write(csr_data)
 
@@ -922,6 +1139,32 @@ class CertRemoveCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('del', 'Remove system certificate.')
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '--remove-key',
+            action='store_true')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'cert_id',
+            nargs='?')
+
     def print_help(self):
         print('Usage: pki-server cert-del [OPTIONS] <Cert ID>')
         # CertID:  subsystem, sslserver, kra_storage, kra_transport, ca_ocsp_signing,
@@ -935,51 +1178,29 @@ class CertRemoveCLI(pki.cli.CLI):
         print('      --help                      Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=', 'remove-key',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
-        remove_key = False
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--remove-key':
-                remove_key = True
+        instance_name = args.instance
+        remove_key = args.remove_key
+        cert_id = args.cert_id
 
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
+        if cert_id is None:
+            raise pki.cli.CLIException('Missing certificate ID')
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('option %s not recognized', o)
-                self.print_help()
-                sys.exit(1)
-
-        if len(args) < 1:
-            logger.error('Missing cert ID.')
-            self.print_help()
-            sys.exit(1)
-
-        cert_id = args[0]
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             logger.error('Invalid instance %s.', instance_name)
@@ -993,18 +1214,68 @@ class CertRemoveCLI(pki.cli.CLI):
 
 
 class CertFixCLI(pki.cli.CLI):
-    def __init__(self):
-        super().__init__('fix', 'Fix expired system certificate(s).')
 
-    PKIDBUSER_LDIF_TEMPLATE = (
+    LDAP_ENV = {
+        'LDAPTLS_REQCERT': 'never'
+    }
+
+    UPDATE_CERT_TEMPLATE = (
         "dn: {dn}\n"
         "changetype: modify\n"
         "add: userCertificate\n"
         "userCertificate:< file://{der_file}\n"
     )
 
+    UPDATE_PASSWORD_TEMPLATE = (
+        "dn: {dn}\n"
+        "changetype: modify\n"
+        "replace: userPassword\n"
+        "userPassword: {password}\n"
+    )
+
+    def __init__(self):
+        super().__init__('fix', 'Fix expired system certificate(s).')
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '--cert',
+            action='append')
+        self.parser.add_argument(
+            '--extra-cert',
+            action='append')
+        self.parser.add_argument('--agent-uid')
+        self.parser.add_argument('--ldapi-socket')
+        self.parser.add_argument('--ldap-url')
+        self.parser.add_argument(
+            '-p',
+            '--port',
+            type=int,
+            default=8443)
+        self.parser.add_argument('--db-user-dn')
+        self.parser.add_argument('--dm-password')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+
     def print_help(self):
         print('Usage: pki-server cert-fix [OPTIONS]')
+        print('  -i, --instance <instance ID>    Instance ID (default: pki-tomcat)')
+        print('  -p, --port <port number>        HTTPS port number (default: 8443)')
         # CertID:  subsystem, sslserver, kra_storage, kra_transport, ca_ocsp_signing,
         # ca_audit_signing, kra_audit_signing
         # ca.cert.list=signing,ocsp_signing,sslserver,subsystem,audit_signing
@@ -1014,95 +1285,71 @@ class CertFixCLI(pki.cli.CLI):
         print('      --agent-uid <String>        UID of Dogtag agent user')
         print('      --ldapi-socket <Path>       Path to DS LDAPI socket')
         print('      --ldap-url <URL>            LDAP URL (mutually exclusive to --ldapi-socket)')
-        print('  -i, --instance <instance ID>    Instance ID (default: pki-tomcat).')
-        print('  -p, --port <port number>        Secure port number (default: 8443).')
+        print('      --db-user-dn <DN>           Database user DN)')
+        print('      --dm-password <password>    Directory Manager password')
         print('  -v, --verbose                   Run in verbose mode.')
         print('      --debug                     Run in debug mode.')
         print('      --help                      Show help message.')
         print()
 
-    def execute(self, argv):
-        logging.getLogger().setLevel(logging.INFO)
+    def execute(self, argv, args=None):
 
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:p:v', [
-                'instance=', 'cert=', 'extra-cert=', 'agent-uid=',
-                'ldapi-socket=', 'ldap-url=', 'port=', 'verbose', 'debug', 'help',
-            ])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
+
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
+
+        instance_name = args.instance
+
         all_certs = True
         fix_certs = []
         extra_certs = []
-        agent_uid = None
-        ldap_url = None
-        use_ldapi = False
-        port = '8443'
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        if args.cert:
+            all_certs = False
+            fix_certs.extend(args.cert)
 
-            elif o == '--cert':
-                all_certs = False
-                fix_certs.append(a)
-
-            elif o == '--extra-cert':
+        if args.extra_cert:
+            all_certs = False
+            for extra_cert in args.extra_cert:
+                # TODO: add support for hex serial number
                 try:
-                    int(a)
+                    int(extra_cert)
                 except ValueError:
                     logger.error('--extra-cert requires serial number as integer')
                     sys.exit(1)
-                all_certs = False
-                extra_certs.append(a)
+                extra_certs.append(extra_cert)
 
-            elif o == '--agent-uid':
-                agent_uid = a
+        agent_uid = args.agent_uid
+        ldap_url = None
+        use_ldapi = False
 
-            elif o == '--ldapi-socket':
-                if ldap_url is not None:
-                    logger.error('--ldapi-socket cannot be used with --ldap-url')
-                    sys.exit(1)
-                use_ldapi = True
-                ldap_url = 'ldapi://{}'.format(quote(a, safe=''))
+        if args.ldapi_socket and args.ldap_url:
+            logger.error('--ldapi-socket cannot be used with --ldap-url')
+            sys.exit(1)
 
-            elif o == '--ldap-url':
-                if use_ldapi:
-                    logger.error('--ldap-url cannot be used with --ldapi-socket')
-                    sys.exit(1)
-                ldap_url = a
+        if args.ldapi_socket:
+            # IPA uses LDAPI
+            use_ldapi = True
+            ldap_url = 'ldapi://{}'.format(quote(args.ldapi_socket, safe=''))
 
-            elif o in ('-p', '--port'):
-                port = a
-                try:
-                    n = int(port)
-                    if n < 1 or n > 65535:
-                        raise ValueError
-                except ValueError:
-                    logger.error('-p, --port requires a valid port number as integer')
-                    sys.exit(1)
+        if args.ldap_url:
+            ldap_url = args.ldap_url
 
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
+        if args.port < 1 or args.port > 65535:
+            raise ValueError('Invalid port number: %d' % args.port)
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
+        port = str(args.port)
 
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('option %s not recognized', o)
-                self.print_help()
-                sys.exit(1)
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             logger.error('Invalid instance %s.', instance_name)
@@ -1112,8 +1359,10 @@ class CertFixCLI(pki.cli.CLI):
             logger.error('Must specify --agent-uid')
             sys.exit(1)
 
-        if agent_uid == "pkidbuser":
-            logger.error('\'pkidbuser\' cannot be used.')
+        if args.ldapi_socket and agent_uid == "pkidbuser":
+            # pkidbuser is a special user in IPA
+            # it's not an agent so it cannot be used to renew certs
+            logger.error('\'%s\' cannot be used.', agent_uid)
             sys.exit(1)
 
         instance.load()
@@ -1122,39 +1371,69 @@ class CertFixCLI(pki.cli.CLI):
         if all_certs:
             # TODO: Identify only certs that are EXPIRED or ALMOST EXPIRED
             for subsystem in instance.get_subsystems():
-                # Retrieve the subsystem's system certificate
-                certs = subsystem.find_system_certs()
 
                 # Iterate on all subsystem's system certificate to prepend
                 # subsystem name to the ID
-                for cert in certs:
-                    if cert['id'] != 'sslserver' and cert['id'] != 'subsystem':
-                        cert['id'] = subsystem.name + '_' + cert['id']
+                for cert_id in subsystem.get_subsystem_certs():
+
+                    if cert_id != 'sslserver' and cert_id != 'subsystem':
+                        cert_id = subsystem.name + '_' + cert_id
 
                     # Append only unique certificates to other subsystem certificate list
                     # ca_signing isn't supported yet
-                    if cert['id'] in fix_certs or cert['id'] == 'ca_signing':
+                    if cert_id in fix_certs or cert_id == 'ca_signing':
                         continue
 
-                    fix_certs.append(cert['id'])
+                    fix_certs.append(cert_id)
 
-        logger.info('Fixing the following system certs: %s', fix_certs)
-        logger.info('Renewing the following additional certs: %s', extra_certs)
+        logger.info('Fixing certs: %s', ', '.join(fix_certs))
+        logger.info('Additional certs: %s', ', '.join(extra_certs))
 
         # Get the CA subsystem and find out Base DN.
         ca_subsystem = instance.get_subsystem('ca')
-        basedn = ca_subsystem.get_db_config()['internaldb.basedn']
-        dbuser_dn = 'uid=pkidbuser,ou=people,{}'.format(basedn)
+        basedn = ca_subsystem.config['internaldb.basedn']
+
+        if args.db_user_dn:
+            # use the specified database user DN
+            dbuser_dn = args.db_user_dn
+        else:
+            if args.ldapi_socket:
+                # IPA runs pkispawn with the following params:
+                #   pki_share_dbuser_dn=uid=pkidbuser,ou=people,o=ipaca
+                #   pki_ds_bind_dn=cn=Directory Manager
+                # so in CS.cfg the database connection is configured as follows:
+                #   internaldb.ldapauth.authtype=SslClientAuth
+                #   internaldb.ldapauth.bindDN=cn=Directory Manager
+                #   internaldb.ldapauth.clientCertNickname=subsystemCert cert-pki-ca
+                #
+                # Since it's using the subsystem cert for client auth, the bind DN
+                # is actually not used (and misleading). In DS the subsystem cert is
+                # mapped to uid=pkidbuser,ou=people,o=ipaca, so for IPA this user
+                # must be used for connecting to the database.
+                #
+                # TODO: modify IPA to call pki-server cert-fix with
+                # --db-user-dn "uid=pkidbuser,ou=people,o=ipaca" param
+                # so that this special case can be removed.
+                dbuser_dn = 'uid=pkidbuser,ou=people,{}'.format(basedn)
+            else:
+                # use existing bind DN
+                dbuser_dn = ca_subsystem.config['internaldb.ldapauth.bindDN']
+
         agent_dn = 'uid={},ou=people,{}'.format(agent_uid, basedn)
 
-        dm_pass = ''
-        if not use_ldapi:
+        if use_ldapi:
+            dm_pass = ''
+
+        elif args.dm_password:
+            dm_pass = args.dm_password
+
+        else:
             # Prompt for DM password
             dm_pass = getpass.getpass(prompt='Enter Directory Manager password: ')
 
         # 2. Stop the server, if it's up
-        logger.info('Stopping the instance to proceed with system cert renewal')
-        instance.stop()
+        logger.info('Stopping PKI server')
+        instance.stop(wait=True)
 
         # 3. Find the subsystem and disable Self-tests
         try:
@@ -1190,9 +1469,8 @@ class CertFixCLI(pki.cli.CLI):
             # Generate new password for agent account
             agent_pass = gen_random_password()
 
-            with write_temp_file(agent_pass.encode('utf8')) as agent_pass_file, \
-                    write_temp_file(dm_pass.encode('utf8')) as dm_pass_file, \
-                    ldap_password_authn(
+            with write_temp_file(dm_pass.encode('utf8')) as dm_pass_file, \
+                    update_database_connection(
                         instance, target_subsys, dbuser_dn,
                         ldap_url, use_ldapi, dm_pass_file), \
                     suppress_selftest(target_subsys):
@@ -1201,15 +1479,17 @@ class CertFixCLI(pki.cli.CLI):
                 cmd = ['ldapsearch'] + \
                     ldap_conn_args(ldap_url, use_ldapi, dm_pass_file) + \
                     ['-s', 'base', '-b', basedn, '1.1']
+
                 try:
-                    subprocess.check_output(cmd)
+                    logger.debug('Command: %s', ' '.join(cmd))
+                    subprocess.run(cmd, env=CertFixCLI.LDAP_ENV, check=True)
                 except subprocess.CalledProcessError:
                     logger.error("Failed to connect/authenticate to LDAP at '%s'", ldap_url)
                     sys.exit(1)
 
                 # Reset agent password
                 logger.info('Resetting password for %s', agent_dn)
-                ldappasswd(ldap_url, use_ldapi, dm_pass_file, agent_dn, agent_pass_file)
+                update_password(ldap_url, use_ldapi, dm_pass_file, agent_dn, agent_pass)
 
                 # 4. Bring up the server using a temp SSL cert if the sslcert is expired
                 if 'sslserver' in fix_certs:
@@ -1249,40 +1529,46 @@ class CertFixCLI(pki.cli.CLI):
                 # 8. Delete existing certs and then import the renewed system cert(s)
                 for cert_id in fix_certs:
                     # Delete the existing cert from the instance
-                    logger.debug('Removing old %s cert from instance %s', cert_id, instance_name)
+                    logger.info('Removing old %s cert from NSS database', cert_id)
                     instance.cert_del(cert_id)
 
                     # Import this new cert into the instance
-                    logger.debug('Importing new %s cert into instance %s', cert_id, instance_name)
+                    logger.info('Importing new %s cert into NSS database', cert_id)
                     instance.cert_import(cert_id)
 
-                # If subsystem cert was renewed and server was using
-                # TLS auth, add the cert to pkidbuser entry
-                if dbuser_dn and 'subsystem' in fix_certs:
+                # If the database user is a regular user (not Directory Manager),
+                # and if the subsystem cert was renewed and the server is using TLS auth,
+                # assign the new subsystem cert to the database user
+                if dbuser_dn != 'cn=Directory Manager' and 'subsystem' in fix_certs:
                     logger.info('Importing new subsystem cert into %s', dbuser_dn)
                     with NamedTemporaryFile(mode='w+b') as der_file:
                         # convert subsystem cert to DER
-                        subprocess.check_call([
+                        cmd = [
                             'openssl', 'x509',
                             '-inform', 'PEM', '-outform', 'DER',
                             '-in', instance.cert_file('subsystem'),
                             '-out', der_file.name,
-                        ])
+                        ]
 
-                        with write_temp_file(
-                            self.PKIDBUSER_LDIF_TEMPLATE
-                                .format(dn=dbuser_dn, der_file=der_file.name)
-                                .encode('utf-8')
-                        ) as ldif_file:
-                            # ldapmodify
+                        logger.debug('Command: %s', ' '.join(cmd))
+                        subprocess.run(cmd, env=CertFixCLI.LDAP_ENV, check=True)
+
+                        input_ldif = CertFixCLI.UPDATE_CERT_TEMPLATE \
+                            .format(dn=dbuser_dn, der_file=der_file.name)
+
+                        # assign subsystem cert to database user
+                        with write_temp_file(input_ldif.encode('utf-8')) as ldif_file:
+
                             cmd = ['ldapmodify'] + \
                                 ldap_conn_args(ldap_url, use_ldapi, dm_pass_file) + \
                                 ['-f', ldif_file]
-                            subprocess.check_call(cmd)
+
+                            logger.debug('Command: %s', ' '.join(cmd))
+                            subprocess.run(cmd, env=CertFixCLI.LDAP_ENV, check=True)
 
             # 10. Bring up the server
-            logger.info('Starting the instance with renewed certs')
-            instance.start()
+            logger.info('Starting PKI server with renewed certs')
+            instance.start(wait=True)
 
         except pki.server.PKIServerException as e:
             logger.error(str(e))
@@ -1319,21 +1605,19 @@ def suppress_selftest(subsystems):
 @contextmanager
 def start_stop(instance):
     """Start the server, run the block, and guarantee stop afterwards."""
-    logger.info('Starting the instance')
-    instance.start()
-    logger.info('Sleeping for 10 seconds to allow server time to start...')
-    time.sleep(10)
+    logger.info('Starting PKI server')
+    instance.start(wait=True)
     try:
         yield
     finally:
-        logger.info('Stopping the instance')
-        instance.stop()
+        logger.info('Stopping PKI server')
+        instance.stop(wait=True)
 
 
 @contextmanager
-def ldap_password_authn(
-        instance, subsystems, bind_dn, ldap_url, use_ldapi, dm_pass_file):
-    """LDAP password authentication context.
+def update_database_connection(
+        instance, subsystems, dbuser_dn, ldap_url, use_ldapi, dm_pass_file):
+    """Update database connection
 
     This context manager switches the server to password
     authentication, runs the block, then restores the original
@@ -1341,14 +1625,14 @@ def ldap_password_authn(
 
     Specifically:
 
-    - if we are already using BasicAuth, force port 389 and no TLS/STARTTLS
-      but leave everything else alone.
+    - If using LDAPI, switch to plain LDAP connection.
+      Otherwise, use the specified LDAP URL.
 
-    - if using TLS client cert auth, switch to BasicAuth, using pkidbuser
-      account, and using a randomly generated password.  The DM credential
-      is required to set that password.
+    - If using client cert auth, switch to basic auth, use the specified
+      database user DN, and use a randomly generated password.
+      The DM credential is required to set that password.
 
-    This context manager yields the pkidbuser DN, so that the new
+    This context manager yields the database user DN, so that the new
     subsystem certificate (if it was one of the renewal targets) can
     be added to the entry.  It is only yielded if the server was
     already using TLS client cert authn, otherwise the yielded value
@@ -1367,35 +1651,45 @@ def ldap_password_authn(
     else:
         generated_password = False
 
-    # We don't perform ldappasswd unless we need to (and only once).
-    ldappasswd_performed = False
+    # We don't update password unless we need to (and only once).
+    password_updated = False
 
     for subsystem in subsystems:
+
+        if subsystem.type in ['ACME', 'EST']:
+            # pki-server cert-fix does not support ACME and EST
+            continue
 
         logger.info('Configuring LDAP connection for %s', subsystem.type)
 
         cfg = subsystem.get_db_config()
         orig[subsystem] = cfg.copy()  # copy because dict is mutable
 
+        if use_ldapi:
+            # IPA uses LDAPI but PKI does not support LDAPI
+            # so use plain LDAP over port 389 instead
+            secure = 'false'
+            port = '389'
+        else:
+            # use the specified LDAP URL
+            url = urllib.parse.urlparse(ldap_url)
+            secure = 'true' if url.scheme == 'ldaps' else 'false'
+            port = str(url.port)
+
+        cfg['internaldb.ldapconn.secureConn'] = secure
+        cfg['internaldb.ldapconn.port'] = port
+
         authtype = cfg['internaldb.ldapauth.authtype']
         if authtype == 'SslClientAuth':
             # switch to BasicAuth
             cfg['internaldb.ldapauth.authtype'] = 'BasicAuth'
-            cfg['internaldb.ldapconn.port'] = '389'
-            cfg['internaldb.ldapconn.secureConn'] = 'false'
-            cfg['internaldb.ldapauth.bindDN'] = bind_dn
+            cfg['internaldb.ldapauth.bindDN'] = dbuser_dn
 
-            # _now_ we can perform ldappasswd
-            if not ldappasswd_performed:
-                logger.info('Setting pkidbuser password via ldappasswd')
-                with write_temp_file(password.encode('utf8')) as pwdfile:
-                    ldappasswd(ldap_url, use_ldapi, dm_pass_file, bind_dn, pwdfile)
-                ldappasswd_performed = True
-
-        elif authtype == 'BasicAuth':
-            # force port 389, no TLS / STARTTLS.  Leave other settings alone.
-            cfg['internaldb.ldapconn.port'] = '389'
-            cfg['internaldb.ldapconn.secureConn'] = 'false'
+            # _now_ we can update password
+            if not password_updated:
+                logger.info('Resetting password for %s', dbuser_dn)
+                update_password(ldap_url, use_ldapi, dm_pass_file, dbuser_dn, password)
+                password_updated = True
 
         subsystem.set_db_config(cfg)
         subsystem.save()
@@ -1430,23 +1724,28 @@ def ldap_conn_args(ldap_url, use_ldapi, dm_pass_file):
     else:
         if ldap_url:
             args.extend(['-H', ldap_url])
-            if not ldap_url.startswith('ldaps'):
-                args.append('-ZZ')  # require STARTTLS
         args.extend(['-D', 'cn=Directory Manager', '-y', dm_pass_file])
     return args
 
 
-def ldappasswd(ldap_url, use_ldapi, dm_pass_file, user_dn, pass_file):
+def update_password(ldap_url, use_ldapi, dm_pass_file, user_dn, user_password):
     """
-    Run ldappasswd as Directory Manager.
+    Update user password as Directory Manager.
 
     Raise CalledProcessError on error.
 
     """
-    cmd = ['ldappasswd'] + \
-        ldap_conn_args(ldap_url, use_ldapi, dm_pass_file) + \
-        ['-T', pass_file, user_dn]
-    subprocess.check_call(cmd)
+    input_ldif = CertFixCLI.UPDATE_PASSWORD_TEMPLATE \
+        .format(dn=user_dn, password=user_password)
+
+    with write_temp_file(input_ldif.encode('utf-8')) as ldif_file:
+
+        cmd = ['ldapmodify'] + \
+            ldap_conn_args(ldap_url, use_ldapi, dm_pass_file) + \
+            ['-f', ldif_file]
+
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.run(cmd, env=CertFixCLI.LDAP_ENV, check=True)
 
 
 def gen_random_password():

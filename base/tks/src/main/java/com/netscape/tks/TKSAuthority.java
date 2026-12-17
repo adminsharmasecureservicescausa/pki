@@ -23,9 +23,10 @@ import org.dogtagpki.server.tks.TKSEngineConfig;
 
 import com.netscape.certsrv.authority.IAuthority;
 import com.netscape.certsrv.base.EBaseException;
+import com.netscape.certsrv.base.Subsystem;
 import com.netscape.cmscore.base.ConfigStore;
 
-public class TKSAuthority implements IAuthority {
+public class TKSAuthority extends Subsystem implements IAuthority {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(TKSAuthority.class);
 
@@ -62,16 +63,15 @@ public class TKSAuthority implements IAuthority {
 
     /**
      * Initializes this subsystem.
-     * <P>
-     * @param config configuration of this subsystem
      *
-     * @exception EBaseException failed to initialize this RA
+     * @param config Subsystem configuration
+     * @exception Exception Unable to initialize subsystem
      */
     @Override
-    public void init(ConfigStore config) throws EBaseException {
+    public void init(ConfigStore config) throws Exception {
 
-        TKSEngine engine = TKSEngine.getInstance();
-        TKSEngineConfig engineConfig = engine.getConfig();
+        TKSEngine tksEngine = (TKSEngine) engine;
+        TKSEngineConfig engineConfig = tksEngine.getConfig();
 
         mConfig = engineConfig.getTKSConfig();
 

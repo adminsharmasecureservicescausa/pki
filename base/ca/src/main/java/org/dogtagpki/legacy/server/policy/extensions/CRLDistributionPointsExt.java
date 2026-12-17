@@ -23,9 +23,8 @@ import java.util.Hashtable;
 import java.util.StringTokenizer;
 import java.util.Vector;
 
-import org.dogtagpki.legacy.policy.IEnrollmentPolicy;
-import org.dogtagpki.legacy.policy.IPolicyProcessor;
-import org.dogtagpki.legacy.server.policy.APolicyRule;
+import org.dogtagpki.legacy.policy.EnrollmentPolicy;
+import org.dogtagpki.legacy.policy.PolicyProcessor;
 import org.mozilla.jss.netscape.security.util.BitArray;
 import org.mozilla.jss.netscape.security.x509.CRLDistributionPoint;
 import org.mozilla.jss.netscape.security.x509.CRLDistributionPointsExtension;
@@ -124,8 +123,7 @@ class DistPointParams {
  * CRL Distribution Points policy.
  * Adds the CRL Distribution Points extension to the certificate.
  */
-public class CRLDistributionPointsExt extends APolicyRule
-        implements IEnrollmentPolicy, IExtendedPluginInfo {
+public class CRLDistributionPointsExt extends EnrollmentPolicy implements IExtendedPluginInfo {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CRLDistributionPointsExt.class);
 
@@ -217,7 +215,7 @@ public class CRLDistributionPointsExt extends APolicyRule
      * Performs one-time initialization of the policy.
      */
     @Override
-    public void init(IPolicyProcessor owner, ConfigStore config) throws EBaseException {
+    public void init(PolicyProcessor owner, ConfigStore config) throws EBaseException {
         // Register the CRL Distribution Points extension.
         try {
             org.mozilla.jss.netscape.security.x509.OIDMap.addAttribute(
@@ -343,9 +341,8 @@ public class CRLDistributionPointsExt extends APolicyRule
                     if (r == null) {
                         logger.error(CMS.getLogMessage("CA_UNKNOWN_REASON", s));
                         throw new EBaseException("Unknown reason: " + s);
-                    } else {
-                        reasonBits |= r.getBitMask();
                     }
+                    reasonBits |= r.getBitMask();
                 }
                 if (reasonBits != 0) {
                     BitArray ba = new BitArray(8, new byte[] { reasonBits }

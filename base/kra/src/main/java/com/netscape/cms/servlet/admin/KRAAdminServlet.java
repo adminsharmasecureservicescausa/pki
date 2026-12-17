@@ -22,6 +22,8 @@ import java.util.Enumeration;
 
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
@@ -35,6 +37,7 @@ import com.netscape.certsrv.common.ScopeDef;
 import com.netscape.certsrv.logging.AuditEvent;
 import com.netscape.certsrv.logging.ILogger;
 import com.netscape.cmscore.apps.CMS;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.kra.KeyRecoveryAuthority;
 
 /**
@@ -42,13 +45,17 @@ import com.netscape.kra.KeyRecoveryAuthority;
  * Recovery Authority. This servlet is responsible to serve
  * KRA administrative operation such as configuration
  * parameter updates.
- *
- * @version $Revision$, $Date$
  */
+@WebServlet(
+        name = "krakra",
+        urlPatterns = "/kra",
+        initParams = {
+                @WebInitParam(name="ID",       value="krakra"),
+                @WebInitParam(name="AuthzMgr", value="BasicAclAuthz")
+        }
+)
 public class KRAAdminServlet extends AdminServlet {
-    /**
-     *
-     */
+
     private static final long serialVersionUID = -5794220348195666729L;
 
     protected static final String PROP_ENABLED = "enabled";
@@ -195,6 +202,9 @@ public class KRAAdminServlet extends AdminServlet {
         Enumeration<String> enum1 = req.getParameterNames();
         boolean restart = false;
 
+        KRAEngine engine = KRAEngine.getInstance();
+        Auditor auditor = engine.getAuditor();
+
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
 
@@ -213,7 +223,7 @@ public class KRAAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                    audit(auditMessage);
+                    auditor.log(auditMessage);
                     throw new EBaseException("Number of agents must be an integer");
                 }
             }
@@ -227,7 +237,7 @@ public class KRAAdminServlet extends AdminServlet {
                 ILogger.SUCCESS,
                 auditParams(req));
 
-        audit(auditMessage);
+        auditor.log(auditMessage);
 
         if (restart)
             sendResponse(RESTART, null, null, resp);

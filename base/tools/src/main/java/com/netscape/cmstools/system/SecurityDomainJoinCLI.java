@@ -8,13 +8,14 @@ package com.netscape.cmstools.system;
 import java.io.ByteArrayInputStream;
 import java.nio.file.Files;
 import java.nio.file.Paths;
-
-import javax.ws.rs.core.MultivaluedHashMap;
-import javax.ws.rs.core.MultivaluedMap;
+import java.util.ArrayList;
+import java.util.List;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.http.NameValuePair;
+import org.apache.http.message.BasicNameValuePair;
 import org.dogtagpki.cli.CommandCLI;
 
 import com.netscape.certsrv.client.PKIClient;
@@ -23,7 +24,9 @@ import com.netscape.cmsutil.xml.XMLObject;
 
 /**
  * @author Endi S. Dewata
+ * @deprecated Replaced by SDJoinCLI.
  */
+@Deprecated
 public class SecurityDomainJoinCLI extends CommandCLI {
 
     public SecurityDomainCLI securityDomainCLI;
@@ -41,6 +44,8 @@ public class SecurityDomainJoinCLI extends CommandCLI {
     @Override
     public void createOptions() {
 
+        super.createOptions();
+
         Option option = new Option(null, "session", true, "Session ID");
         option.setArgName("ID");
         options.addOption(option);
@@ -57,7 +62,7 @@ public class SecurityDomainJoinCLI extends CommandCLI {
         option.setArgName("hostname");
         options.addOption(option);
 
-        option = new Option(null, "unsecure-port", true, "Unsecure port (default: 8080)");
+        option = new Option(null, "unsecure-port", true, "Unsecure port");
         option.setArgName("port");
         options.addOption(option);
 
@@ -71,6 +76,8 @@ public class SecurityDomainJoinCLI extends CommandCLI {
 
     @Override
     public void execute(CommandLine cmd) throws Exception {
+
+        logger.warn("The pki " + getFullName() + " has been deprecated. Use pki ca-sd-join instead.");
 
         String[] cmdArgs = cmd.getArgs();
 
@@ -103,30 +110,36 @@ public class SecurityDomainJoinCLI extends CommandCLI {
             throw new Exception("Missing hostname");
         }
 
-        String unsecurePort = cmd.getOptionValue("unsecure-port", "8080");
+        String unsecurePort = cmd.getOptionValue("unsecure-port");
         String securePort = cmd.getOptionValue("secure-port", "8443");
         boolean domainManager = cmd.hasOption("domain-manager");
         boolean clone = cmd.hasOption("clone");
 
-        MultivaluedMap<String, String> content = new MultivaluedHashMap<>();
-        content.putSingle("sessionID", sessionID);
-        content.putSingle("list", type + "List");
-        content.putSingle("type", type);
-        content.putSingle("name", hostID);
-        content.putSingle("host", hostname);
-        content.putSingle("httpport", unsecurePort);
-        content.putSingle("sport", securePort);
-        content.putSingle("agentsport", securePort);
-        content.putSingle("adminsport", securePort);
-        content.putSingle("eeclientauthsport", securePort);
-        content.putSingle("dm", domainManager ? "true" : "false");
-        content.putSingle("clone", clone ? "true" : "false");
+        List<NameValuePair> content = new ArrayList<>();
+        content.add(new BasicNameValuePair("sessionID", sessionID));
+        content.add(new BasicNameValuePair("list", type + "List"));
+        content.add(new BasicNameValuePair("type", type));
+        content.add(new BasicNameValuePair("name", hostID));
+        content.add(new BasicNameValuePair("host", hostname));
+
+        if (unsecurePort != null) {
+            content.add(new BasicNameValuePair("httpport", unsecurePort));
+        }
+
+        content.add(new BasicNameValuePair("sport", securePort));
+        content.add(new BasicNameValuePair("agentsport", securePort));
+        content.add(new BasicNameValuePair("adminsport", securePort));
+        content.add(new BasicNameValuePair("eeclientauthsport", securePort));
+        content.add(new BasicNameValuePair("dm", domainManager ? "true" : "false"));
+        content.add(new BasicNameValuePair("clone", clone ? "true" : "false"));
+        logger.debug("Request:\n" + content);
 
         MainCLI mainCLI = (MainCLI) getRoot();
         mainCLI.init();
 
-        PKIClient client = mainCLI.getClient();
+        PKIClient client = mainCLI.getPKIClient();
         String response = client.post("ca/admin/ca/updateDomainXML", content, String.class);
+        logger.debug("Response:\n" + response);
 
         if (StringUtils.isEmpty(response)) {
             logger.error("Missing response");

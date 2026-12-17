@@ -61,12 +61,8 @@ public class CACertRequestCLI extends CLI {
 
     @Override
     public String getFullName() {
-        if (parent instanceof MainCLI) {
-            // do not include MainCLI's name
-            return name;
-        } else {
-            return parent.getFullName() + "-" + name;
-        }
+        // do not include MainCLI's name
+        return parent instanceof MainCLI ? name : parent.getFullName() + "-" + name;
     }
 
     @Override
@@ -74,11 +70,9 @@ public class CACertRequestCLI extends CLI {
         return "pki-cert";
     }
 
-    public CACertClient getCertClient() throws Exception {
+    public CACertClient getCertClient(PKIClient client) throws Exception {
 
         if (certClient != null) return certClient;
-
-        PKIClient client = getClient();
 
         // determine the subsystem
         String subsystem;
@@ -121,6 +115,9 @@ public class CACertRequestCLI extends CLI {
         if (info.getCertId() != null) {
             System.out.println("  Certificate ID: " + info.getCertId().toHexString());
         }
+
+        System.out.println("  Creation Time: " + info.getCreationTime());
+        System.out.println("  Modification Time: " + info.getModificationTime());
     }
 
     public static void printCertReviewResponse(CertReviewResponse response) {

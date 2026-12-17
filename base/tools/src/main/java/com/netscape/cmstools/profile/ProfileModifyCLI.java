@@ -5,13 +5,15 @@ import java.util.Properties;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
-import org.dogtagpki.cli.CommandCLI;
 
+import com.netscape.certsrv.client.PKIClient;
+import com.netscape.certsrv.client.SubsystemClient;
 import com.netscape.certsrv.profile.ProfileClient;
 import com.netscape.certsrv.profile.ProfileData;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
-public class ProfileModifyCLI extends CommandCLI {
+public class ProfileModifyCLI extends SubsystemCommandCLI {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(ProfileModifyCLI.class);
 
@@ -24,6 +26,9 @@ public class ProfileModifyCLI extends CommandCLI {
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
+
         Option optRaw = new Option(null, "raw", false, "Use raw format");
         optRaw.setArgName("raw");
         options.addOption(optRaw);
@@ -51,7 +56,9 @@ public class ProfileModifyCLI extends CommandCLI {
         MainCLI mainCLI = (MainCLI) getRoot();
         mainCLI.init();
 
-        ProfileClient profileClient = profileCLI.getProfileClient();
+        PKIClient client = getPKIClient();
+        SubsystemClient subsystemClient = getSubsystemClient(client);
+        ProfileClient profileClient = new ProfileClient(subsystemClient);
 
         if (cmd.hasOption("raw")) {
             byte[] cfg = ProfileCLI.readRawProfileFromFile(filename);

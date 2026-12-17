@@ -18,34 +18,35 @@
 
 package com.netscape.cmstools.client;
 
-import java.io.ByteArrayOutputStream;
 import java.io.Console;
-import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.security.KeyPair;
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Vector;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
 import org.dogtagpki.ca.CASystemCertClient;
+import org.dogtagpki.cli.CLIException;
 import org.dogtagpki.cli.CommandCLI;
+import org.dogtagpki.common.CAInfoClient;
 import org.dogtagpki.nss.NSSDatabase;
+import org.dogtagpki.util.cert.CRMFUtil;
+import org.dogtagpki.util.cert.CertUtil;
 import org.mozilla.jss.CryptoManager;
+import org.mozilla.jss.asn1.SEQUENCE;
 import org.mozilla.jss.crypto.CryptoToken;
-import org.mozilla.jss.crypto.KeyPairGeneratorSpi.Usage;
 import org.mozilla.jss.crypto.KeyWrapAlgorithm;
-import org.mozilla.jss.crypto.Signature;
+import org.mozilla.jss.crypto.SignatureAlgorithm;
+import org.mozilla.jss.crypto.TokenException;
 import org.mozilla.jss.crypto.X509Certificate;
+import org.mozilla.jss.netscape.security.pkcs.PKCS10;
 import org.mozilla.jss.netscape.security.util.Cert;
+import org.mozilla.jss.netscape.security.x509.Extensions;
 import org.mozilla.jss.netscape.security.x509.X500Name;
-import org.mozilla.jss.pkix.crmf.CertRequest;
-import org.mozilla.jss.pkix.crmf.ProofOfPossession;
 import org.mozilla.jss.pkix.primitive.Name;
 
 import com.netscape.certsrv.ca.AuthorityID;
@@ -56,7 +57,6 @@ import com.netscape.certsrv.cert.CertRequestInfos;
 import com.netscape.certsrv.client.PKIClient;
 import com.netscape.certsrv.profile.ProfileAttribute;
 import com.netscape.certsrv.profile.ProfileInput;
-import com.netscape.cmstools.CRMFPopClient;
 import com.netscape.cmstools.ca.CACertRequestCLI;
 import com.netscape.cmstools.cli.MainCLI;
 import com.netscape.cmsutil.crypto.CryptoUtil;
@@ -85,6 +85,9 @@ public class ClientCertRequestCLI extends CommandCLI {
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
+
         Option option = new Option(null, "type", true, "Request type (default: pkcs10)");
         option.setArgName("request type");
         options.addOption(option);
@@ -107,11 +110,14 @@ public class ClientCertRequestCLI extends CommandCLI {
         option.setArgName("key length");
         options.addOption(option);
 
-        option = new Option(null, "curve", true, "ECC key curve name (default: nistp256)");
-        option.setArgName("curve name");
+        option = new Option(null, "wrap", false, "Generate RSA key for wrapping/unwrapping");
         options.addOption(option);
 
         option = new Option(null, "oaep", false, "Use OAEP key wrap algorithm.");
+        options.addOption(option);
+
+        option = new Option(null, "curve", true, "ECC key curve name (default: nistp256)");
+        option.setArgName("curve name");
         options.addOption(option);
 
         option = new Option(null, "ssl-ecdh", false, "SSL certificate with ECDH ECDSA");
@@ -151,6 +157,7 @@ public class ClientCertRequestCLI extends CommandCLI {
 
     @Override
     public void execute(CommandLine cmd) throws Exception {
+        logger.warn("This command is deprecated. Please move to the command 'pki nss-cert-request'");
 
         String[] cmdArgs = cmd.getArgs();
 
@@ -178,34 +185,33 @@ public class ClientCertRequestCLI extends CommandCLI {
 
         boolean attributeEncoding = cmd.hasOption("attribute-encoding");
 
-        // rsa, ec
+        // rsa, ec or mldsa
         String algorithm = cmd.getOptionValue("algorithm", "rsa");
-        int length = Integer.parseInt(cmd.getOptionValue("length", "2048"));
+        int length = algorithm.equals("mldsa") ? 65 : 2048;
+        length = Integer.parseInt(cmd.getOptionValue("length", Integer.toString(length)));
+        boolean wrap = cmd.hasOption("wrap");
+        boolean useOAEP = cmd.hasOption("oaep");
 
         String curve = cmd.getOptionValue("curve", "nistp256");
         boolean sslECDH = cmd.hasOption("ssl-ecdh");
-        boolean temporary = !cmd.hasOption("permanent");
+        Boolean temporary = !cmd.hasOption("permanent");
 
         String s = cmd.getOptionValue("sensitive");
-        int sensitive;
-        if (s == null) {
-            sensitive = -1;
-        } else {
+        Boolean sensitive = null;
+        if (s != null) {
             if (!s.equalsIgnoreCase("true") && !s.equalsIgnoreCase("false")) {
                 throw new IllegalArgumentException("Invalid sensitive parameter: " + s);
             }
-            sensitive = Boolean.parseBoolean(s) ? 1 : 0;
+            sensitive = Boolean.parseBoolean(s);
         }
 
         s = cmd.getOptionValue("extractable");
-        int extractable;
-        if (s == null) {
-            extractable = -1;
-        } else {
+        Boolean extractable = null;
+        if (s != null) {
             if (!s.equalsIgnoreCase("true") && !s.equalsIgnoreCase("false")) {
                 throw new IllegalArgumentException("Invalid extractable parameter: " + s);
             }
-            extractable = Boolean.parseBoolean(s) ? 1 : 0;
+            extractable = Boolean.parseBoolean(s);
         }
 
         String transportCertFilename = cmd.getOptionValue("transport");
@@ -219,7 +225,7 @@ public class ClientCertRequestCLI extends CommandCLI {
             }
         }
 
-        boolean withPop = !cmd.hasOption("without-pop");
+        Boolean withPop = cmd.hasOption("without-pop") ? null : true;
 
         AuthorityID aid = null;
         if (cmd.hasOption("issuer-id")) {
@@ -247,43 +253,73 @@ public class ClientCertRequestCLI extends CommandCLI {
 
         MainCLI mainCLI = (MainCLI) getRoot();
         NSSDatabase nssdb = mainCLI.getNSSDatabase();
+        mainCLI.init();
+        PKIClient client = mainCLI.getPKIClient();
 
-        String password = mainCLI.config.getNSSPassword();
+        CryptoManager manager = CryptoManager.getInstance();
+        CryptoToken token = manager.getThreadToken();
+
+        KeyPair keyPair;
+        // Handle any exceptions that may happen such as when nssdb password is missing when RSA/ECC keypair created
+        if ("rsa".equals(algorithm)) {
+
+            try {
+                keyPair = nssdb.createRSAKeyPair(
+                        token,
+                        length,
+                        wrap);
+            } catch (TokenException e) {
+                // Convert the exception into a CLIException
+                // with message describing the failing operation
+                // append the original exception message (from NSS) to the message
+		         throw new CLIException("Unable to create RSA key pair: "+ e.getMessage());
+            }
+
+        } else if ("ec".equals(algorithm)) {
+
+            try {
+                keyPair = nssdb.createECKeyPair(
+                        token,
+                        curve,
+                        sslECDH,
+                        temporary,
+                        sensitive,
+                        extractable);
+            } catch (TokenException e) {
+                throw new CLIException("Unable to create ECC key pair: "+ e.getMessage());
+            }
+
+        } else if ("mldsa".equals(algorithm)) {
+
+            try {
+                keyPair = nssdb.createMLDSAKeyPair(
+                        token,
+                        length,
+                        temporary,
+                        sensitive,
+                        extractable);
+            } catch (TokenException e) {
+                throw new CLIException("Unable to create ML-DSA key pair: "+ e.getMessage());
+            }
+        } else {
+            throw new Exception("Unknown algorithm: " + algorithm);
+        }
+
+        Extensions extensions = new Extensions();
 
         String csr;
-        PKIClient client;
         if ("pkcs10".equals(requestType)) {
-            if ("rsa".equals(algorithm)) {
-                csr = generatePkcs10Request(
-                        nssdb.getDirectory(),
-                        password,
-                        algorithm,
-                        Integer.toString(length),
-                        subjectDN);
-            }
 
-            else if ("ec".equals(algorithm)) {
-                csr = generatePkcs10Request(
-                        nssdb.getDirectory(),
-                        password,
-                        algorithm,
-                        curve,
-                        subjectDN);
-            } else {
-                throw new Exception("Error: Unknown algorithm: " + algorithm);
-            }
+            PKCS10 pkcs10 = nssdb.createPKCS10Request(
+                    keyPair,
+                    subjectDN,
+                    false,
+                    "SHA256",
+                    extensions);
 
-            // initialize database after PKCS10Client to avoid conflict
-            mainCLI.init();
-            client = getClient();
+            csr = CertUtil.toPEM(pkcs10);
 
         } else if ("crmf".equals(requestType)) {
-
-            // initialize database before CRMFPopClient to load transport certificate
-            mainCLI.init();
-            client = getClient();
-
-            boolean useOAEP = cmd.hasOption("oaep");
 
             String encoded;
             if (transportCertFilename == null) {
@@ -295,17 +331,38 @@ public class ClientCertRequestCLI extends CommandCLI {
             }
 
             byte[] transportCertData = Cert.parseCertificate(encoded);
-
-            CryptoManager manager = CryptoManager.getInstance();
             X509Certificate transportCert = manager.importCACertPackage(transportCertData);
 
             // get archival and key wrap mechanisms from CA
-            String kwAlg = CRMFPopClient.getKeyWrapAlgotihm(client);
+            CAInfoClient caInfoClient = new CAInfoClient(client, "ca");
+            String kwAlg = caInfoClient.getKeyWrapAlgotihm();
             KeyWrapAlgorithm keyWrapAlgorithm = KeyWrapAlgorithm.fromString(kwAlg);
 
-            csr = generateCrmfRequest(transportCert, subjectDN, attributeEncoding,
-                    algorithm, length, curve, sslECDH, temporary, sensitive, extractable, withPop,
-                    keyWrapAlgorithm, useOAEP);
+            SignatureAlgorithm signatureAlgorithm;
+            if (algorithm.equals("rsa")) {
+                signatureAlgorithm = SignatureAlgorithm.RSASignatureWithSHA256Digest;
+
+            } else if (algorithm.equals("ec")) {
+                signatureAlgorithm = SignatureAlgorithm.ECSignatureWithSHA256Digest;
+
+            } else {
+                throw new Exception("Unknown algorithm: " + algorithm);
+            }
+
+            Name subject = CryptoUtil.createName(subjectDN, attributeEncoding);
+
+            SEQUENCE crmfMsgs = nssdb.createCRMFRequest(
+                    token,
+                    keyPair,
+                    subject,
+                    transportCert,
+                    signatureAlgorithm,
+                    withPop,
+                    keyWrapAlgorithm,
+                    useOAEP,
+                    extensions);
+
+            csr = CRMFUtil.encodeCRMF(crmfMsgs);
 
         } else {
             throw new Exception("Unknown request type: " + requestType);
@@ -391,118 +448,5 @@ public class ClientCertRequestCLI extends CommandCLI {
         CertRequestInfos infos = certClient.enrollRequest(request, aid, adn);
 
         CACertRequestCLI.printCertRequestInfos(infos);
-    }
-
-    public String generatePkcs10Request(
-            File certDatabase,
-            String password,
-            String algorithm,
-            String length,
-            String subjectDN) throws Exception {
-
-        File csrFile = File.createTempFile("pki-client-cert-request-", ".csr", certDatabase);
-        csrFile.deleteOnExit();
-
-        String lenOrCurve = "ec".equals(algorithm) ? "-c" : "-l";
-
-        List<String> command = new ArrayList<>();
-        command.add("PKCS10Client");
-        command.add("-d");
-        command.add(certDatabase.getAbsolutePath());
-
-        if (password != null) {
-            command.add("-p");
-            command.add(password);
-        }
-
-        command.add("-a");
-        command.add(algorithm);
-        command.add(lenOrCurve);
-        command.add("" + length);
-        command.add("-o");
-        command.add(csrFile.getAbsolutePath());
-        command.add("-n");
-        command.add(subjectDN);
-
-        try {
-            runExternal(command);
-        } catch (Exception e) {
-            throw new Exception("Unable to generate CSR: " + e.getMessage(), e);
-        }
-
-        logger.info("CSR generated: " + csrFile);
-
-        return new String(Files.readAllBytes(csrFile.toPath()));
-    }
-
-    public String generateCrmfRequest(
-            X509Certificate transportCert,
-            String subjectDN,
-            boolean attributeEncoding,
-            String algorithm,
-            int length,
-            String curve,
-            boolean sslECDH,
-            boolean temporary,
-            int sensitive,
-            int extractable,
-            boolean withPop,
-            KeyWrapAlgorithm keyWrapAlgorithm,
-            boolean useOAEP) throws Exception {
-
-        CryptoManager manager = CryptoManager.getInstance();
-        CryptoToken token = manager.getThreadToken();
-
-        CRMFPopClient client = new CRMFPopClient();
-        client.setUseOAEP(useOAEP);
-
-        Name subject = client.createName(subjectDN, attributeEncoding);
-
-        KeyPair keyPair;
-        if (algorithm.equals("rsa")) {
-
-            Usage[] usages = null;
-            Usage[] usagesMask = null;
-
-            keyPair = CryptoUtil.generateRSAKeyPair(
-                    token,
-                    length,
-                    usages,
-                    usagesMask);
-
-        } else if (algorithm.equals("ec")) {
-
-            Usage[] usages = null;
-            Usage[] usagesMask = sslECDH ? CryptoUtil.ECDH_USAGES_MASK : CryptoUtil.ECDHE_USAGES_MASK;
-
-            keyPair = CryptoUtil.generateECCKeyPair(
-                    token,
-                    curve,
-                    temporary,
-                    sensitive,
-                    extractable,
-                    usages,
-                    usagesMask);
-
-        } else {
-            throw new Exception("Unknown algorithm: " + algorithm);
-        }
-
-        CertRequest certRequest = client.createCertRequest(
-                token, transportCert, algorithm, keyPair, subject, keyWrapAlgorithm);
-
-        ProofOfPossession pop = null;
-        if (withPop) {
-            Signature signer = client.createSigner(token, algorithm, keyPair);
-
-            ByteArrayOutputStream bo = new ByteArrayOutputStream();
-            certRequest.encode(bo);
-            signer.update(bo.toByteArray());
-            byte[] signature = signer.sign();
-
-            pop = client.createPop(algorithm, signature);
-        }
-
-        return client.createCRMFRequest(certRequest, pop);
     }
 }

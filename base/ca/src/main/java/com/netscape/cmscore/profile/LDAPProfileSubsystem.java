@@ -31,7 +31,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.ldap.ELdapException;
+import com.netscape.certsrv.dbs.DBException;
 import com.netscape.certsrv.profile.EProfileException;
 import com.netscape.certsrv.util.AsyncLoader;
 import com.netscape.cms.profile.common.Profile;
@@ -41,7 +41,6 @@ import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.base.LDAPConfigStorage;
 import com.netscape.cmscore.ldapconn.LDAPConfig;
 import com.netscape.cmscore.ldapconn.LdapBoundConnFactory;
-import com.netscape.cmscore.ldapconn.PKISocketConfig;
 import com.netscape.cmscore.registry.PluginInfo;
 import com.netscape.cmscore.registry.PluginRegistry;
 import com.netscape.cmsutil.ldap.LDAPUtil;
@@ -87,40 +86,35 @@ public class LDAPProfileSubsystem
     /**
      * Initializes this subsystem with the given configuration
      * store.
-     * <P>
-     * @param config configuration store
      *
-     * @exception EBaseException failed to initialize
+     * @param config Subsystem configuration
+     * @exception Exception Unable to initialize subsystem
      */
     @Override
-    public void init(ConfigStore config) throws EBaseException {
+    public void init(ConfigStore config) throws Exception {
 
         logger.debug("LDAPProfileSubsystem: start init");
 
-        CAEngine engine = CAEngine.getInstance();
-        CAEngineConfig cs = engine.getConfig();
+        CAEngine caEngine = (CAEngine) engine;
+        CAEngineConfig cs = caEngine.getConfig();
 
-        PKISocketConfig socketConfig = cs.getSocketConfig();
         LDAPConfig dbCfg = cs.getInternalDBConfig();
 
-        dbFactory = new LdapBoundConnFactory("LDAPProfileSubsystem");
-        dbFactory.init(socketConfig, dbCfg, engine.getPasswordStore());
+        dbFactory = engine.createLdapBoundConnFactory("LDAPProfileSubsystem", dbCfg);
 
         mConfig = config;
 
         // Configuration File Format:
         // *.list=profile1,profile2
         // *.profile1.class=com.netscape.cms.profile.common.Profile
-        // *.profile1.config=config/profiles/profile1.cfg
         // *.profile2.class=com.netscape.cms.profile.common.Profile
-        // *.profile2.config=config/profiles/profile2.cfg
 
         // read profile id, implementation, and its configuration files
         String basedn = dbCfg.getBaseDN();
         profileContainerDNString = "ou=certificateProfiles,ou=ca," + basedn;
         profileContainerDN = new DN(profileContainerDNString);
 
-        monitor = new Thread(this, "profileChangeMonitor");
+        monitor = new Thread(this, "ProfileChangeMonitor");
         monitor.start();
         try {
             loader.awaitLoadDone();
@@ -235,11 +229,7 @@ public class LDAPProfileSubsystem
         CAEngineConfig engineConfig = engine.getConfig();
         PluginRegistry registry = engine.getPluginRegistry();
 
-        LDAPConnection conn = null;
-
         try {
-            conn = dbFactory.getConn();
-
             String[] objectClasses = {"top", "certProfile"};
             LDAPAttribute[] createAttrs = {
                 new LDAPAttribute("objectclass", objectClasses),
@@ -247,7 +237,7 @@ public class LDAPProfileSubsystem
                 new LDAPAttribute("classId", classid)
             };
 
-            ConfigStorage storage = new LDAPConfigStorage(conn, createProfileDN(id), createAttrs, "certProfileConfig");
+            ConfigStorage storage = new LDAPConfigStorage(dbFactory, createProfileDN(id), createAttrs, "certProfileConfig");
             ProfileConfig profileConfig = new ProfileConfig(storage);
 
             if (data != null)
@@ -264,9 +254,6 @@ public class LDAPProfileSubsystem
         } catch (Exception e) {
             logger.error("LDAPProfileSubsystem: error creating or reading profile: " + e, e);
             throw new EProfileException("Error creating or reading profile: " + e, e);
-
-        } finally {
-            if (conn != null) dbFactory.returnConn(conn);
         }
     }
 
@@ -279,7 +266,7 @@ public class LDAPProfileSubsystem
         LDAPConnection conn;
         try {
             conn = dbFactory.getConn();
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             throw new EProfileException("Error acquiring the ldap connection", e);
         }
         try {
@@ -543,7 +530,7 @@ public class LDAPProfileSubsystem
                         loader.increment();
                     }
                 }
-            } catch (ELdapException e) {
+            } catch (DBException e) {
                 logger.warn("Profile change monitor: failed to get LDAPConnection. Retrying in 1 second.");
                 try {
                     Thread.sleep(1000);

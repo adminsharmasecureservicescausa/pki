@@ -32,12 +32,16 @@ import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
 
+import org.dogtagpki.util.cert.CertUtil;
+import org.mozilla.jss.netscape.security.util.Cert;
+
 import com.netscape.admin.certsrv.CMSAdminUtil;
 import com.netscape.admin.certsrv.config.install.InstallWizardInfo;
 import com.netscape.admin.certsrv.task.CMSConfigCert;
 import com.netscape.admin.certsrv.task.CMSRequestCert;
 import com.netscape.admin.certsrv.wizard.WizardBasePanel;
 import com.netscape.admin.certsrv.wizard.WizardInfo;
+import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.common.ConfigConstants;
 import com.netscape.certsrv.common.Constants;
 import com.netscape.certsrv.common.OpDef;
@@ -124,21 +128,22 @@ public class WBaseManualCertRequestPage extends WizardBasePanel {
 
 			// Break the long single line:header,64 byte lines,trailer
 			// Assuming this is the only format we generate.
-			String CERT_NEW_REQUEST_HEADER = "-----BEGIN NEW CERTIFICATE REQUEST-----";
-			String CERT_NEW_REQUEST_TRAILER = "-----END NEW CERTIFICATE REQUEST-----";
-			int head = mReq.indexOf(CERT_NEW_REQUEST_HEADER);
-			int trail = mReq.indexOf(CERT_NEW_REQUEST_TRAILER);
-        	String unwrapped =
-				mReq.substring(head+CERT_NEW_REQUEST_HEADER.length(),trail);
-			String str = CERT_NEW_REQUEST_HEADER + "\n";
+			String unwrapped;
+			try {
+			    unwrapped = CertUtil.unwrapCSR(mReq, false);
+			} catch (EBaseException e) {
+			    throw new RuntimeException(e);
+			}
+
+			String str = Cert.REQUEST_HEADER + "\n";
 			int len = unwrapped.length();
 			for (int i = 0; i < len; i=i+64){
 				if (i+64 < len)
 					str = str + unwrapped.substring(i,i+64) +"\n";
 				else
 					str = str + unwrapped.substring(i,len) +"\n";
-		    }
-			str = str + CERT_NEW_REQUEST_TRAILER;
+		        }
+			str = str + Cert.REQUEST_FOOTER;
 			mReq = str;
 	    } else if (mReqFormat.equals(ConfigConstants.PR_REQUEST_CMC)){
 			String str = "";

@@ -6,7 +6,7 @@ pkispawn - Sets up a PKI subsystem.
 
 ## SYNOPSIS
 
-**pkispawn** **-s** *subsystem* **-f** *config_file* [**-h**] [**-v**]
+**pkispawn** [*OPTIONS*]
 
 ## DESCRIPTION
 
@@ -312,7 +312,7 @@ To access this CA, simply point a browser to https://*hostname*:8443.
 
 The instance name (defined by **pki_instance_name**) is pki-tomcat, and it is
 located at /var/lib/pki/pki-tomcat. Logs for the instance are located
-at /var/log/pki/pki-tomcat, and an installation log is written to
+at /var/lib/pki/pki-tomcat/logs, and an installation log is written to
 /var/log/pki/pki-*subsystem*-spawn.*timestamp*.log.
 
 A PKCS #12 file containing the administrator certificate is created in
@@ -990,7 +990,7 @@ and setting the relevant SELinux and file permissions is shown below.
 **pkcs12_password_file** is a text file containing the password selected for the generated PKCS12 file.
 
 ```
-master# PKCS12Export -d /etc/pki/pki-tomcat/alias -p pwfile \
+master# PKCS12Export -d /var/lib/pki/pki-tomcat/conf/alias -p pwfile \
         -w pkcs12_password_file -o backup_keys.p12
 master# scp backup_keys.p12 clone:/backup_keys.p12
 
@@ -1014,7 +1014,7 @@ master# pki-server ca-clone-prepare -i pki-tomcat \
         --pkcs12-password Secret123
 
 master# scp backup_keys.p12 clone:/backup_keys.p12
-master# scp /etc/pki/pki-tomcat/external_certs.conf \
+master# scp /var/lib/pki/pki-tomcat/conf/external_certs.conf \
          clone:/external_certs.conf
 ```
 
@@ -1324,7 +1324,7 @@ Once the self-signed CA certificate is obtained, add the following parameters
 into the [DEFAULT] section in **myconfig.txt**:
 
 ```
-pki_ds_secure_connection=True
+pki_ds_url=ldaps://localhost:636
 pki_ds_secure_connection_ca_pem_file=$HOME/dscacert.pem
 ```
 

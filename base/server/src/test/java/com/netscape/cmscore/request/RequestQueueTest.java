@@ -1,34 +1,33 @@
 package com.netscape.cmscore.request;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Enumeration;
 
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.cmscore.test.CMSBaseTestCase;
+import com.netscape.cmscore.test.CMSBaseTestHelper;
 
-import junit.framework.Test;
-import junit.framework.TestSuite;
+public class RequestQueueTest {
+    static RequestStub request;
+    static RequestRepository requestRepository;
+    static RequestQueue queue;
 
-public class RequestQueueTest extends CMSBaseTestCase {
-    RequestStub request;
-    RequestRepository requestRepository;
-    RequestQueue queue;
-
-    public RequestQueueTest(String name) {
-        super(name);
-    }
-
-    @Override
-    public void cmsTestSetUp() throws Exception {
+    @BeforeAll
+    public static void cmsTestSetUp() throws Exception {
 
         request = new RequestStub();
-
-        requestRepository = new RequestRepository(dbSubsystem, null);
+        CMSBaseTestHelper.setUp();
+        requestRepository = new RequestRepository(null, CMSBaseTestHelper.getDbSubsystem(), null);
         requestRepository.init(null);
 
         queue = new RequestQueue(
-                dbSubsystem,
+                CMSBaseTestHelper.getDbSubsystem(),
                 requestRepository,
                 null,
                 null,
@@ -36,14 +35,7 @@ public class RequestQueueTest extends CMSBaseTestCase {
                 null);
     }
 
-    @Override
-    public void cmsTestTearDown() {
-    }
-
-    public static Test suite() {
-        return new TestSuite(RequestQueueTest.class);
-    }
-
+    @Test
     public void testAddRequest() throws EBaseException {
         assertFalse(request.getExtDataKeysCalled);
         requestRepository.addRequest(request);
@@ -51,7 +43,6 @@ public class RequestQueueTest extends CMSBaseTestCase {
     }
 
     static class RequestStub extends RequestDefaultStub {
-        private static final long serialVersionUID = -9058189963961484835L;
 
         String[] keys = new String[] { "key1", "key2" };
         boolean getExtDataKeysCalled = false;
