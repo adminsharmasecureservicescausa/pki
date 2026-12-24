@@ -634,6 +634,7 @@ jobs:
                   -e 's/^acmeAuthorizationId: .*$/acmeAuthorizationId: XXXXX/' \
                   -e 's/^acmeAccountId: .*$/acmeAccountId: XXXXX/' \
                   -e 's/^acmeToken: .*$/acmeToken: XXXXX/' \
+                  -e 's/^acmeValidatedAt: .*$/acmeValidatedAt: XXXXX/' \
                   -e '/^$/d' \
               > actual
 
@@ -653,6 +654,7 @@ jobs:
           acmeAccountId: XXXXX
           acmeStatus: valid
           acmeToken: XXXXX
+          acmeValidatedAt: XXXXX
           EOF
 
           diff expected actual
