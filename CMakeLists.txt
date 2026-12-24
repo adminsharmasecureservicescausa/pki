@@ -1,7 +1,7 @@
-project(pki)
-
 # Required cmake version
-cmake_minimum_required(VERSION 3.0.0)
+cmake_minimum_required(VERSION 3.26)
+
+project(pki)
 
 # global needed variables
 set(APPLICATION_NAME ${PROJECT_NAME})
@@ -17,7 +17,15 @@ if (NOT DEFINED PRODUCT_NAME)
     set(PRODUCT_NAME "Dogtag PKI")
 endif(NOT DEFINED PRODUCT_NAME)
 
-set(IMPL_VERSION "${VERSION}-${RELEASE}")
+if (NOT DEFINED PRODUCT_VERSION)
+    set(PRODUCT_VERSION "${VERSION}")
+endif(NOT DEFINED PRODUCT_VERSION)
+
+if (NOT DEFINED PHASE)
+    set(IMPL_VERSION "${VERSION}")
+else()
+    set(IMPL_VERSION "${VERSION}-${PHASE}")
+endif(NOT DEFINED PHASE)
 
 if (NOT DEFINED NSS_DEFAULT_DB_TYPE)
     set(NSS_DEFAULT_DB_TYPE "sql")
@@ -26,6 +34,10 @@ endif(NOT DEFINED NSS_DEFAULT_DB_TYPE)
 if (NOT DEFINED P11_KIT_TRUST)
     set(P11_KIT_TRUST "/usr/lib64/pkcs11/p11-kit-trust.so")
 endif(NOT DEFINED P11_KIT_TRUST)
+
+if (NOT DEFINED PYTHON_EXECUTABLE)
+    set(PYTHON_EXECUTABLE "/usr/bin/python3")
+endif(NOT DEFINED PYTHON_EXECUTABLE)
 
 if (NOT DEFINED THEME)
     set(THEME "dogtag")
@@ -37,6 +49,8 @@ string(REGEX REPLACE "^[0-9]+\\.[0-9]+\\.([0-9]+).*" "\\1" APPLICATION_VERSION_P
 
 set(APP_SERVER "tomcat-9.0" CACHE STRING "Application server")
 
+option(WITH_JAVA "Build Java binaries." TRUE)
+
 option(WITH_SERVER "Build server package" ON)
 option(WITH_CA "Build CA package" ON)
 option(WITH_KRA "Build KRA package" ON)
@@ -44,10 +58,17 @@ option(WITH_OCSP "Build OCSP package" ON)
 option(WITH_TKS "Build TKS package" ON)
 option(WITH_TPS "Build TPS package" ON)
 option(WITH_ACME "Build ACME package" ON)
+option(WITH_ACME_DNSJAVA "Build the optional ACME dnsjava CAA adapter" OFF)
+if(WITH_ACME_DNSJAVA AND NOT WITH_ACME)
+    message(FATAL_ERROR "WITH_ACME_DNSJAVA requires WITH_ACME")
+endif()
+option(WITH_EST "Build EST package" ON)
 option(WITH_JAVADOC "Build Javadoc package" ON)
-option(WITH_TESTS "Build tests package" ON)
+option(WITH_THEME "Build theme package" ON)
 option(WITH_META "Build meta package" ON)
+option(WITH_TESTS "Build tests package" ON)
 option(RUN_TESTS "Run unit tests" ON)
+option(WITH_APIV1 "Build API V1" ON)
 
 set(APPLICATION_VERSION "${APPLICATION_VERSION_MAJOR}.${APPLICATION_VERSION_MINOR}.${APPLICATION_VERSION_PATCH}")
 
@@ -115,6 +136,30 @@ configure_file(cmake/config.h.in ${CMAKE_CURRENT_BINARY_DIR}/config.h)
 
 add_definitions(-DHAVE_CONFIG_H)
 
+# java target
+add_custom_target(
+    java
+    COMMENT "Building Java binaries"
+)
+
+# theme target
+add_custom_target(
+    theme
+    COMMENT "Building PKI theme"
+)
+
+# javadoc target
+add_custom_target(
+    javadoc
+    COMMENT "Building Javadoc"
+)
+
+# native target
+add_custom_target(
+    native ALL
+    COMMENT "Building native binaries"
+)
+
 # uninstall target
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/cmake_uninstall.cmake.in"
                "${CMAKE_CURRENT_BINARY_DIR}/cmake_uninstall.cmake"
@@ -150,9 +195,9 @@ add_custom_target(clean-cmake
 
 add_subdirectory(base)
 
-if (NOT "${THEME}" STREQUAL "")
+if(WITH_THEME)
     add_subdirectory(themes)
-endif ()
+endif(WITH_THEME)
 
 if(WITH_TESTS)
     add_subdirectory(tests)

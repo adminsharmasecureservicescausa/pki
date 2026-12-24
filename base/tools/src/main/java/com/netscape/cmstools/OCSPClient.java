@@ -30,21 +30,20 @@ import org.apache.commons.cli.CommandLineParser;
 import org.apache.commons.cli.DefaultParser;
 import org.apache.commons.cli.Option;
 import org.apache.commons.cli.Options;
+import org.dogtagpki.cli.CLIException;
 import org.dogtagpki.util.logging.PKILogger;
 import org.mozilla.jss.CryptoManager;
 
 import com.netscape.certsrv.dbs.certdb.CertId;
 import com.netscape.cmsutil.ocsp.BasicOCSPResponse;
 import com.netscape.cmsutil.ocsp.CertStatus;
-import com.netscape.cmsutil.ocsp.GoodInfo;
 import com.netscape.cmsutil.ocsp.OCSPProcessor;
 import com.netscape.cmsutil.ocsp.OCSPRequest;
 import com.netscape.cmsutil.ocsp.OCSPResponse;
+import com.netscape.cmsutil.ocsp.OCSPResponseStatus;
 import com.netscape.cmsutil.ocsp.ResponseBytes;
 import com.netscape.cmsutil.ocsp.ResponseData;
-import com.netscape.cmsutil.ocsp.RevokedInfo;
 import com.netscape.cmsutil.ocsp.SingleResponse;
-import com.netscape.cmsutil.ocsp.UnknownInfo;
 
 /**
  * This class implements an OCSP command line interface.
@@ -122,6 +121,15 @@ public class OCSPClient {
         System.out.println("      --help           Show help message.");
     }
 
+    public void printSingleResponse(SingleResponse sr) {
+        BigInteger serialNumber = sr.getCertID().getSerialNumber();
+        CertId certID = new CertId(serialNumber);
+        System.out.println("CertID.serialNumber=" + certID.toHexString());
+
+        CertStatus status = sr.getCertStatus();
+        System.out.println("CertStatus=" + status.getLabel());
+    }
+
     public void execute(String args[]) throws Exception {
 
         Options options = createOptions();
@@ -135,10 +143,10 @@ public class OCSPClient {
         }
 
         if (cmd.hasOption("debug")) {
-            PKILogger.setLevel(PKILogger.Level.DEBUG);
+            PKILogger.setLevel(PKILogger.LogLevel.DEBUG);
 
         } else if (cmd.hasOption("verbose")) {
-            PKILogger.setLevel(PKILogger.Level.INFO);
+            PKILogger.setLevel(PKILogger.LogLevel.INFO);
         }
 
         String databaseDir = cmd.getOptionValue("d", ".");
@@ -191,6 +199,11 @@ public class OCSPClient {
                 logger.info("Submitting OCSP request");
                 response = processor.submitRequest(url, request);
 
+                OCSPResponseStatus status = response.getResponseStatus();
+                if (status.getValue() != 0) {
+                    throw new CLIException("OCSPResponseStatus: " + status.getName());
+                }
+
                 ResponseBytes bytes = response.getResponseBytes();
                 BasicOCSPResponse basic = (BasicOCSPResponse)BasicOCSPResponse.getTemplate().decode(
                         new ByteArrayInputStream(bytes.getResponse().toByteArray()));
@@ -203,20 +216,7 @@ public class OCSPClient {
                         throw new Exception("No OCSP Response data.");
                     }
 
-                    BigInteger serialNumber = sr.getCertID().getSerialNumber();
-                    CertId certID = new CertId(serialNumber);
-                    System.out.println("CertID.serialNumber=" + certID.toHexString());
-
-                    CertStatus status = sr.getCertStatus();
-                    if (status instanceof GoodInfo) {
-                        System.out.println("CertStatus=Good");
-
-                    } else if (status instanceof UnknownInfo) {
-                        System.out.println("CertStatus=Unknown");
-
-                    } else if (status instanceof RevokedInfo) {
-                        System.out.println("CertStatus=Revoked");
-                    }
+                    printSingleResponse(sr);
                 }
             }
 

@@ -15,17 +15,15 @@ import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 import com.netscape.certsrv.authentication.AuthCredentials;
 import com.netscape.certsrv.authentication.EInvalidCredentials;
 import com.netscape.certsrv.authentication.EMissingCredential;
-import com.netscape.certsrv.authentication.IPasswdUserDBAuthentication;
 import com.netscape.certsrv.base.SessionContext;
+import com.netscape.certsrv.dbs.certdb.CertId;
 import com.netscape.certsrv.logging.ILogger;
 import com.netscape.certsrv.logging.event.AuthEvent;
 import com.netscape.certsrv.usrgrp.EUsrGrpException;
-import com.netscape.cms.logging.Logger;
-import com.netscape.cms.logging.SignedAuditLogger;
-import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.authentication.AuthSubsystem;
-import com.netscape.cmscore.authentication.CertUserDBAuthentication;
+import com.netscape.cmscore.authentication.PasswdUserDBAuthentication;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.usrgrp.Group;
 import com.netscape.cmscore.usrgrp.UGSubsystem;
 import com.netscape.cmscore.usrgrp.User;
@@ -42,10 +40,17 @@ public class PKIRealm extends RealmBase {
 
     private static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(PKIRealm.class);
 
-    private static Logger signedAuditLogger = SignedAuditLogger.getLogger();
+    protected CMSEngine engine;
 
-    protected String getName() {
-        return "PKIRealm";
+    public PKIRealm() {
+    }
+
+    public CMSEngine getCMSEngine() {
+        return engine;
+    }
+
+    public void setCMSEngine(CMSEngine engine) {
+        this.engine = engine;
     }
 
     @Override
@@ -53,7 +58,7 @@ public class PKIRealm extends RealmBase {
 
         logger.info("PKIRealm: Authenticating user " + username + " with password");
 
-        CMSEngine engine = CMS.getCMSEngine();
+        Auditor auditor = engine.getAuditor();
         String auditSubjectID = ILogger.UNIDENTIFIED;
         String attemptedAuditUID = username;
 
@@ -62,8 +67,8 @@ public class PKIRealm extends RealmBase {
             AuthManager authMgr = authSub.getAuthManager(AuthSubsystem.PASSWDUSERDB_AUTHMGR_ID);
 
             AuthCredentials creds = new AuthCredentials();
-            creds.set(IPasswdUserDBAuthentication.CRED_UID, username);
-            creds.set(IPasswdUserDBAuthentication.CRED_PWD, password);
+            creds.set(PasswdUserDBAuthentication.CRED_UID, username);
+            creds.set(PasswdUserDBAuthentication.CRED_PWD, password);
 
             AuthToken authToken = authMgr.authenticate(creds); // throws exception if authentication fails
             authToken.set(SessionContext.AUTH_MANAGER_ID, AuthSubsystem.PASSWDUSERDB_AUTHMGR_ID);
@@ -71,7 +76,7 @@ public class PKIRealm extends RealmBase {
 
             logger.info("PKIRealm: User " + username + " authenticated");
 
-            signedAuditLogger.log(AuthEvent.createSuccessEvent(
+            auditor.log(AuthEvent.createSuccessEvent(
                         auditSubjectID,
                         AuthSubsystem.PASSWDUSERDB_AUTHMGR_ID));
 
@@ -81,7 +86,7 @@ public class PKIRealm extends RealmBase {
 
             logger.warn("Unable to authenticate user " + username + ": " + e.getMessage());
 
-            signedAuditLogger.log(AuthEvent.createFailureEvent(
+            auditor.log(AuthEvent.createFailureEvent(
                         auditSubjectID,
                         AuthSubsystem.PASSWDUSERDB_AUTHMGR_ID,
                         attemptedAuditUID));
@@ -92,7 +97,7 @@ public class PKIRealm extends RealmBase {
 
             logger.warn("Unable to authenticate user " + username + ": " + e.getMessage(), e);
 
-            signedAuditLogger.log(AuthEvent.createFailureEvent(
+            auditor.log(AuthEvent.createFailureEvent(
                         auditSubjectID,
                         AuthSubsystem.PASSWDUSERDB_AUTHMGR_ID,
                         attemptedAuditUID));
@@ -105,17 +110,16 @@ public class PKIRealm extends RealmBase {
     public Principal authenticate(final X509Certificate[] certs) {
 
         logger.info("PKIRealm: Authenticating certificate chain:");
-
-        for (int i=0; i<certs.length; i++) {
-            X509Certificate cert = certs[i];
-            logger.info("PKIRealm: - " + cert.getSubjectDN());
+        for (X509Certificate cert : certs) {
+            logger.info("PKIRealm: - Serial Number: " + new CertId(cert.getSerialNumber()).toHexString());
+            logger.info("PKIRealm:   Subject DN: " + cert.getSubjectX500Principal());
         }
 
         // get the cert from the ssl client auth
         // in cert based auth, subject id from cert has already passed SSL authentication
         // what remains is to see if the user exists in the internal user db
         // therefore both auditSubjectID and attemptedAuditUID are the same
-        CMSEngine engine = CMS.getCMSEngine();
+        Auditor auditor = engine.getAuditor();
         String auditSubjectID = getAuditUserfromCert(certs[0]);
         String attemptedAuditUID = auditSubjectID;
 
@@ -130,18 +134,18 @@ public class PKIRealm extends RealmBase {
             AuthManager authMgr = authSub.getAuthManager(AuthSubsystem.CERTUSERDB_AUTHMGR_ID);
 
             AuthCredentials creds = new AuthCredentials();
-            creds.set(CertUserDBAuthentication.CRED_CERT, certImpls);
+            creds.set(AuthManager.CRED_SSL_CLIENT_CERT, certImpls);
 
             AuthToken authToken = authMgr.authenticate(creds); // throws exception if authentication fails
             authToken.set(SessionContext.AUTH_MANAGER_ID,AuthSubsystem.CERTUSERDB_AUTHMGR_ID);
 
-            String username = authToken.getInString(CertUserDBAuthentication.TOKEN_USERID);
+            String username = authToken.getInString(AuthToken.USER_ID);
             // reset it to the one authenticated with authManager
-            auditSubjectID = authToken.getInString(AuthToken.USER_ID);
+            auditSubjectID = username;
 
             logger.info("PKIRealm: User " + username + " authenticated");
 
-            signedAuditLogger.log(AuthEvent.createSuccessEvent(
+            auditor.log(AuthEvent.createSuccessEvent(
                         auditSubjectID,
                         AuthSubsystem.CERTUSERDB_AUTHMGR_ID));
 
@@ -151,7 +155,7 @@ public class PKIRealm extends RealmBase {
 
             logger.warn("Unable to authenticate user with certificate " + auditSubjectID + ": " + e.getMessage());
 
-            signedAuditLogger.log(AuthEvent.createFailureEvent(
+            auditor.log(AuthEvent.createFailureEvent(
                     auditSubjectID,
                     AuthSubsystem.CERTUSERDB_AUTHMGR_ID,
                     attemptedAuditUID));
@@ -162,7 +166,7 @@ public class PKIRealm extends RealmBase {
 
             logger.warn("Unable to authenticate user with certificate " + auditSubjectID + ": " + e.getMessage(), e);
 
-            signedAuditLogger.log(AuthEvent.createFailureEvent(
+            auditor.log(AuthEvent.createFailureEvent(
                         auditSubjectID,
                         AuthSubsystem.CERTUSERDB_AUTHMGR_ID,
                         attemptedAuditUID));
@@ -201,7 +205,6 @@ public class PKIRealm extends RealmBase {
     }
 
     protected User getUser(String username) throws EUsrGrpException {
-        CMSEngine engine = CMS.getCMSEngine();
         UGSubsystem ugSub = engine.getUGSubsystem();
         User user = ugSub.getUser(username);
         logger.info("PKIRealm: User DN: " + user.getUserDN());
@@ -212,7 +215,6 @@ public class PKIRealm extends RealmBase {
 
         List<String> roles = new ArrayList<>();
 
-        CMSEngine engine = CMS.getCMSEngine();
         UGSubsystem ugSub = engine.getUGSubsystem();
         Enumeration<Group> groups = ugSub.findGroupsByUser(user.getUserDN(), null);
 

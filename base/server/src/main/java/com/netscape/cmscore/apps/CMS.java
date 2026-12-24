@@ -19,6 +19,8 @@ package com.netscape.cmscore.apps;
 
 import java.io.File;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.text.MessageFormat;
 import java.util.Locale;
 import java.util.ResourceBundle;
@@ -27,17 +29,19 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.netscape.certsrv.base.SessionContext;
+import com.netscape.cmsutil.password.NuxwdogPasswordStore;
+import com.netscape.cmsutil.password.PasswordStore;
+import com.netscape.cmsutil.password.PasswordStoreConfig;
+import com.netscape.cmsutil.util.NuxwdogUtil;
 
 /**
  * This represents the CMS server. Plugins can access other
  * public objects such as subsystems via this inteface.
  * This object also include a set of utility functions.
- *
- * @version $Revision$, $Date$
  */
 public final class CMS {
 
-    public static Logger logger = LoggerFactory.getLogger(CMS.class);
+    public static final Logger logger = LoggerFactory.getLogger(CMS.class);
 
     // product name is provided by the server theme package
     private static final String PRODUCT_NAME_FILE = "/usr/share/pki/CS_SERVER_VERSION";
@@ -50,16 +54,6 @@ public final class CMS {
 
     public static final int PRE_OP_MODE = 0;
     public static final int RUNNING_MODE = 1;
-
-    private static CMSEngine engine;
-
-    public static CMSEngine getCMSEngine() {
-        return engine;
-    }
-
-    public static void setCMSEngine(CMSEngine engine) {
-        CMS.engine = engine;
-    }
 
     /**
      * Return the product name from /usr/share/pki/CS_SERVER_VERSION
@@ -78,6 +72,15 @@ public final class CMS {
 
     public static String getProductVersion() {
         return System.getenv("PKI_VERSION");  // defined in tomcat.conf
+    }
+
+    public static String getInstanceDir() {
+        return System.getProperty("catalina.base");  // defined by Tomcat
+    }
+
+    public static String getInstanceID() {
+        Path instancePath = Paths.get(getInstanceDir());
+        return instancePath.getFileName().toString();
     }
 
     /**
@@ -154,12 +157,12 @@ public final class CMS {
 
         MessageFormat mf = new MessageFormat(msg);
 
-        Object escapedParams[] = new Object[params.length];
+        Object[] escapedParams = new Object[params.length];
         for (int i = 0; i < params.length; i++) {
             Object param = params[i];
 
-            if (param instanceof String) {
-                escapedParams[i] = escapeLogMessageParam((String) param);
+            if (param instanceof String p) {
+                escapedParams[i] = escapeLogMessageParam(p);
             } else {
                 escapedParams[i] = param;
             }
@@ -174,7 +177,7 @@ public final class CMS {
         if (s == null)
             return null;
         if (s.contains("{") || s.contains("}"))
-            return "'" + s.replaceAll("'", "''") + "'";
+            return "'" + s.replace("'", "''") + "'";
         return s;
     }
 
@@ -206,6 +209,40 @@ public final class CMS {
                 name.equalsIgnoreCase("card_challenge") ||
                 name.equalsIgnoreCase("card_cryptogram") ||
                 name.equalsIgnoreCase("drm_trans_desKey") ||
-                name.equalsIgnoreCase("cert_request"));
+                name.equalsIgnoreCase("cert_request") ||
+		name.equalsIgnoreCase("drm_trans_aesKey"));
+    }
+
+    /**
+     * Construct a password store.
+     *
+     * If the process was started by Nuxwdog return a NuxwdogPasswordStore.
+     * Otherwise the class name is read from the "passwordClass" key in the
+     * map, an instance is constructed, its init() method is called with the
+     * value of the "passwordFile" key in the map, and the instance is
+     * returned.
+     */
+    public static PasswordStore createPasswordStore(PasswordStoreConfig psc) throws Exception {
+
+        String className;
+        String fileName;
+
+        if (NuxwdogUtil.startedByNuxwdog()) {
+            className = NuxwdogPasswordStore.class.getName();
+            fileName = null;
+
+        } else {
+            className = psc.getClassName();
+            fileName = psc.getFileName();
+        }
+
+        Class<? extends PasswordStore> clazz = Class.forName(className)
+                .asSubclass(PasswordStore.class);
+
+        PasswordStore ps = clazz.getDeclaredConstructor().newInstance();
+        ps.setId(psc.getID());
+        ps.init(fileName);
+
+        return ps;
     }
 }

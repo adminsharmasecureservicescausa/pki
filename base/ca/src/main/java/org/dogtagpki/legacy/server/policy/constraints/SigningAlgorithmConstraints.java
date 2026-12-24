@@ -21,9 +21,8 @@ import java.util.StringTokenizer;
 import java.util.Vector;
 
 import org.dogtagpki.legacy.policy.EPolicyException;
-import org.dogtagpki.legacy.policy.IEnrollmentPolicy;
-import org.dogtagpki.legacy.policy.IPolicyProcessor;
-import org.dogtagpki.legacy.server.policy.APolicyRule;
+import org.dogtagpki.legacy.policy.EnrollmentPolicy;
+import org.dogtagpki.legacy.policy.PolicyProcessor;
 import org.mozilla.jss.netscape.security.x509.AlgorithmId;
 import org.mozilla.jss.netscape.security.x509.CertificateAlgorithmId;
 import org.mozilla.jss.netscape.security.x509.X509CertInfo;
@@ -49,8 +48,7 @@ import com.netscape.cmscore.request.Request;
  *
  * @version $Revision$, $Date$
  */
-public class SigningAlgorithmConstraints extends APolicyRule
-        implements IEnrollmentPolicy, IExtendedPluginInfo {
+public class SigningAlgorithmConstraints extends EnrollmentPolicy implements IExtendedPluginInfo {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(SigningAlgorithmConstraints.class);
 
@@ -100,8 +98,8 @@ public class SigningAlgorithmConstraints extends APolicyRule
      * @param config The config store reference
      */
     @Override
-    public void init(IPolicyProcessor owner, ConfigStore config) throws EBaseException {
-        mAuthority = (IAuthority) owner.getAuthority();
+    public void init(PolicyProcessor owner, ConfigStore config) throws EBaseException {
+        mAuthority = owner.getAuthority();
 
         // Get allowed algorithms from config file
         if (config != null) {
@@ -225,9 +223,8 @@ public class SigningAlgorithmConstraints extends APolicyRule
                 if (isError) {
                     logger.error("SigningAlgorithmConstraints: " + e.getMessage(), e);
                     throw e;
-                } else {
-                    logger.warn("SigningAlgorithmConstraints: " + e.getMessage(), e);
                 }
+                logger.warn("SigningAlgorithmConstraints: " + e.getMessage(), e);
             }
         }
 

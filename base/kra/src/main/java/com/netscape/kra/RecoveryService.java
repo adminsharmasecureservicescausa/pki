@@ -40,6 +40,7 @@ import org.mozilla.jss.asn1.OCTET_STRING;
 import org.mozilla.jss.asn1.SEQUENCE;
 import org.mozilla.jss.asn1.SET;
 import org.mozilla.jss.crypto.CryptoToken;
+import org.mozilla.jss.crypto.DigestAlgorithm;
 import org.mozilla.jss.crypto.EncryptionAlgorithm;
 import org.mozilla.jss.crypto.IVParameterSpec;
 import org.mozilla.jss.crypto.KeyWrapAlgorithm;
@@ -53,6 +54,7 @@ import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 import org.mozilla.jss.netscape.security.x509.X509Key;
 import org.mozilla.jss.pkcs12.AuthenticatedSafes;
 import org.mozilla.jss.pkcs12.CertBag;
+import org.mozilla.jss.pkcs12.MacType;
 import org.mozilla.jss.pkcs12.PFX;
 import org.mozilla.jss.pkcs12.PasswordConverter;
 import org.mozilla.jss.pkcs12.SafeBag;
@@ -62,17 +64,17 @@ import org.mozilla.jss.util.Password;
 
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.SessionContext;
+import com.netscape.certsrv.dbs.keydb.KeyId;
 import com.netscape.certsrv.kra.EKRAException;
 import com.netscape.certsrv.logging.AuditFormat;
 import com.netscape.certsrv.request.IService;
 import com.netscape.certsrv.security.Credential;
-import com.netscape.certsrv.security.IStorageKeyUnit;
-import com.netscape.certsrv.util.IStatsSubsystem;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.dbs.KeyRecord;
 import com.netscape.cmscore.dbs.KeyRepository;
 import com.netscape.cmscore.request.Request;
 import com.netscape.cmscore.security.JssSubsystem;
+import com.netscape.cmscore.util.StatsSubsystem;
 import com.netscape.cmsutil.crypto.CryptoUtil;
 
 /**
@@ -110,7 +112,7 @@ public class RecoveryService implements IService {
 
     private KeyRecoveryAuthority mKRA;
     private KeyRepository mStorage;
-    private IStorageKeyUnit mStorageUnit = null;
+    private StorageKeyUnit mStorageUnit;
     // must match with EnrollProfile.REQUEST_ISSUED_CERT
     public static final String REQUEST_ISSED_CERT = "req_issued_cert";
 
@@ -119,7 +121,8 @@ public class RecoveryService implements IService {
      */
     public RecoveryService(KeyRecoveryAuthority kra) {
         mKRA = kra;
-        mStorage = mKRA.getKeyRepository();
+        KRAEngine engine = KRAEngine.getInstance();
+        mStorage = engine.getKeyRepository();
         mStorageUnit = mKRA.getStorageKeyUnit();
     }
 
@@ -135,6 +138,8 @@ public class RecoveryService implements IService {
      */
     @Override
     public boolean serviceRequest(Request request) throws EBaseException {
+
+        logger.info("RecoveryService: Processing recovery request");
 
         CryptoManager cm = null;
         KRAEngineConfig config = null;
@@ -157,30 +162,30 @@ public class RecoveryService implements IService {
             cm = CryptoManager.getInstance();
             config = engine.getConfig();
             tokName = config.getString("kra.storageUnit.hardware", CryptoUtil.INTERNAL_TOKEN_NAME);
-            boolean useOAEPKeyWrap = config.getBoolean("keyWrap.useOAEP",false);
+            boolean useOAEPKeyWrap = config.getUseOAEPKeyWrap();
 
             // default to "KRA transport certificate" would require one to
             // change the nickname for existing KRA transport cert
             transportCertNick = config.getString("kra.cert.transport.nickname", "KRA transport certificate");
-            logger.debug("RecoveryService: serviceRequest: KRA transport cert nickname: " + transportCertNick);
-            logger.debug("RecoveryService: serviceRequest: token: " + tokName);
+            logger.debug("RecoveryService: - transport cert nickname: " + transportCertNick);
+            logger.debug("RecoveryService: - token: " + tokName);
             ct = CryptoUtil.getCryptoToken(tokName);
 
             allowEncDecrypt_recovery = config.getBoolean("kra.allowEncDecrypt.recovery", false);
 
             String isSSKeygenStr = request.getExtDataInString("isServerSideKeygen");
             if (isSSKeygenStr != null && isSSKeygenStr.equalsIgnoreCase("true")) {
-                logger.debug("RecoveryService: serviceRequest: isSSKengen=" + isSSKeygenStr);
+                logger.debug("RecoveryService: - server-side keygen: " + isSSKeygenStr);
                 isSSKeygen = true;
                 CryptoToken token = CryptoUtil.getKeyStorageToken("internal");
 
                 byte[] sessionWrappedPassphrase = request.getExtDataInByteArray("serverSideKeygenP12PasswdEnc");
                 if (sessionWrappedPassphrase == null) {
-                    throw new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_ERROR" + "Server-Side Keygen Enroll Key Retrieval: sessionWrappedPassphrase not found in Request"));
+                    throw new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_ERROR", "Server-Side Keygen Enroll Key Retrieval: sessionWrappedPassphrase not found in Request"));
                 }
                 byte[] transWrappedSessionKey = request.getExtDataInByteArray("serverSideKeygenP12PasswdTransSession");
                 if (transWrappedSessionKey == null) {
-                    throw new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_ERROR" + "Server-Side Keygen Enroll Key Retrieval: transWrappedSessionKey not found in Request"));
+                    throw new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_ERROR", "Server-Side Keygen Enroll Key Retrieval: transWrappedSessionKey not found in Request"));
                 }
 
                 // unwrap session key
@@ -188,25 +193,25 @@ public class RecoveryService implements IService {
                         cm.findCertByNickname(transportCertNick);
                 PrivateKey transPrivateKey =
                         cm.findPrivKeyByCert(transCert);
-                if (transPrivateKey != null)
-                    logger.debug("RecoveryService: serviceRequest: found private key");
+                if (transPrivateKey != null) {
+                    logger.debug("RecoveryService: Found private key");
+                }
 
                 // key size and alg must match with serverKeygenUserKeyDefault.java
 
                 if(useOAEPKeyWrap == true) {
                     wrapAlg = KeyWrapAlgorithm.RSA_OAEP;
                 }
-
                 SymmetricKey unwrappedSessionKey =
                         CryptoUtil.unwrap(token,  SymmetricKey.AES, 128,
-                        SymmetricKey.Usage.UNWRAP,
+                        SymmetricKey.Usage.DECRYPT,
                         transPrivateKey,
                         transWrappedSessionKey,
                         wrapAlg);
 
                 if (unwrappedSessionKey == null) {
-                    logger.debug("RecoveryService: serviceRequest: unwrappedSessionKey null");
-                    throw new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_ERROR" + "Server-Side Keygen Enroll Key Retrieval: CryptoUtil.unwrap failed on unwrappedSessionKey"));
+                    logger.debug("RecoveryService: Missing unwrapped session key");
+                    throw new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_ERROR", "Server-Side Keygen Enroll Key Retrieval: CryptoUtil.unwrap failed on unwrappedSessionKey"));
                 }
 
                 // decrypt p12 passphrase
@@ -220,9 +225,11 @@ public class RecoveryService implements IService {
                 serverKeygenP12Pass = new String(passphrase, "UTF-8");
                 CryptoUtil.obscureBytes(passphrase, "random");
             }
+
         } catch (Exception e) {
-            logger.error("RecoveryService exception: use internal token: " + e, e);
+            logger.error("RecoveryService: Error: " + e, e);
             ct = cm.getInternalCryptoToken();
+
         } finally {
             // delete SSK items from request
             request.setExtData("serverSideKeygenP12PasswdTransSession", "");
@@ -230,16 +237,15 @@ public class RecoveryService implements IService {
             request.deleteExtData("serverSideKeygenP12PasswdTransSession");
             request.deleteExtData("serverSideKeygenP12PasswdEnc");
         }
+
         if (ct == null) {
-            throw new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_ERROR" + "cannot get crypto token"));
+            throw new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_ERROR", "cannot get crypto token"));
         }
 
-        IStatsSubsystem statsSub = (IStatsSubsystem) engine.getSubsystem(IStatsSubsystem.ID);
+        StatsSubsystem statsSub = (StatsSubsystem) engine.getSubsystem(StatsSubsystem.ID);
         if (statsSub != null) {
             statsSub.startTiming("recovery", true /* main action */);
         }
-
-        logger.info("KRA services recovery request");
 
         // byte publicKey[] = (byte[])request.get(ATTR_PUBLIC_KEY_DATA);
         // X500Name owner = (X500Name)request.get(ATTR_OWNER_NAME);
@@ -259,39 +265,42 @@ public class RecoveryService implements IService {
 
         // retrieve based on serial no
         BigInteger serialno = request.getExtDataInBigInteger(ATTR_SERIALNO);
-
-        logger.info("KRA reading key record; serialno=" + serialno.toString());
+        logger.info("RecoveryService: Reading key record " + new KeyId(serialno).toHexString());
 
         if (statsSub != null) {
             statsSub.startTiming("get_key");
         }
+
         KeyRecord keyRecord = mStorage.readKeyRecord(serialno);
         if (statsSub != null) {
             statsSub.endTiming("get_key");
         }
 
-        // see if the certificate matches the key
         byte pubData[] = keyRecord.getPublicKeyData();
+        logger.info("RecoveryService: - key record public key: " + pubData.length);
+
         // first check the cert expected from SSK
-        X509Certificate x509cert =
-                request.getExtDataInCert(REQUEST_ISSED_CERT);
+        X509Certificate x509cert = request.getExtDataInCert(REQUEST_ISSED_CERT);
         if (x509cert == null) {
-            x509cert =
-                    request.getExtDataInCert(ATTR_USER_CERT);
+            x509cert = request.getExtDataInCert(ATTR_USER_CERT);
             if (x509cert == null) {
                 throw new EKRAException(CMS.getUserMessage("CMS_KRA_INVALID_KEYRECORD"));
             }
         }
+
         byte inputPubData[] = x509cert.getPublicKey().getEncoded();
+        logger.info("RecoveryService: - request public key: " + inputPubData.length);
 
         if (inputPubData.length != pubData.length) {
-            logger.error(CMS.getLogMessage("CMSCORE_KRA_PUBLIC_KEY_LEN"));
+            logger.error("RecoveryService: " + CMS.getLogMessage("CMSCORE_KRA_PUBLIC_KEY_LEN"));
             throw new EKRAException(
                     CMS.getUserMessage("CMS_KRA_PUBLIC_KEY_NOT_MATCHED"));
         }
+
+        // see if the certificate matches the key
         for (int i = 0; i < pubData.length; i++) {
             if (pubData[i] != inputPubData[i]) {
-                logger.error(CMS.getLogMessage("CMSCORE_KRA_PUBLIC_KEY_LEN"));
+                logger.error("RecoveryService: " + CMS.getLogMessage("CMSCORE_KRA_PUBLIC_KEY_LEN"));
                 throw new EKRAException(
                         CMS.getUserMessage("CMS_KRA_PUBLIC_KEY_NOT_MATCHED"));
             }
@@ -300,7 +309,7 @@ public class RecoveryService implements IService {
         boolean isRSA = true;
         String keyAlg = x509cert.getPublicKey().getAlgorithm();
         if (keyAlg != null) {
-            logger.debug("RecoveryService: publicKey alg =" + keyAlg);
+            logger.debug("RecoveryService: - public key alg:" + keyAlg);
             if (!keyAlg.equals("RSA"))
                 isRSA = false;
         }
@@ -320,6 +329,18 @@ public class RecoveryService implements IService {
                 encrypted = allowEncDecrypt_recovery;
             }
 
+            // Check if allowEncDecrypt_recovery is configured with ML-KEM storage
+            // ML-KEM uses KEM decapsulation, not traditional private key decryption
+            if (allowEncDecrypt_recovery && keyRecord.getMetaInfo() != null) {
+                String storageKeyAlg = (String) keyRecord.getMetaInfo().get(
+                    com.netscape.cms.servlet.key.KeyRecordParser.OUT_STORAGE_KEY_ALGORITHM);
+                if (storageKeyAlg != null && CryptoUtil.isAlgorithmMLKEM(storageKeyAlg)) {
+                    throw new EBaseException(
+                        "allowEncDecrypt_recovery is not supported with ML-KEM storage certificates. " +
+                        "ML-KEM uses KEM decapsulation and cannot decrypt private keys directly.");
+                }
+            }
+
             PrivateKey privKey = null;
             if (encrypted) {
                 privateKeyData = recoverKey(params, keyRecord);
@@ -337,7 +358,7 @@ public class RecoveryService implements IService {
                 // verifyKeyPair() is RSA-centric
                 if (verifyKeyPair(pubData, privateKeyData) == false) {
                     jssSubsystem.obscureBytes(privateKeyData);
-                    logger.error(CMS.getLogMessage("CMSCORE_KRA_PUBLIC_NOT_FOUND"));
+                    logger.error("RecoveryService: " + CMS.getLogMessage("CMSCORE_KRA_PUBLIC_NOT_FOUND"));
                     throw new EKRAException(
                             CMS.getUserMessage("CMS_KRA_INVALID_PUBLIC_KEY"));
                 }
@@ -383,7 +404,7 @@ public class RecoveryService implements IService {
                         false,
                         keyRecord.getWrappingParams(mKRA.getStorageKeyUnit().getOldWrappingParams()));
             } catch (Exception e) {
-                throw new EBaseException("Failed to unwrap private key", e);
+                throw new EBaseException("Unable to unwrap private key: " + e.getMessage(), e);
             }
 
             if (statsSub != null) {
@@ -396,8 +417,8 @@ public class RecoveryService implements IService {
         }
 
         if (isSSKeygen) {
-            logger.debug("RecoveryService: putting p12 in request");
-            byte[] p12b = (byte[])params.get(ATTR_PKCS12);
+            logger.debug("RecoveryService: Storing PKCS #12 data into request");
+            byte[] p12b = (byte[]) params.get(ATTR_PKCS12);
             // IEnrollProfile.REQUEST_ISSUED_P12
             request.setExtData("req_issued_p12" /*ATTR_PKCS12*/, p12b);
 
@@ -413,13 +434,13 @@ public class RecoveryService implements IService {
              */
             boolean isArchival = request.getExtDataInBoolean(Request.SERVER_SIDE_KEYGEN_ENROLL_ENABLE_ARCHIVAL, true);
             if (isArchival) {
-                logger.debug("RecoveryService: serviceRequest: Server-Side Keygen isArchival true, key record kept");
+                logger.debug("RecoveryService: Server-Side Keygen isArchival true, key record kept");
             } else
                 mStorage.deleteKeyRecord(serialno);
-                logger.debug("RecoveryService: serviceRequest: Server-Side Keygen isArchival false, key record not kept");
+                logger.debug("RecoveryService: Server-Side Keygen isArchival false, key record not kept");
         }
 
-        logger.info("key " + serialno + " recovered");
+        logger.info("RecoveryService: Key " + new KeyId(serialno).toHexString() + " recovered");
 
         // for audit log
         String authMgr = AuditFormat.NOAUTH;
@@ -439,14 +460,14 @@ public class RecoveryService implements IService {
             }
         }
         logger.info(
-                AuditFormat.FORMAT,
+                "RecoveryService: " + AuditFormat.FORMAT,
                 Request.KEYRECOVERY_REQUEST,
                 request.getRequestId(),
                 initiative,
                 authMgr,
                 "completed",
                 ((X509CertImpl) x509cert).getSubjectName(),
-                "serial number: 0x" + serialno.toString(16)
+                "serial number: " + new KeyId(serialno).toHexString()
         );
 
         if (statsSub != null) {
@@ -625,9 +646,8 @@ public class RecoveryService implements IService {
                 if (key == null) {
                     logger.error("RecoverService: createPFX() key null");
                     throw new EBaseException("EncryptedPrivateKeyInfo.createPBE() failed");
-                } else {
-                    logger.debug("RecoverService: createPFX() key not null");
                 }
+                logger.debug("RecoverService: createPFX() key not null");
             } else {
 	        String nonLegacyAlg = engine.getConfig().getString("kra.nonLegacyAlg", "AES/CBC/NoPadding");
                 EncryptionAlgorithm encAlg = EncryptionAlgorithm.fromString(nonLegacyAlg);
@@ -656,9 +676,8 @@ public class RecoveryService implements IService {
                 if (epkiBytes == null) {
                     logger.error("RecoverService: createPFX() epkiBytes null");
                     throw new EBaseException("getEncryptedPrivateKeyInfo returned null");
-                } else {
-                    logger.debug("RecoverService: createPFX() epkiBytes not null");
                 }
+                logger.debug("RecoverService: createPFX() epkiBytes not null");
                 key = new ANY(epkiBytes);
             }
 
@@ -689,7 +708,8 @@ public class RecoveryService implements IService {
             //				encSafeContents);
             PFX pfx = new PFX(authSafes);
 
-            pfx.computeMacData(pass, null, 5); // ??
+            MacConfig macCfg = configurePFXMac(pfx);
+            pfx.computeMacData(pass, null, macCfg.iterations); // ??
             ByteArrayOutputStream fos = new
                     ByteArrayOutputStream();
 
@@ -869,7 +889,8 @@ public class RecoveryService implements IService {
             //				encSafeContents);
             PFX pfx = new PFX(authSafes);
 
-            pfx.computeMacData(pass, null, 5); // ??
+            MacConfig macCfg = configurePFXMac(pfx);
+            pfx.computeMacData(pass, null, macCfg.iterations); // ??
             ByteArrayOutputStream fos = new
                     ByteArrayOutputStream();
 
@@ -946,5 +967,72 @@ public class RecoveryService implements IService {
             logger.error(CMS.getLogMessage("CMSCORE_KRA_CREAT_KEY_BAG", e.toString()), e);
             throw new EKRAException(CMS.getUserMessage("CMS_KRA_KEYBAG_FAILED_1", e.toString()));
         }
+    }
+
+    /**
+    * Configuration for PKCS#12 MAC computation.
+    */
+    private static class MacConfig {
+        final String macType;
+        final String digest;
+        final int iterations;
+
+        /**
+         * @param macType The MAC type string
+         * @param digest The digest algorithm string
+         * @param iterations The iteration count
+         */
+        MacConfig(String macType, String digest, int iterations) {
+            this.macType = macType;
+            this.digest = digest;
+            this.iterations = iterations;
+        }
+    }
+
+    /**
+    * Configure PKCS#12 MAC type and digest algorithm based on KRA configuration.
+    *
+    * @throws EBaseException if configuration is invalid
+    */
+    private MacConfig configurePFXMac(PFX pfx) throws EBaseException {
+        KRAEngine engine = KRAEngine.getInstance();
+
+        // Check  macType config
+        String macTypeStr = engine.getConfig().getString("kra.pkcs12.macType", "classic");
+        // Get mac iterations, default 100000
+        int macIterations = engine.getConfig().getInteger("kra.pkcs12.macIterations", 100000);
+
+        String digestStr = "SHA256";
+
+        if ("pbmac1".equalsIgnoreCase(macTypeStr)) {
+            pfx.setMacType(MacType.PBMAC1);
+
+            digestStr = engine.getConfig().getString("kra.pkcs12.macDigest", "SHA256");
+            DigestAlgorithm digest;
+
+            if ("SHA256".equalsIgnoreCase(digestStr)) {
+                digest = DigestAlgorithm.SHA256;
+            } else if ("SHA384".equalsIgnoreCase(digestStr)) {
+                digest = DigestAlgorithm.SHA384;
+            } else if ("SHA512".equalsIgnoreCase(digestStr)) {
+                digest = DigestAlgorithm.SHA512;
+            } else {
+                throw new EKRAException(CMS.getUserMessage("CMS_KRA_PKCS12_FAILED_1",
+                    "Invalid kra.pkcs12.macDigest: " + digestStr +
+                    " (must be SHA256, SHA384, or SHA512)"));
+            }
+            pfx.setMacDigest(digest);
+            logger.debug("RecoveryService: Using PBMAC1 with " + digestStr);
+        } else if ("classic".equalsIgnoreCase(macTypeStr)) {
+            pfx.setMacType(MacType.CLASSIC);
+            logger.debug("RecoveryService: Using classic MAC");
+        } else {
+            //In case a bogus mac alg is selected, blow up.
+            throw new EKRAException(CMS.getUserMessage("CMS_KRA_PKCS12_FAILED_1",
+                "Invalid kra.pkcs12.macType: " + macTypeStr + " (must be 'classic' or 'pbmac1')"));
+        }
+
+        // return everything in case we need it all later, but mostly for iterations and future possibilities
+        return new MacConfig(macTypeStr, digestStr, macIterations);
     }
 }

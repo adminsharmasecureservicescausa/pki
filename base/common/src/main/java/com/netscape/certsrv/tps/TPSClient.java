@@ -19,16 +19,6 @@ package com.netscape.certsrv.tps;
 
 import com.netscape.certsrv.client.PKIClient;
 import com.netscape.certsrv.client.SubsystemClient;
-import com.netscape.certsrv.group.GroupClient;
-import com.netscape.certsrv.logging.ActivityClient;
-import com.netscape.certsrv.selftests.SelfTestClient;
-import com.netscape.certsrv.tps.authenticator.AuthenticatorClient;
-import com.netscape.certsrv.tps.cert.TPSCertClient;
-import com.netscape.certsrv.tps.connector.ConnectorClient;
-import com.netscape.certsrv.tps.profile.ProfileClient;
-import com.netscape.certsrv.tps.profile.ProfileMappingClient;
-import com.netscape.certsrv.tps.token.TokenClient;
-import com.netscape.certsrv.user.UserClient;
 
 /**
  * @author Endi S. Dewata
@@ -37,19 +27,5 @@ public class TPSClient extends SubsystemClient {
 
     public TPSClient(PKIClient client) throws Exception {
         super(client, "tps");
-        init();
-    }
-
-    public void init() throws Exception {
-        addClient(new ActivityClient(client, name));
-        addClient(new AuthenticatorClient(client, name));
-        addClient(new TPSCertClient(client, name));
-        addClient(new ConnectorClient(client, name));
-        addClient(new GroupClient(this));
-        addClient(new ProfileClient(client, name));
-        addClient(new ProfileMappingClient(client, name));
-        addClient(new SelfTestClient(client, name));
-        addClient(new TokenClient(client, name));
-        addClient(new UserClient(this));
     }
 }

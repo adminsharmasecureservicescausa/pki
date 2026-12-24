@@ -23,11 +23,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-import javax.ws.rs.core.UriInfo;
-
 import com.netscape.certsrv.base.BadRequestException;
 import com.netscape.certsrv.base.ConflictingOperationException;
-import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.PKIException;
 import com.netscape.certsrv.base.ResourceNotFoundException;
 import com.netscape.certsrv.base.SessionContext;
@@ -41,8 +38,8 @@ import com.netscape.certsrv.logging.ILogger;
 import com.netscape.certsrv.logging.event.ConfigRoleEvent;
 import com.netscape.cms.servlet.processors.Processor;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.apps.EngineConfig;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.usrgrp.Group;
 import com.netscape.cmscore.usrgrp.UGSubsystem;
 
@@ -60,21 +57,8 @@ public class GroupMemberProcessor extends Processor {
 
     public static String[] multiRoleGroupEnforceList;
 
-    CMSEngine engine = CMS.getCMSEngine();
-    public UGSubsystem userGroupManager = engine.getUGSubsystem();
-
-    protected UriInfo uriInfo;
-
-    public GroupMemberProcessor(Locale locale) throws EBaseException {
+    public GroupMemberProcessor(Locale locale) {
         super("group", locale);
-    }
-
-    public UriInfo getUriInfo() {
-        return uriInfo;
-    }
-
-    public void setUriInfo(UriInfo uriInfo) {
-        this.uriInfo = uriInfo;
     }
 
     public GroupMemberData createGroupMemberData(String groupID, String memberID) throws Exception {
@@ -97,6 +81,7 @@ public class GroupMemberProcessor extends Processor {
                 throw new BadRequestException(getUserMessage("CMS_ADMIN_SRVLT_NULL_RS_ID"));
             }
 
+            UGSubsystem userGroupManager = engine.getUGSubsystem();
             Group group = userGroupManager.getGroupFromName(groupID);
             if (group == null) {
                 logger.error(CMS.getLogMessage("USRGRP_SRVLT_GROUP_NOT_EXIST"));
@@ -141,6 +126,7 @@ public class GroupMemberProcessor extends Processor {
                 throw new BadRequestException(getUserMessage("CMS_ADMIN_SRVLT_NULL_RS_ID"));
             }
 
+            UGSubsystem userGroupManager = engine.getUGSubsystem();
             Group group = userGroupManager.getGroupFromName(groupID);
             if (group == null) {
                 logger.error(CMS.getLogMessage("USRGRP_SRVLT_GROUP_NOT_EXIST"));
@@ -170,7 +156,6 @@ public class GroupMemberProcessor extends Processor {
     public GroupMemberData addGroupMember(GroupMemberData groupMemberData) {
         String groupID = groupMemberData.getGroupID();
 
-        CMSEngine engine = CMS.getCMSEngine();
         EngineConfig config = engine.getConfig();
 
         try {
@@ -179,6 +164,7 @@ public class GroupMemberProcessor extends Processor {
                 throw new BadRequestException(getUserMessage("CMS_ADMIN_SRVLT_NULL_RS_ID"));
             }
 
+            UGSubsystem userGroupManager = engine.getUGSubsystem();
             Group group = userGroupManager.getGroupFromName(groupID);
             if (group == null) {
                 logger.error(CMS.getLogMessage("USRGRP_SRVLT_GROUP_NOT_EXIST"));
@@ -249,7 +235,6 @@ public class GroupMemberProcessor extends Processor {
             return true;
         }
 
-        CMSEngine engine = CMS.getCMSEngine();
         EngineConfig config = engine.getConfig();
 
         String groupList = null;
@@ -281,6 +266,8 @@ public class GroupMemberProcessor extends Processor {
     }
 
     public boolean isDuplicate(String groupID, String memberID) {
+
+        UGSubsystem userGroupManager = engine.getUGSubsystem();
 
         // Let's not mess with users that are already a member of this group
         try {
@@ -333,6 +320,7 @@ public class GroupMemberProcessor extends Processor {
                 throw new BadRequestException(getUserMessage("CMS_ADMIN_SRVLT_NULL_RS_ID"));
             }
 
+            UGSubsystem userGroupManager = engine.getUGSubsystem();
             Group group = userGroupManager.getGroupFromName(groupID);
             if (group == null) {
                 logger.error(CMS.getLogMessage("USRGRP_SRVLT_GROUP_NOT_EXIST"));
@@ -376,9 +364,9 @@ public class GroupMemberProcessor extends Processor {
 
     public void audit(String type, String id, Map<String, String> params, String status) {
 
-        if (auditor == null) return;
+        Auditor auditor = engine.getAuditor();
 
-        signedAuditLogger.log(new ConfigRoleEvent(
+        auditor.log(new ConfigRoleEvent(
                 auditor.getSubjectID(),
                 status,
                 auditor.getParamString(ScopeDef.SC_GROUP_MEMBERS, type, id, params)));

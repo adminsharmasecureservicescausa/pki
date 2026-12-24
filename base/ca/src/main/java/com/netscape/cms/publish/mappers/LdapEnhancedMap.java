@@ -37,9 +37,9 @@ import org.mozilla.jss.netscape.security.x509.X509CertInfo;
 
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.IExtendedPluginInfo;
-import com.netscape.certsrv.ldap.ELdapException;
+import com.netscape.certsrv.dbs.DBException;
 import com.netscape.certsrv.ldap.ELdapServerDownException;
-import com.netscape.certsrv.publish.ILdapMapper;
+import com.netscape.certsrv.publish.Mapper;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.request.Request;
@@ -70,11 +70,8 @@ import netscape.ldap.util.DN;
  * entry is not found, it has the option to create
  * the ldap entry given the dn and attributes
  * formulated.
- *
- * @version $Revision$, $Date$
  */
-public class LdapEnhancedMap
-        implements ILdapMapper, IExtendedPluginInfo {
+public class LdapEnhancedMap extends Mapper implements IExtendedPluginInfo {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(LdapEnhancedMap.class);
 
@@ -99,9 +96,9 @@ public class LdapEnhancedMap
 
     protected String[] mLdapValues = null;
 
-    ////////////////////////////
-    // ILdapMapper parameters //
-    ////////////////////////////
+    ///////////////////////
+    // Mapper parameters //
+    ///////////////////////
 
     /* mapper plug-in fields */
     protected static final String PROP_DNPATTERN = "dnPattern";
@@ -187,7 +184,7 @@ public class LdapEnhancedMap
 
         try {
             mPattern = new MapDNPattern(mDnPattern);
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             logger.error(CMS.getLogMessage("PUBLISH_DN_PATTERN_INIT", dnPattern, e.toString()), e);
             throw new EBaseException("Unable to init with pattern " + dnPattern + ": " + e.getMessage(), e);
         }
@@ -258,7 +255,7 @@ public class LdapEnhancedMap
             String dn = mPattern.formDN(req, subjectDN, certExt);
 
             return dn;
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             logger.error(CMS.getLogMessage("PUBLISH_CANT_FORM_DN",
                             ((req == null) ? ""
                                     : req.getRequestId().toString()), e.toString()), e);
@@ -303,9 +300,9 @@ public class LdapEnhancedMap
         conn.add(entry);
     }
 
-    /////////////////////////
-    // ILdapMapper methods //
-    /////////////////////////
+    ////////////////////
+    // Mapper methods //
+    ////////////////////
 
     /**
      * for initializing from config store.
@@ -424,11 +421,11 @@ public class LdapEnhancedMap
      *
      * @param conn the LDAP connection.
      * @param obj the object to map.
-     * @exception ELdapException if any LDAP exceptions occurred.
+     * @exception DBException if any LDAP exceptions occurred.
      */
     @Override
     public String map(LDAPConnection conn, Object obj)
-            throws ELdapException {
+            throws DBException {
         return map(conn, null, obj);
     }
 
@@ -439,11 +436,11 @@ public class LdapEnhancedMap
      * @param conn the LDAP connection.
      * @param req the request to map.
      * @param obj the object to map.
-     * @exception ELdapException if any LDAP exceptions occurred.
+     * @exception DBException if any LDAP exceptions occurred.
      */
     @Override
     public String map(LDAPConnection conn, Request req, Object obj)
-            throws ELdapException {
+            throws DBException {
         if (conn == null) {
             return null;
         }
@@ -459,7 +456,7 @@ public class LdapEnhancedMap
 
                 if (req != null)
                     s1 = req.getRequestId().toString();
-                throw new ELdapException(
+                throw new DBException(
                         CMS.getUserMessage("CMS_LDAP_NO_DN_MATCH", s1));
             }
 
@@ -487,23 +484,22 @@ public class LdapEnhancedMap
                                         ((req == null) ? ""
                                                 : req.getRequestId().toString())));
 
-                throw new ELdapException(
+                throw new DBException(
                         CMS.getUserMessage("CMS_LDAP_MORE_THAN_ONE_ENTRY",
                                 ((req == null) ? ""
                                         : req.getRequestId().toString())));
             }
 
-            if (entry != null) {
-                return entry.getDN();
-            } else {
+            if (entry == null) {
                 logger.error(CMS.getLogMessage("PUBLISH_ENTRY_NOT_FOUND",
                                 dn +
                                         ((req == null) ? ""
                                                 : req.getRequestId().toString())));
 
-                throw new ELdapException(CMS.getUserMessage("CMS_LDAP_NO_MATCH_FOUND",
+                throw new DBException(CMS.getUserMessage("CMS_LDAP_NO_MATCH_FOUND",
                             "null entry"));
             }
+            return entry.getDN();
         } catch (LDAPException e) {
             if (e.getLDAPResultCode() == LDAPException.UNAVAILABLE) {
                 // need to intercept this because message from LDAP is
@@ -533,17 +529,17 @@ public class LdapEnhancedMap
                                     "entries in the directory " +
                                     "hierachy not exit.");
 
-                    throw new ELdapException(
+                    throw new DBException(
                             CMS.getUserMessage("CMS_LDAP_CREATE_ENTRY", dn), e1);
                 }
             } else {
                 logger.error(CMS.getLogMessage("PUBLISH_DN_MAP_EXCEPTION", dn, e.toString()));
-                throw new ELdapException(CMS.getUserMessage("CMS_LDAP_NO_MATCH_FOUND", e.toString()));
+                throw new DBException(CMS.getUserMessage("CMS_LDAP_NO_MATCH_FOUND", e.toString()));
             }
 
         } catch (EBaseException e) {
             logger.error(CMS.getLogMessage("PUBLISH_EXCEPTION_CAUGHT", e.toString()), e);
-            throw new ELdapException(CMS.getUserMessage("CMS_LDAP_NO_MATCH_FOUND", e.toString()));
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_NO_MATCH_FOUND", e.toString()));
         }
     }
 

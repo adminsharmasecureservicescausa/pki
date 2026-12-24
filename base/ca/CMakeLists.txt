@@ -5,8 +5,6 @@ add_subdirectory(${APP_SERVER})
 
 # build pki-ca
 javac(pki-ca-classes
-    DEPENDS
-        pki-certsrv-jar pki-cms-jar
     SOURCES
         src/main/java/*.java
     CLASSPATH
@@ -17,17 +15,32 @@ javac(pki-ca-classes
         ${COMMONS_IO_JAR}
         ${COMMONS_LANG3_JAR}
         ${COMMONS_NET_JAR}
-        ${JACKSON2_CORE_JAR} ${JACKSON2_DATABIND_JAR}
-        ${JACKSON2_ANNOTATIONS_JAR}
-        ${JSS_JAR} ${JSS_SYMKEY_JAR}
+        ${JACKSON_ANNOTATIONS_JAR}
+        ${JACKSON_CORE_JAR}
+        ${JACKSON_DATABIND_JAR}
+        ${TOMCAT_CATALINA_JAR}
+        ${JSS_JAR}
         ${LDAPJDK_JAR}
         ${SERVLET_JAR}
-        ${TOMCAT_CATALINA_JAR}
-        ${TOMCATJSS_JAR}
-        ${JAXRS_API_JAR} ${RESTEASY_JAXRS_JAR}
-        ${PKI_TOMCAT_JAR} ${PKI_CERTSRV_JAR} ${PKI_CMS_JAR}
+        ${JSS_TOMCAT_JAR}
+        ${JSS_TOMCAT_10_1_JAR}
+        ${JSS_TOMCAT_9_0_JAR}
+        ${JAXRS_API_JAR}
+        ${RESTEASY_JAXRS_JAR}
+        ${PKI_COMMON_JAR}
+        ${PKI_TOMCAT_JAR}
+        ${PKI_TOMCAT_IMPL_JAR}
+        ${PKI_SERVER_JAR}
     OUTPUT_DIR
         ${CMAKE_CURRENT_BINARY_DIR}/classes
+    DEPENDS
+        pki-server-jar
+)
+
+add_dependencies(java pki-ca-classes)
+
+set(PKI_CA_JAR ${CMAKE_BINARY_DIR}/dist/pki-ca.jar
+    CACHE INTERNAL "pki-ca.jar"
 )
 
 configure_file(
@@ -36,17 +49,19 @@ configure_file(
 )
 
 jar(pki-ca-jar
-    DEPENDS
-        pki-ca-classes
     CREATE
-        ${CMAKE_BINARY_DIR}/dist/pki-ca.jar
+        ${PKI_CA_JAR}
     OPTIONS
         m
     PARAMS
         ${CMAKE_CURRENT_BINARY_DIR}/MANIFEST.MF
     INPUT_DIR
         ${CMAKE_CURRENT_BINARY_DIR}/classes
+    DEPENDS
+        pki-ca-classes
 )
+
+add_dependencies(java pki-ca-jar)
 
 # Create links at /usr/share/pki/ca/webapps/ca/admin/console.
 # Create links in /usr/share/pki/ca/webapps/ca/WEB-INF/lib.
@@ -55,25 +70,32 @@ jar(pki-ca-jar
 add_custom_target(pki-ca-links ALL)
 
 add_custom_command(
-    TARGET pki-ca-links
+    TARGET pki-ca-links POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory webapp/admin
-    COMMAND ln -sf ${DATA_INSTALL_DIR}/server/webapps/pki/admin/console ${CMAKE_CURRENT_BINARY_DIR}/webapp/admin
+    COMMAND ln -sf ../../../../../../..${DATA_INSTALL_DIR}/server/webapps/pki/admin/console webapp/admin
     COMMAND ${CMAKE_COMMAND} -E make_directory webapp/lib
-    COMMAND ${CMAKE_COMMAND} -E create_symlink ${SLF4J_API_JAR} webapp/lib/slf4j-api.jar
-    COMMAND ${CMAKE_COMMAND} -E create_symlink ${SLF4J_JDK14_JAR} webapp/lib/slf4j-jdk14.jar
-    COMMAND ln -sf /usr/share/java/pki/pki-certsrv.jar ${CMAKE_CURRENT_BINARY_DIR}/webapp/lib/pki-certsrv.jar
-    COMMAND ln -sf /usr/share/java/pki/pki-cms.jar ${CMAKE_CURRENT_BINARY_DIR}/webapp/lib/pki-cms.jar
-    COMMAND ln -sf /usr/share/java/pki/pki-ca.jar ${CMAKE_CURRENT_BINARY_DIR}/webapp/lib/pki-ca.jar
+    COMMAND ln -sf ../../../../../lib/slf4j-api.jar webapp/lib/slf4j-api.jar
+    COMMAND ln -sf ../../../../../lib/slf4j-jdk14.jar webapp/lib/slf4j-jdk14.jar
+    COMMAND ln -sf ../../../../../../../..${JAVA_JAR_INSTALL_DIR}/pki/pki-server.jar webapp/lib/pki-server.jar
+    COMMAND ln -sf ../../../../../../../..${JAVA_JAR_INSTALL_DIR}/pki/pki-ca.jar webapp/lib/pki-ca.jar
 )
 
-install(
-    FILES
-        ${CMAKE_BINARY_DIR}/dist/pki-ca.jar
-    DESTINATION
-        ${JAVA_JAR_INSTALL_DIR}/pki
+if(WITH_APIV1)
+add_custom_command(
+    TARGET pki-ca-links POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory webapp/lib
+    COMMAND ln -sf ../../../../../server/common/lib/resteasy-servlet-initializer.jar webapp/lib/resteasy-servlet-initializer.jar
 )
+endif()
 
-set(PKI_CA_JAR ${CMAKE_BINARY_DIR}/dist/pki-ca.jar CACHE INTERNAL "pki-ca jar file")
+if(WITH_JAVA)
+    install(
+        FILES
+            ${PKI_CA_JAR}
+        DESTINATION
+            ${JAVA_JAR_INSTALL_DIR}/pki
+    )
+endif(WITH_JAVA)
 
 # install directories
 install(

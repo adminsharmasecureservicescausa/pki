@@ -5,14 +5,15 @@ import java.util.List;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
-import org.dogtagpki.cli.CommandCLI;
 
+import com.netscape.certsrv.client.PKIClient;
 import com.netscape.certsrv.key.KeyClient;
-import com.netscape.certsrv.key.KeyRequestResource;
+import com.netscape.certsrv.key.KeyParameters;
 import com.netscape.certsrv.key.KeyRequestResponse;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
-public class KRAKeyGenerateCLI extends CommandCLI {
+public class KRAKeyGenerateCLI extends SubsystemCommandCLI {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(KRAKeyGenerateCLI.class);
 
@@ -30,6 +31,9 @@ public class KRAKeyGenerateCLI extends CommandCLI {
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
+
         Option option = new Option(null, "key-algorithm", true,
                 "Algorithm to be used to create a key.\nValid values: AES, DES, DES3, RC2, RC4, DESede, RSA, DSA");
         option.setArgName("algorithm");
@@ -80,18 +84,18 @@ public class KRAKeyGenerateCLI extends CommandCLI {
 
         if (keySize == null) {
             switch (keyAlgorithm) {
-            case KeyRequestResource.DES3_ALGORITHM:
-            case KeyRequestResource.DESEDE_ALGORITHM:
+            case KeyParameters.DES3_ALGORITHM:
+            case KeyParameters.DESEDE_ALGORITHM:
                 keySize = "168";
                 break;
-            case KeyRequestResource.DES_ALGORITHM:
+            case KeyParameters.DES_ALGORITHM:
                 keySize = "56";
                 break;
-            case KeyRequestResource.RC4_ALGORITHM:
-            case KeyRequestResource.AES_ALGORITHM:
-            case KeyRequestResource.RC2_ALGORITHM:
-            case KeyRequestResource.RSA_ALGORITHM:
-            case KeyRequestResource.DSA_ALGORITHM:
+            case KeyParameters.RC4_ALGORITHM:
+            case KeyParameters.AES_ALGORITHM:
+            case KeyParameters.RC2_ALGORITHM:
+            case KeyParameters.RSA_ALGORITHM:
+            case KeyParameters.DSA_ALGORITHM:
                 throw new Exception("Key size must be specified for the algorithm used.");
             default:
                 throw new Exception("Algorithm not supported.");
@@ -114,21 +118,22 @@ public class KRAKeyGenerateCLI extends CommandCLI {
         MainCLI mainCLI = (MainCLI) getRoot();
         mainCLI.init();
 
-        KeyClient keyClient = keyCLI.getKeyClient();
+        PKIClient client = getPKIClient();
+        KeyClient keyClient = keyCLI.getKeyClient(client);
 
         KeyRequestResponse response = null;
         switch (keyAlgorithm) {
-        case KeyRequestResource.DES3_ALGORITHM:
-        case KeyRequestResource.DESEDE_ALGORITHM:
-        case KeyRequestResource.DES_ALGORITHM:
-        case KeyRequestResource.RC4_ALGORITHM:
-        case KeyRequestResource.AES_ALGORITHM:
-        case KeyRequestResource.RC2_ALGORITHM:
+        case KeyParameters.DES3_ALGORITHM:
+        case KeyParameters.DESEDE_ALGORITHM:
+        case KeyParameters.DES_ALGORITHM:
+        case KeyParameters.RC4_ALGORITHM:
+        case KeyParameters.AES_ALGORITHM:
+        case KeyParameters.RC2_ALGORITHM:
             response = keyClient.generateSymmetricKey(
                     clientKeyId, keyAlgorithm, size, usages, null, realm);
             break;
-        case KeyRequestResource.RSA_ALGORITHM:
-        case KeyRequestResource.DSA_ALGORITHM:
+        case KeyParameters.RSA_ALGORITHM:
+        case KeyParameters.DSA_ALGORITHM:
             response = keyClient.generateAsymmetricKey(
                     clientKeyId, keyAlgorithm, size, usages, null, realm);
             break;

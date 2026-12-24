@@ -24,65 +24,29 @@ import org.mozilla.jss.netscape.security.util.Utils;
 
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.SessionContext;
-import com.netscape.certsrv.evaluators.IAccessEvaluator;
+import com.netscape.certsrv.evaluators.AccessEvaluator;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.usrgrp.UGSubsystem;
 import com.netscape.cmscore.usrgrp.User;
 
 /**
  * A class represents a group acls evaluator.
- * <P>
- *
- * @version $Revision$, $Date$
  */
-public class GroupAccessEvaluator implements IAccessEvaluator {
+public class GroupAccessEvaluator extends AccessEvaluator {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(GroupAccessEvaluator.class);
-
-    private String mType = "group";
-    private UGSubsystem mUG = null;
-    private String mDescription = "group membership evaluator";
 
     /**
      * Class constructor.
      */
     public GroupAccessEvaluator() {
-
-        CMSEngine engine = CMS.getCMSEngine();
-        mUG = engine.getUGSubsystem();
-
-        if (mUG == null) {
-            logger.warn("GroupAccessEvaluator: " + CMS.getLogMessage("EVALUTOR_UG_NULL"));
-        }
+        this.type = "group";
+        this.description = "group membership evaluator";
     }
 
-    /**
-     * initialization. nothing for now.
-     */
     @Override
     public void init() {
         logger.debug("GroupAccessEvaluator: init");
-    }
-
-    /**
-     * gets the type name for this acl evaluator
-     *
-     * @return type for this acl evaluator: "group" or "at_group"
-     */
-    @Override
-    public String getType() {
-        return mType;
-    }
-
-    /**
-     * gets the description for this acl evaluator
-     *
-     * @return description for this acl evaluator
-     */
-    @Override
-    public String getDescription() {
-        return mDescription;
     }
 
     @Override
@@ -108,7 +72,9 @@ public class GroupAccessEvaluator implements IAccessEvaluator {
     @Override
     public boolean evaluate(AuthToken authToken, String type, String op, String value) {
 
-        if (type.equals(mType)) {
+        UGSubsystem ug = engine.getUGSubsystem();
+
+        if (type.equals(this.type)) {
             // should define "uid" at a common place
             String uid = null;
 
@@ -133,16 +99,16 @@ public class GroupAccessEvaluator implements IAccessEvaluator {
                 logger.debug("GroupAccessEvaluator: evaluate: no groups in authToken");
                 User id = null;
                 try {
-                    id = mUG.getUser(uid);
+                    id = ug.getUser(uid);
                 } catch (EBaseException e) {
                     logger.warn("GroupAccessEvaluator: " + e.getMessage(), e);
                     return false;
                 }
 
                 if (op.equals("=")) {
-                    return mUG.isMemberOf(id, Utils.stripQuotes(value));
+                    return ug.isMemberOf(id, Utils.stripQuotes(value));
                 } else if (op.equals("!=")) {
-                    return !(mUG.isMemberOf(id, Utils.stripQuotes(value)));
+                    return !(ug.isMemberOf(id, Utils.stripQuotes(value)));
                 }
             }
         }
@@ -163,20 +129,18 @@ public class GroupAccessEvaluator implements IAccessEvaluator {
     @Override
     public boolean evaluate(String type, String op, String value) {
 
+        UGSubsystem ug = engine.getUGSubsystem();
         SessionContext mSC = SessionContext.getContext();
 
-        if (type.equals(mType)) {
+        if (type.equals(this.type)) {
             User id = (User) mSC.get(SessionContext.USER);
 
             if (id == null) {
                 logger.warn("GroupAccessEvaluator: " + CMS.getLogMessage("EVALUTOR_UID_NULL"));
                 return false;
             }
-            if (op.equals("="))
-                return mUG.isMemberOf(id, Utils.stripQuotes(value));
-            else
-                return !(mUG.isMemberOf(id, Utils.stripQuotes(value)));
-
+            boolean isMemberOfGroup = ug.isMemberOf(id, Utils.stripQuotes(value));
+            return op.equals("=") ? isMemberOfGroup : !isMemberOfGroup;
         }
 
         return false;

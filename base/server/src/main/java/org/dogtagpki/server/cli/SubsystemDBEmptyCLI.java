@@ -9,12 +9,12 @@ import java.io.BufferedReader;
 import java.io.InputStreamReader;
 
 import org.apache.commons.cli.CommandLine;
-import org.apache.commons.cli.Option;
 import org.dogtagpki.cli.CLI;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.netscape.cms.servlet.csadmin.LDAPConfigurator;
+import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.apps.EngineConfig;
 import com.netscape.cmscore.ldapconn.LDAPConfig;
 import com.netscape.cmscore.ldapconn.LDAPConnectionConfig;
@@ -23,13 +23,13 @@ import com.netscape.cmscore.ldapconn.LdapBoundConnection;
 import com.netscape.cmscore.ldapconn.LdapConnInfo;
 import com.netscape.cmscore.ldapconn.PKISocketConfig;
 import com.netscape.cmscore.ldapconn.PKISocketFactory;
-import com.netscape.cmsutil.password.IPasswordStore;
+import com.netscape.cmsutil.password.PasswordStore;
 import com.netscape.cmsutil.password.PasswordStoreConfig;
 
 /**
  * @author Endi S. Dewata
  */
-public class SubsystemDBEmptyCLI extends SubsystemCLI {
+public class SubsystemDBEmptyCLI extends ServerCommandCLI {
 
     public static Logger logger = LoggerFactory.getLogger(SubsystemDBEmptyCLI.class);
 
@@ -40,19 +40,9 @@ public class SubsystemDBEmptyCLI extends SubsystemCLI {
     @Override
     public void createOptions() {
 
-        Option option = new Option("d", true, "NSS database location");
-        option.setArgName("database");
-        options.addOption(option);
-
-        option = new Option("f", true, "NSS database password configuration");
-        option.setArgName("password config");
-        options.addOption(option);
+        super.createOptions();
 
         options.addOption(null, "force", false, "Force");
-
-        options.addOption("v", "verbose", false, "Run in verbose mode.");
-        options.addOption(null, "debug", false, "Run in debug mode.");
-        options.addOption(null, "help", false, "Show help message.");
     }
 
     @Override
@@ -83,7 +73,7 @@ public class SubsystemDBEmptyCLI extends SubsystemCLI {
         }
 
         PasswordStoreConfig psc = cs.getPasswordStoreConfig();
-        IPasswordStore passwordStore = IPasswordStore.create(psc);
+        PasswordStore passwordStore = CMS.createPasswordStore(psc);
 
         LDAPConnectionConfig connConfig = ldapConfig.getConnectionConfig();
 
@@ -92,11 +82,10 @@ public class SubsystemDBEmptyCLI extends SubsystemCLI {
 
         PKISocketConfig socketConfig = cs.getSocketConfig();
 
-        PKISocketFactory socketFactory;
+        PKISocketFactory socketFactory = new PKISocketFactory();
+        socketFactory.setSecure(connInfo.getSecure());
         if (authInfo.getAuthType() == LdapAuthInfo.LDAP_AUTHTYPE_SSLCLIENTAUTH) {
-            socketFactory = new PKISocketFactory(authInfo.getClientCertNickname());
-        } else {
-            socketFactory = new PKISocketFactory(connInfo.getSecure());
+            socketFactory.setClientCertNickname(authInfo.getClientCertNickname());
         }
         socketFactory.init(socketConfig);
 

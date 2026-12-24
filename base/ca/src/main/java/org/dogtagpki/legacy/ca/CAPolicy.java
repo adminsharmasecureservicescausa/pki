@@ -18,15 +18,14 @@
 package org.dogtagpki.legacy.ca;
 
 import org.dogtagpki.legacy.core.policy.GenericPolicyProcessor;
-import org.dogtagpki.legacy.policy.IPolicyProcessor;
+import org.dogtagpki.legacy.policy.PolicyProcessor;
 import org.dogtagpki.server.ca.CAEngine;
 
 import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.request.IPolicy;
+import com.netscape.certsrv.request.Policy;
 import com.netscape.certsrv.request.PolicyResult;
 import com.netscape.cms.profile.common.Profile;
-import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.profile.ProfileSubsystem;
 import com.netscape.cmscore.request.Request;
 
@@ -40,11 +39,11 @@ import com.netscape.cmscore.request.Request;
  *
  * @version $Revision$, $Date$
  */
-public class CAPolicy implements IPolicy {
+public class CAPolicy extends Policy {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CAPolicy.class);
 
-    ConfigStore mConfig;
+    CAPolicyConfig mConfig;
     CertificateAuthority mCA = null;
 
     public static String PROP_PROCESSOR =
@@ -63,11 +62,11 @@ public class CAPolicy implements IPolicy {
      * Retrieves the policy processor of this certificate authority.
      * @return CA's policy processor
      */
-    public IPolicyProcessor getPolicyProcessor() {
+    public PolicyProcessor getPolicyProcessor() {
         return mPolicies;
     }
 
-    public void init(CertificateAuthority owner, ConfigStore config) throws EBaseException {
+    public void init(CertificateAuthority owner, CAPolicyConfig config) throws EBaseException {
         mCA = owner;
         mConfig = config;
 
@@ -75,8 +74,11 @@ public class CAPolicy implements IPolicy {
         config.getString(PROP_PROCESSOR, PR_TYPE_CLASSIC);
 
         logger.debug("selected policy processor = " + processorType);
+
         if (processorType.equals(PR_TYPE_CLASSIC)) {
             mPolicies = new GenericPolicyProcessor();
+            mPolicies.setCMSEngine(owner.getCMSEngine());
+
         } else {
             throw new EBaseException("Unknown policy processor type (" +
                     processorType + ")");
@@ -87,11 +89,7 @@ public class CAPolicy implements IPolicy {
 
     public boolean isProfileRequest(Request request) {
         String profileId = request.getExtDataInString(Request.PROFILE_ID);
-
-        if (profileId == null || profileId.equals(""))
-            return false;
-        else
-            return true;
+        return profileId != null && !profileId.equals("");
     }
 
     /**

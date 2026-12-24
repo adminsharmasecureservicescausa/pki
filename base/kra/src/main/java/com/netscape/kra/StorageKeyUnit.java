@@ -51,7 +51,6 @@ import org.mozilla.jss.crypto.PBEAlgorithm;
 import org.mozilla.jss.crypto.PBEKeyGenParams;
 import org.mozilla.jss.crypto.PrivateKey;
 import org.mozilla.jss.crypto.SymmetricKey;
-import org.mozilla.jss.crypto.TokenCertificate;
 import org.mozilla.jss.crypto.TokenException;
 import org.mozilla.jss.crypto.X509Certificate;
 import org.mozilla.jss.netscape.security.util.DerInputStream;
@@ -59,6 +58,7 @@ import org.mozilla.jss.netscape.security.util.DerOutputStream;
 import org.mozilla.jss.netscape.security.util.DerValue;
 import org.mozilla.jss.netscape.security.util.Utils;
 import org.mozilla.jss.netscape.security.util.WrappingParams;
+import org.mozilla.jss.pkcs11.PK11Cert;
 import org.mozilla.jss.util.Password;
 
 import com.netscape.certsrv.base.EBaseException;
@@ -66,7 +66,6 @@ import com.netscape.certsrv.kra.EKRAException;
 import com.netscape.certsrv.kra.IJoinShares;
 import com.netscape.certsrv.kra.IShare;
 import com.netscape.certsrv.security.Credential;
-import com.netscape.certsrv.security.IStorageKeyUnit;
 import com.netscape.cms.servlet.key.KeyRecordParser;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ConfigStore;
@@ -79,9 +78,8 @@ import com.netscape.cmsutil.crypto.CryptoUtil;
  * should be built on JSS/HCL.
  *
  * @author thomask
- * @version $Revision$, $Date$
  */
-public class StorageKeyUnit extends EncryptionUnit implements IStorageKeyUnit {
+public class StorageKeyUnit extends EncryptionUnit {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(StorageKeyUnit.class);
     private ConfigStore mConfig;
@@ -133,7 +131,9 @@ public class StorageKeyUnit extends EncryptionUnit implements IStorageKeyUnit {
         throw new EBaseException(CMS.getUserMessage("CMS_INVALID_OPERATION"));
     }
 
-    @Override
+    /**
+     * Get the wrapping parameters for this storage unit
+     */
     public WrappingParams getWrappingParams(boolean encrypt) throws Exception {
         String choice = null;
         try {
@@ -153,12 +153,22 @@ public class StorageKeyUnit extends EncryptionUnit implements IStorageKeyUnit {
         WrappingParams params = new WrappingParams();
         params.setSkType(config.getString(KeyRecordParser.OUT_SK_TYPE));
         params.setSkLength(config.getInteger(KeyRecordParser.OUT_SK_LENGTH, 0));
-        String keyWrapAlg = config.getString(KeyRecordParser.OUT_SK_WRAP_ALGORITHM);
-        if("RSA".equals(keyWrapAlg) && useOAEPKeyWrap == true) {
-            keyWrapAlg = "RSAES-OAEP";
+
+        // sessionKeyWrapAlgorithm is optional (not used for ML-KEM)
+        String keyWrapAlg = config.getString(KeyRecordParser.OUT_SK_WRAP_ALGORITHM, null);
+        if (keyWrapAlg != null) {
+            if("RSA".equals(keyWrapAlg) && useOAEPKeyWrap == true) {
+                keyWrapAlg = "RSAES-OAEP";
+            }
+            params.setSkWrapAlgorithm(keyWrapAlg);
         }
-        params.setSkWrapAlgorithm(keyWrapAlg);
-        params.setSkKeyGenAlgorithm(config.getString(KeyRecordParser.OUT_SK_KEYGEN_ALGORITHM));
+
+        // sessionKeyKeyGenAlgorithm is optional (not used for ML-KEM)
+        String keyGenAlg = config.getString(KeyRecordParser.OUT_SK_KEYGEN_ALGORITHM, null);
+        if (keyGenAlg != null) {
+            params.setSkKeyGenAlgorithm(keyGenAlg);
+        }
+
         params.setPayloadWrapAlgorithm(config.getString(KeyRecordParser.OUT_PL_WRAP_ALGORITHM));
 
         if (config.getString(KeyRecordParser.OUT_PL_ENCRYPTION_OID, null) != null) {
@@ -242,7 +252,7 @@ public class StorageKeyUnit extends EncryptionUnit implements IStorageKeyUnit {
         KRAEngineConfig kraCfg = null;
         kraCfg  = engine.getConfig();
 
-        useOAEPKeyWrap = kraCfg.getBoolean("keyWrap.useOAEP",false);
+        useOAEPKeyWrap = kraCfg.getUseOAEPKeyWrap();
         logger.debug("StorageKeyUnit.init: keyWrap.useOAEP" + useOAEPKeyWrap);
         try {
             mManager = CryptoManager.getInstance();
@@ -299,9 +309,8 @@ public class StorageKeyUnit extends EncryptionUnit implements IStorageKeyUnit {
                     if (mCert == null) {
                         logger.error("Storage Cert could not be initialized. No cert in token matched kra-cert file");
                         throw new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_ERROR", "mCert == null"));
-                    } else {
-                        logger.info("Using Storage Cert " + mCert.getSubjectDN());
                     }
+                    logger.info("Using Storage Cert " + mCert.getSubjectDN());
 
                 } catch (CertificateEncodingException e) {
                     logger.error("Error encoding cert: " + e.getMessage(), e);
@@ -562,7 +571,7 @@ public class StorageKeyUnit extends EncryptionUnit implements IStorageKeyUnit {
 
                 for (int i = 0; i < pk.length; i++) {
                     if (arraysEqual(pk[i].getUniqueID(),
-                            ((TokenCertificate) mCert).getUniqueID())) {
+                            ((PK11Cert) mCert).getUniqueID())) {
                         mPrivateKey = pk[i];
                     }
                 }
@@ -588,9 +597,11 @@ public class StorageKeyUnit extends EncryptionUnit implements IStorageKeyUnit {
     }
 
     /**
-     * Logins to this token.
+     * Logins to this unit.
+     *
+     * @param creds agent's credentials
+     * @exception EBaseException failed to login
      */
-    @Override
     public void login(Credential creds[])
             throws EBaseException {
         String pwd = constructPassword(creds);
@@ -617,9 +628,10 @@ public class StorageKeyUnit extends EncryptionUnit implements IStorageKeyUnit {
     }
 
     /**
-     * Returns a list of recovery agent identifiers.
+     * Retrieves a list of agents in this unit.
+     *
+     * @return a list of string-based agent identifiers
      */
-    @Override
     public Enumeration<String> getAgentIdentifiers() {
         Vector<String> v = new Vector<>();
 
@@ -640,8 +652,13 @@ public class StorageKeyUnit extends EncryptionUnit implements IStorageKeyUnit {
 
     /**
      * Changes agent password.
+     *
+     * @param id agent id
+     * @param oldpwd old password
+     * @param newpwd new password
+     * @return true if operation successful
+     * @exception EBaseException failed to change password
      */
-    @Override
     public boolean changeAgentPassword(String id, String oldpwd,
             String newpwd) throws EBaseException {
 
@@ -676,9 +693,15 @@ public class StorageKeyUnit extends EncryptionUnit implements IStorageKeyUnit {
     }
 
     /**
-     * Changes the m out of n recovery schema.
+     * Changes M-N recovery scheme.
+     *
+     * @param new_n total number of agents
+     * @param new_m required number of agents for recovery operation
+     * @param oldcreds all old credentials
+     * @param newcreds all new credentials
+     * @return true if operation successful
+     * @exception EBaseException failed to change schema
      */
-    @Override
     public boolean changeAgentMN(int new_n, int new_m,
             Credential oldcreds[],
             Credential newcreds[])
@@ -748,23 +771,29 @@ public class StorageKeyUnit extends EncryptionUnit implements IStorageKeyUnit {
     }
 
     /**
-     * Returns number of recovery agents.
+     * Retrieves total number of recovery agents.
+     *
+     * @return total number of recovery agents
      */
-    @Override
     public int getNoOfAgents() throws EBaseException {
         return mStorageConfig.getInteger(PROP_N);
     }
 
     /**
-     * Returns number of recovery agents required for
-     * recovery operation.
+     * Retrieves number of recovery agents required to
+     * perform recovery operation.
+     *
+     * @return required number of recovery agents for recovery operation
      */
-    @Override
     public int getNoOfRequiredAgents() throws EBaseException {
         return mStorageConfig.getInteger(PROP_M);
     }
 
-    @Override
+    /**
+     * Sets the numer of required recovery agents
+     *
+     * @param number number of required agents
+     */
     public void setNoOfRequiredAgents(int number) {
         mStorageConfig.putInteger(PROP_M, number);
     }
@@ -806,21 +835,20 @@ public class StorageKeyUnit extends EncryptionUnit implements IStorageKeyUnit {
     @Override
     public PrivateKey getPrivateKey() {
 
-        if (!mKeySplitting) {
-            try {
-                PrivateKey pk[] = getToken().getCryptoStore().getPrivateKeys();
-                for (int i = 0; i < pk.length; i++) {
-                    if (arraysEqual(pk[i].getUniqueID(),
-                            ((TokenCertificate) mCert).getUniqueID())) {
-                        return pk[i];
-                    }
-                }
-            } catch (TokenException e) {
-            }
-            return null;
-        } else {
+        if (mKeySplitting) {
             return mPrivateKey;
         }
+        try {
+            PrivateKey pk[] = getToken().getCryptoStore().getPrivateKeys();
+            for (int i = 0; i < pk.length; i++) {
+                if (arraysEqual(pk[i].getUniqueID(),
+                        ((PK11Cert) mCert).getUniqueID())) {
+                    return pk[i];
+                }
+            }
+        } catch (TokenException e) {
+        }
+        return null;
     }
 
     @Override
@@ -896,11 +924,7 @@ public class StorageKeyUnit extends EncryptionUnit implements IStorageKeyUnit {
     }
 
     public static boolean verifyShare(byte share[]) {
-        if (share[0] == 0 && share[1] == 0) {
-            return true;
-        } else {
-            return false;
-        }
+        return share[0] == 0 && share[1] == 0;
     }
 
     public static byte[] postVerify(byte share[]) {
@@ -933,9 +957,8 @@ public class StorageKeyUnit extends EncryptionUnit implements IStorageKeyUnit {
                         pwd);
                 if (data == null) {
                     throw new EBaseException(CMS.getUserMessage("CMS_AUTHENTICATION_INVALID_CREDENTIAL"));
-                } else {
-                    jssSubsystem.obscureBytes(data);
                 }
+                jssSubsystem.obscureBytes(data);
                 return;
             }
         }
@@ -1116,21 +1139,64 @@ public class StorageKeyUnit extends EncryptionUnit implements IStorageKeyUnit {
      * Methods to encrypt and store secrets in the database
      ***************************************************************************************/
 
-    @Override
+    /**
+     * Encrypts the internal private key (private key to the KRA's
+     * internal storage).
+     *
+     * @param priKey user's private key (key to be archived)
+     * @param params wrapping parameters
+     * @return encrypted data
+     * @exception EBaseException failed to encrypt
+     */
     public byte[] encryptInternalPrivate(byte priKey[], WrappingParams params) throws Exception {
         try (DerOutputStream out = new DerOutputStream()) {
             logger.debug("StorageKeyUnit.encryptInternalPrivate");
             CryptoToken internalToken = getInternalToken();
 
-            // (1) generate session key
-            SymmetricKey sk = CryptoUtil.generateKey(
-                    internalToken,
-                    params.getSkKeyGenAlgorithm(),
-                    params.getSkLength(),
-                    null,
-                    false);
+            PublicKey storagePubKey = getPublicKey();
+            String storageAlg = storagePubKey.getAlgorithm();
 
-            // (2) wrap private key with session key
+            SymmetricKey sk;
+            byte[] session;
+
+            // Check if storage cert is ML-KEM (PQC)
+            if (CryptoUtil.isAlgorithmMLKEM(storageAlg)) {
+                logger.debug("StorageKeyUnit.encryptInternalPrivate: Using ML-KEM storage cert");
+
+                // ML-KEM requires the public key to be imported as a
+                // PKCS#11 object on the token for PK11_Encapsulate
+                internalToken.importPublicKey(storagePubKey, false);
+
+                // (1) ML-KEM encapsulation to generate shared secret
+                CryptoUtil.KEMEncapsulation kemResult = CryptoUtil.encapsulateMLKEM(
+                        storagePubKey,
+                        params.getSkLength());
+
+                sk = kemResult.sharedSecret;
+                session = kemResult.ciphertext;
+
+                logger.debug("StorageKeyUnit.encryptInternalPrivate: ML-KEM encapsulation complete");
+
+            } else {
+                // (1) RSA/EC: generate session key
+                logger.debug("StorageKeyUnit.encryptInternalPrivate: Using RSA/EC storage cert");
+
+                sk = CryptoUtil.generateKey(
+                        internalToken,
+                        params.getSkKeyGenAlgorithm(),
+                        params.getSkLength(),
+                        null,
+                        false);
+
+                // (3) wrap session with storage public
+                session = CryptoUtil.wrapUsingPublicKey(
+                        internalToken,
+                        storagePubKey,
+                        sk,
+                        params.getSkWrapAlgorithm());
+            }
+
+            // (2) wrap private key with session key (or shared secret for ML-KEM)
             byte[] pri = CryptoUtil.encryptUsingSymmetricKey(
                     internalToken,
                     sk,
@@ -1138,17 +1204,11 @@ public class StorageKeyUnit extends EncryptionUnit implements IStorageKeyUnit {
                     params.getPayloadEncryptionAlgorithm(),
                     params.getPayloadEncryptionIV());
 
-            // (3) wrap session with storage public
-            byte[] session = CryptoUtil.wrapUsingPublicKey(
-                    internalToken,
-                    getPublicKey(),
-                    sk,
-                    params.getSkWrapAlgorithm());
-
             // use MY own structure for now:
             // SEQUENCE {
-            //     encryptedSession OCTET STRING,
-            //     encryptedPrivate OCTET STRING
+            //     encryptedSession OCTET STRING,  // RSA/EC: wrapped session key
+            //                                     // ML-KEM: KEM ciphertext
+            //     encryptedPrivate OCTET STRING   // Private key wrapped with session key/shared secret
             // }
 
             DerOutputStream tmp = new DerOutputStream();
@@ -1161,12 +1221,28 @@ public class StorageKeyUnit extends EncryptionUnit implements IStorageKeyUnit {
         }
     }
 
-    @Override
+    /**
+     * Wraps data. The given key will be wrapped by the
+     * private key in this unit.
+     *
+     * @param privKey private key to be wrapped
+     * @param params wrapping parameters
+     * @return wrapped data
+     * @exception EBaseException failed to wrap
+     */
     public byte[] wrap(PrivateKey privKey, WrappingParams params) throws Exception {
         return _wrap(privKey,null, params);
     }
 
-    @Override
+    /**
+     * Wraps data. The given key will be wrapped by the
+     * private key in this unit.
+     *
+     * @param symmKey symmetric key to be wrapped
+     * @param params wrapping parameters
+     * @return wrapped data
+     * @exception EBaseException failed to wrap
+     */
     public byte[] wrap(SymmetricKey symmKey, WrappingParams params) throws Exception {
         return _wrap(null,symmKey, params);
     }
@@ -1183,21 +1259,57 @@ public class StorageKeyUnit extends EncryptionUnit implements IStorageKeyUnit {
             logger.debug("StorageKeyUnit.wrap interal.");
             CryptoToken token = getToken();
 
-            SymmetricKey.Usage usages[] = new SymmetricKey.Usage[2];
-            usages[0] = SymmetricKey.Usage.WRAP;
-            usages[1] = SymmetricKey.Usage.UNWRAP;
+            PublicKey storagePubKey = getPublicKey();
+            String storageAlg = storagePubKey.getAlgorithm();
 
-            // (1) generate session key
-            SymmetricKey sk = CryptoUtil.generateKey(
-                    token,
-                    params.getSkKeyGenAlgorithm(),
-                    params.getSkLength(),
-                    usages,
-                    true);
+            SymmetricKey sk;
+            byte[] session;
 
-            // (2) wrap private key with session key
-            // KeyWrapper wrapper = internalToken.getKeyWrapper(
+            // Check if storage cert is ML-KEM (PQC)
+            if (CryptoUtil.isAlgorithmMLKEM(storageAlg)) {
+                logger.debug("StorageKeyUnit:wrap() Using ML-KEM storage cert");
 
+                // ML-KEM requires the public key to be imported as a
+                // PKCS#11 object on the token for PK11_Encapsulate
+                token.importPublicKey(storagePubKey, false);
+
+                // (1) ML-KEM encapsulation to generate shared secret
+                CryptoUtil.KEMEncapsulation kemResult = CryptoUtil.encapsulateMLKEM(
+                        storagePubKey,
+                        params.getSkLength());
+
+                sk = kemResult.sharedSecret;
+                session = kemResult.ciphertext;
+
+                logger.debug("StorageKeyUnit:wrap() ML-KEM encapsulation complete - ciphertext size: "
+                        + session.length + " bytes");
+
+            } else {
+                // (1) RSA/EC: generate session key
+                logger.debug("StorageKeyUnit:wrap() Using RSA/EC storage cert");
+
+                SymmetricKey.Usage usages[] = new SymmetricKey.Usage[2];
+                usages[0] = SymmetricKey.Usage.WRAP;
+                usages[1] = SymmetricKey.Usage.UNWRAP;
+
+                sk = CryptoUtil.generateKey(
+                        token,
+                        params.getSkKeyGenAlgorithm(),
+                        params.getSkLength(),
+                        usages,
+                        true);
+
+                // (3) wrap session key with storage public key
+                session = CryptoUtil.wrapUsingPublicKey(
+                        token,
+                        storagePubKey,
+                        sk,
+                        params.getSkWrapAlgorithm());
+
+                logger.debug("StorageKeyUnit:wrap() session key wrapped");
+            }
+
+            // (2) wrap private key with session key (or shared secret for ML-KEM)
             byte pri[] = null;
 
             if (priKey != null) {
@@ -1218,17 +1330,11 @@ public class StorageKeyUnit extends EncryptionUnit implements IStorageKeyUnit {
 
             logger.debug("StorageKeyUnit:wrap() privKey wrapped");
 
-            byte[] session = CryptoUtil.wrapUsingPublicKey(
-                    token,
-                    getPublicKey(),
-                    sk,
-                    params.getSkWrapAlgorithm());
-            logger.debug("StorageKeyUnit:wrap() session key wrapped");
-
             // use MY own structure for now:
             // SEQUENCE {
-            //     encryptedSession OCTET STRING,
-            //     encryptedPrivate OCTET STRING
+            //     encryptedSession OCTET STRING,  // RSA/EC: wrapped session key
+            //                                     // ML-KEM: KEM ciphertext
+            //     encryptedPrivate OCTET STRING   // User private key wrapped with session key/shared secret
             // }
 
             DerOutputStream tmp = new DerOutputStream();
@@ -1245,7 +1351,15 @@ public class StorageKeyUnit extends EncryptionUnit implements IStorageKeyUnit {
      * Methods to decrypt and retrieve secrets from the database
      ***************************************************************************************/
 
-    @Override
+    /**
+     * Decrypts the internal private key (private key from the KRA's
+     * internal storage).
+     *
+     * @param wrappedPrivateData unwrapped private key data (key to be recovered)
+     * @param params - wrapping parameters
+     * @return raw private key
+     * @throws Exception
+     */
     public byte[] decryptInternalPrivate(byte wrappedKeyData[], WrappingParams params)
             throws Exception {
         logger.debug("StorageKeyUnit.decryptInternalPrivate");
@@ -1272,9 +1386,23 @@ public class StorageKeyUnit extends EncryptionUnit implements IStorageKeyUnit {
                 params.getPayloadEncryptionAlgorithm());
     }
 
-    @Override
+    /**
+     * Unwraps symmetric key data. This method rebuilds the symmetric key by
+     * unwrapping the private data blob.
+     *
+     * @param wrappedKeyData symmetric key data wrapped up with session key
+     * @return Symmetric key object
+     * @exception Exception failed to unwrap
+     */
     public SymmetricKey unwrap(byte wrappedKeyData[], SymmetricKey.Type algorithm, int keySize,
             WrappingParams params) throws Exception {
+        // SEQUENCE structure (same for RSA/EC and ML-KEM):
+        // SEQUENCE {
+        //     encryptedSession OCTET STRING,  // RSA/EC: wrapped session key
+        //                                     // ML-KEM: KEM ciphertext
+        //     encryptedPrivate OCTET STRING   // User symmetric key wrapped with session key/shared secret
+        // }
+
         DerValue val = new DerValue(wrappedKeyData);
         // val.tag == DerValue.tag_Sequence
         DerInputStream in = val.data;
@@ -1284,10 +1412,32 @@ public class StorageKeyUnit extends EncryptionUnit implements IStorageKeyUnit {
         byte pri[] = dPri.getOctetString();
 
         CryptoToken token = getToken();
-        // (1) unwrap the session key
-        SymmetricKey sk = unwrap_session_key(token, session, SymmetricKey.Usage.UNWRAP, params);
+        PublicKey storagePubKey = getPublicKey();
+        String storageAlg = storagePubKey.getAlgorithm();
 
-        // (2) unwrap the session-wrapped-symmetric key
+        SymmetricKey sk;
+
+        // Check if storage cert is ML-KEM (PQC)
+        if (CryptoUtil.isAlgorithmMLKEM(storageAlg)) {
+            logger.debug("StorageKeyUnit:unwrap() Using ML-KEM storage cert for symmetric key");
+
+            // (1) ML-KEM decapsulation to recover shared secret
+            PrivateKey storagePrivKey = getPrivateKey();
+            sk = CryptoUtil.decapsulateMLKEM(
+                    storagePrivKey,
+                    session,
+                    params.getSkLength());
+
+            logger.debug("StorageKeyUnit:unwrap() ML-KEM decapsulation complete - recovered shared secret");
+
+        } else {
+            // (1) RSA/EC: unwrap the session key
+            logger.debug("StorageKeyUnit:unwrap() Using RSA/EC storage cert for symmetric key");
+            sk = unwrap_session_key(token, session, SymmetricKey.Usage.UNWRAP, params);
+            logger.debug("StorageKeyUnit:unwrap() session key unwrapped");
+        }
+
+        // (2) unwrap the session-wrapped-symmetric key (same for both RSA/EC and ML-KEM)
         return CryptoUtil.unwrap(
                 token,
                 algorithm,
@@ -1299,9 +1449,26 @@ public class StorageKeyUnit extends EncryptionUnit implements IStorageKeyUnit {
                 params.getPayloadWrappingIV());
     }
 
-    @Override
+    /**
+     * Unwraps data. This method rebuilds the private key by
+     * unwrapping the private key data.
+     *
+     * @param wrappedKeyData private key data
+     * @param pubKey public key object
+     * @param temporary - temporary key?
+     * @param params - wrapping parameters
+     * @return private key object
+     * @throws Exception
+     */
     public PrivateKey unwrap(byte wrappedKeyData[], PublicKey pubKey, boolean temporary, WrappingParams params)
             throws Exception {
+        // SEQUENCE structure (same for RSA/EC and ML-KEM):
+        // SEQUENCE {
+        //     encryptedSession OCTET STRING,  // RSA/EC: wrapped session key
+        //                                     // ML-KEM: KEM ciphertext
+        //     encryptedPrivate OCTET STRING   // User private key wrapped with session key/shared secret
+        // }
+
         DerValue val = new DerValue(wrappedKeyData);
         // val.tag == DerValue.tag_Sequence
         DerInputStream in = val.data;
@@ -1311,10 +1478,32 @@ public class StorageKeyUnit extends EncryptionUnit implements IStorageKeyUnit {
         byte pri[] = dPri.getOctetString();
 
         CryptoToken token = getToken();
-        // (1) unwrap the session key
-        SymmetricKey sk = unwrap_session_key(token, session, SymmetricKey.Usage.UNWRAP, params);
+        PublicKey storagePubKey = getPublicKey();
+        String storageAlg = storagePubKey.getAlgorithm();
 
-        // (2) unwrap the private key
+        SymmetricKey sk;
+
+        // Check if storage cert is ML-KEM (PQC)
+        if (CryptoUtil.isAlgorithmMLKEM(storageAlg)) {
+            logger.debug("StorageKeyUnit:unwrap() Using ML-KEM storage cert");
+
+            // (1) ML-KEM decapsulation to recover shared secret
+            PrivateKey storagePrivKey = getPrivateKey();
+            sk = CryptoUtil.decapsulateMLKEM(
+                    storagePrivKey,
+                    session,
+                    params.getSkLength());
+
+            logger.debug("StorageKeyUnit:unwrap() ML-KEM decapsulation complete - recovered shared secret");
+
+        } else {
+            // (1) RSA/EC: unwrap the session key
+            logger.debug("StorageKeyUnit:unwrap() Using RSA/EC storage cert");
+            sk = unwrap_session_key(token, session, SymmetricKey.Usage.UNWRAP, params);
+            logger.debug("StorageKeyUnit:unwrap() session key unwrapped");
+        }
+
+        // (2) unwrap the user private key (same for both RSA/EC and ML-KEM)
         return CryptoUtil.unwrap(
                 token,
                 pubKey,

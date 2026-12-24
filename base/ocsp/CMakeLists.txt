@@ -5,8 +5,6 @@ add_subdirectory(${APP_SERVER})
 
 # build pki-ocsp
 javac(pki-ocsp-classes
-    DEPENDS
-        pki-certsrv-jar pki-cms-jar
     SOURCES
         src/main/java/*.java
     CLASSPATH
@@ -16,12 +14,22 @@ javac(pki-ocsp-classes
         ${COMMONS_IO_JAR}
         ${SERVLET_JAR}
         ${JAXRS_API_JAR}
-        ${JSS_JAR} ${JSS_SYMKEY_JAR}
+        ${JSS_JAR}
+        ${JSS_TOMCAT_JAR}
+        ${JSS_TOMCAT_9_0_JAR}
         ${LDAPJDK_JAR}
-        ${TOMCATJSS_JAR}
-        ${PKI_CERTSRV_JAR} ${PKI_CMS_JAR}
+        ${PKI_COMMON_JAR}
+        ${PKI_SERVER_JAR}
     OUTPUT_DIR
         ${CMAKE_CURRENT_BINARY_DIR}/classes
+    DEPENDS
+        pki-server-jar
+)
+
+add_dependencies(java pki-ocsp-classes)
+
+set(PKI_OCSP_JAR ${CMAKE_BINARY_DIR}/dist/pki-ocsp.jar
+    CACHE INTERNAL "pki-ocsp.jar"
 )
 
 configure_file(
@@ -30,17 +38,19 @@ configure_file(
 )
 
 jar(pki-ocsp-jar
-    DEPENDS
-        pki-ocsp-classes
     CREATE
-        ${CMAKE_BINARY_DIR}/dist/pki-ocsp.jar
+        ${PKI_OCSP_JAR}
     OPTIONS
         m
     PARAMS
         ${CMAKE_CURRENT_BINARY_DIR}/MANIFEST.MF
     INPUT_DIR
         ${CMAKE_CURRENT_BINARY_DIR}/classes
+    DEPENDS
+        pki-ocsp-classes
 )
+
+add_dependencies(java pki-ocsp-jar)
 
 # Create links at /usr/share/pki/ocsp/webapps/ocsp/admin/console.
 # Create links in /usr/share/pki/ocsp/webapps/ocsp/WEB-INF/lib.
@@ -50,27 +60,45 @@ add_custom_target(pki-ocsp-links ALL
     COMMENT "Creating links for OCSP")
 
 add_custom_command(
-    TARGET pki-ocsp-links
+    TARGET pki-ocsp-links POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory webapp/admin
-    COMMAND ln -sf ${DATA_INSTALL_DIR}/server/webapps/pki/admin/console ${CMAKE_CURRENT_BINARY_DIR}/webapp/admin
+    COMMAND ln -sf ../../../../../../..${DATA_INSTALL_DIR}/server/webapps/pki/admin/console webapp/admin
     COMMAND ${CMAKE_COMMAND} -E make_directory webapp/lib
-    COMMAND ${CMAKE_COMMAND} -E create_symlink ${SLF4J_API_JAR} webapp/lib/slf4j-api.jar
-    COMMAND ${CMAKE_COMMAND} -E create_symlink ${SLF4J_JDK14_JAR} webapp/lib/slf4j-jdk14.jar
-    COMMAND ln -sf /usr/share/java/pki/pki-certsrv.jar ${CMAKE_CURRENT_BINARY_DIR}/webapp/lib/pki-certsrv.jar
-    COMMAND ln -sf /usr/share/java/pki/pki-cms.jar ${CMAKE_CURRENT_BINARY_DIR}/webapp/lib/pki-cms.jar
-    COMMAND ln -sf /usr/share/java/pki/pki-ocsp.jar ${CMAKE_CURRENT_BINARY_DIR}/webapp/lib/pki-ocsp.jar
+    COMMAND ln -sf ../../../../../lib/slf4j-api.jar webapp/lib/slf4j-api.jar
+    COMMAND ln -sf ../../../../../lib/slf4j-jdk14.jar webapp/lib/slf4j-jdk14.jar
+    COMMAND ln -sf ../../../../../../../..${JAVA_JAR_INSTALL_DIR}/pki/pki-server.jar webapp/lib/pki-server.jar
+    COMMAND ln -sf ../../../../../../../..${JAVA_JAR_INSTALL_DIR}/pki/pki-ocsp.jar webapp/lib/pki-ocsp.jar
 )
 
-install(
-    FILES
-        ${CMAKE_BINARY_DIR}/dist/pki-ocsp.jar
-    DESTINATION
-        ${JAVA_JAR_INSTALL_DIR}/pki
+if(WITH_APIV1)
+add_custom_command(
+    TARGET pki-ocsp-links POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory webapp/lib
+    COMMAND ln -sf ../../../../../server/common/lib/resteasy-servlet-initializer.jar webapp/lib/resteasy-servlet-initializer.jar
 )
+endif()
 
-set(PKI_OCSP_JAR ${CMAKE_BINARY_DIR}/dist/pki-ocsp.jar CACHE INTERNAL "pki-ocsp jar file")
+if(WITH_JAVA)
+    install(
+        FILES
+            ${PKI_OCSP_JAR}
+        DESTINATION
+            ${JAVA_JAR_INSTALL_DIR}/pki
+    )
+endif(WITH_JAVA)
 
 # install directories
+install(
+    DIRECTORY
+        bin/
+    DESTINATION
+        ${DATA_INSTALL_DIR}/ocsp/bin
+    FILE_PERMISSIONS
+        OWNER_EXECUTE OWNER_READ
+        GROUP_EXECUTE GROUP_READ
+        WORLD_EXECUTE WORLD_READ
+)
+
 install(
     DIRECTORY
         database/

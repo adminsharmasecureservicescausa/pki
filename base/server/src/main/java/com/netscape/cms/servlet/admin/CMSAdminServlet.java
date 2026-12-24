@@ -37,6 +37,7 @@ import javax.servlet.ServletException;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
+import org.dogtagpki.util.cert.CertUtil;
 import org.mozilla.jss.CryptoManager;
 import org.mozilla.jss.NoSuchTokenException;
 import org.mozilla.jss.NotInitializedException;
@@ -50,8 +51,6 @@ import org.mozilla.jss.util.ConsolePasswordCallback;
 import org.mozilla.jss.util.PasswordCallback;
 
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.ISubsystem;
-import com.netscape.certsrv.cert.ICrossCertPairSubsystem;
 import com.netscape.certsrv.common.ConfigConstants;
 import com.netscape.certsrv.common.Constants;
 import com.netscape.certsrv.common.NameValuePairs;
@@ -60,19 +59,16 @@ import com.netscape.certsrv.common.ScopeDef;
 import com.netscape.certsrv.logging.AuditEvent;
 import com.netscape.certsrv.logging.ILogger;
 import com.netscape.certsrv.logging.event.ConfigTrustedPublicKeyEvent;
-import com.netscape.certsrv.ocsp.IOCSPAuthority;
-import com.netscape.certsrv.security.SigningUnit;
 import com.netscape.certsrv.selftests.EMissingSelfTestException;
 import com.netscape.certsrv.selftests.ESelfTestException;
-import com.netscape.certsrv.tks.ITKSAuthority;
 import com.netscape.cms.selftests.SelfTest;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.apps.DatabaseConfig;
 import com.netscape.cmscore.apps.EngineConfig;
 import com.netscape.cmscore.base.ConfigStore;
-import com.netscape.cmscore.cert.CertUtils;
 import com.netscape.cmscore.ldapconn.LDAPConfig;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.security.JssSubsystem;
 import com.netscape.cmscore.selftests.SelfTestSubsystem;
 import com.netscape.cmsutil.crypto.CryptoUtil;
@@ -147,7 +143,7 @@ public class CMSAdminServlet extends AdminServlet {
                             null, resp);
                     return;
                 }
-                getEnv(req, resp);
+                getEnv(resp);
                 return;
             }
             if (op.equals(OpDef.OP_READ)) {
@@ -161,17 +157,17 @@ public class CMSAdminServlet extends AdminServlet {
                 if (scope.equals(ScopeDef.SC_LDAP))
                     getDBConfig(req, resp);
                 else if (scope.equals(ScopeDef.SC_SMTP))
-                    readSMTPConfig(req, resp);
+                    readSMTPConfig(resp);
                 else if (scope.equals(ScopeDef.SC_STAT))
-                    readStat(req, resp);
+                    readStat(resp);
                 else if (scope.equals(ScopeDef.SC_ENCRYPTION))
-                    readEncryption(req, resp);
+                    readEncryption(resp);
                 else if (scope.equals(ScopeDef.SC_TOKEN))
-                    getAllTokenNames(req, resp);
+                    getAllTokenNames(resp);
                 else if (scope.equals(ScopeDef.SC_SUBJECT_NAME))
                     getSubjectName(req, resp);
                 else if (scope.equals(ScopeDef.SC_GET_NICKNAMES))
-                    getAllNicknames(req, resp);
+                    getAllNicknames(resp);
                 else if (scope.equals(ScopeDef.SC_CERT_PRETTY_PRINT))
                     getCertPrettyPrint(req, resp);
             } else if (op.equals(OpDef.OP_MODIFY)) {
@@ -213,19 +209,19 @@ public class CMSAdminServlet extends AdminServlet {
                     return;
                 }
                 if (scope.equals(ScopeDef.SC_SUBSYSTEM))
-                    readSubsystem(req, resp);
+                    readSubsystem(resp);
                 else if (scope.equals(ScopeDef.SC_CA_CERTLIST))
-                    getCACerts(req, resp);
+                    getCACerts(resp);
                 else if (scope.equals(ScopeDef.SC_ALL_CERTLIST))
-                    getAllCertsManage(req, resp);
+                    getAllCertsManage(resp);
                 else if (scope.equals(ScopeDef.SC_USERCERTSLIST))
-                    getUserCerts(req, resp);
+                    getUserCerts(resp);
                 else if (scope.equals(ScopeDef.SC_TKSKEYSLIST))
                     getTKSKeys(req, resp);
                 else if (scope.equals(ScopeDef.SC_TOKEN))
-                    getAllTokenNames(req, resp);
+                    getAllTokenNames(resp);
                 else if (scope.equals(ScopeDef.SC_ROOTCERTSLIST))
-                    getRootCerts(req, resp);
+                    getRootCerts(resp);
             } else if (op.equals(OpDef.OP_DELETE)) {
                 mOp = "delete";
                 if ((mToken = super.authorize(req)) == null) {
@@ -274,7 +270,7 @@ public class CMSAdminServlet extends AdminServlet {
                 if (scope.equals(ScopeDef.SC_SUBJECT_NAME))
                     validateSubjectName(req, resp);
                 else if (scope.equals(ScopeDef.SC_KEY_LENGTH))
-                    validateKeyLength(req, resp);
+                    validateKeyLength(resp);
                 else if (scope.equals(ScopeDef.SC_CERTIFICATE_EXTENSION))
                     validateCertExtension(req, resp);
                 else if (scope.equals(ScopeDef.SC_KEY_CURVENAME))
@@ -294,9 +290,7 @@ public class CMSAdminServlet extends AdminServlet {
         }
     }
 
-    private void getEnv(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private void getEnv(HttpServletResponse resp) throws IOException {
         NameValuePairs params = new NameValuePairs();
 
         if (File.separator.equals("\\"))
@@ -307,11 +301,9 @@ public class CMSAdminServlet extends AdminServlet {
         sendResponse(SUCCESS, null, params, resp);
     }
 
-    private void getAllTokenNames(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private void getAllTokenNames(HttpServletResponse resp) throws IOException, EBaseException {
 
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
         JssSubsystem jssSubsystem = engine.getJSSSubsystem();
         NameValuePairs params = new NameValuePairs();
 
@@ -320,12 +312,10 @@ public class CMSAdminServlet extends AdminServlet {
         sendResponse(SUCCESS, null, params, resp);
     }
 
-    private void getAllNicknames(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private void getAllNicknames(HttpServletResponse resp) throws IOException, EBaseException {
 
         NameValuePairs params = new NameValuePairs();
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
         JssSubsystem jssSubsystem = engine.getJSSSubsystem();
 
         params.put(Constants.PR_ALL_NICKNAMES, jssSubsystem.getAllCerts());
@@ -334,27 +324,15 @@ public class CMSAdminServlet extends AdminServlet {
     }
 
     public boolean isSubsystemInstalled(String subsystem) {
-        CMSEngine engine = CMS.getCMSEngine();
-
-        for (ISubsystem sys : engine.getSubsystems()) {
-
-            //get subsystem type
-            if ((sys instanceof IOCSPAuthority) &&
-                    subsystem.equals("ocsp"))
-                return true;
-        }
-
         return false;
     }
 
     public void readEncryption(NameValuePairs params) throws EBaseException {
     }
 
-    private void readEncryption(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private void readEncryption(HttpServletResponse resp) throws IOException, EBaseException {
 
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
 
         JssSubsystem jssSubsystem = engine.getJSSSubsystem();
 
@@ -449,11 +427,11 @@ public class CMSAdminServlet extends AdminServlet {
      * @exception IOException an input/output error has occurred
      * @exception EBaseException failed to modify encryption configuration
      */
-    private void modifyEncryption(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private void modifyEncryption(HttpServletRequest req, HttpServletResponse resp)
+            throws IOException, EBaseException {
 
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
 
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
@@ -499,7 +477,7 @@ public class CMSAdminServlet extends AdminServlet {
                         ILogger.SUCCESS,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             sendResponse(RESTART, null, params, resp);
             mConfig.commit(true);
@@ -511,7 +489,7 @@ public class CMSAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit1;
@@ -523,7 +501,7 @@ public class CMSAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit2;
@@ -535,7 +513,7 @@ public class CMSAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit3;
@@ -558,7 +536,7 @@ public class CMSAdminServlet extends AdminServlet {
     }
 
     public void modifyRADMCert(String nickName) {
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
         engine.setServerCertNickname(nickName);
 
         /*
@@ -569,7 +547,7 @@ public class CMSAdminServlet extends AdminServlet {
     }
 
     public void modifyAgentGatewayCert(String nickName) {
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
         engine.setServerCertNickname(nickName);
 
         /*
@@ -585,9 +563,7 @@ public class CMSAdminServlet extends AdminServlet {
     /**
      * Performs Server Tasks: RESTART/STOP operation
      */
-    private void performTasks(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private void performTasks(HttpServletRequest req, HttpServletResponse resp) throws IOException {
         String restart = req.getParameter(Constants.PR_SERVER_RESTART);
         String stop = req.getParameter(Constants.PR_SERVER_STOP);
         NameValuePairs params = new NameValuePairs();
@@ -603,7 +579,7 @@ public class CMSAdminServlet extends AdminServlet {
             //XXX Send response first then shutdown
             sendResponse(SUCCESS, null, params, resp);
             logger.debug("CMSAdminServlet.performTasks(): shutdown server");
-            CMSEngine engine = CMS.getCMSEngine();
+            CMSEngine engine = getCMSEngine();
             engine.shutdown();
             return;
         }
@@ -618,25 +594,9 @@ public class CMSAdminServlet extends AdminServlet {
     /**
      * Reads subsystems that server has loaded with.
      */
-    private void readSubsystem(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private void readSubsystem(HttpServletResponse resp) throws IOException {
+
         NameValuePairs params = new NameValuePairs();
-
-        CMSEngine engine = CMS.getCMSEngine();
-
-        for (ISubsystem sys : engine.getSubsystems()) {
-            String type = "";
-
-            //get subsystem type
-            if (sys instanceof IOCSPAuthority)
-                type = Constants.PR_OCSP_INSTANCE;
-            if (sys instanceof ITKSAuthority)
-                type = Constants.PR_TKS_INSTANCE;
-            if (!type.trim().equals(""))
-                params.put(sys.getId(), type);
-        }
-
         readSubsystem(params);
 
         sendResponse(SUCCESS, null, params, resp);
@@ -645,11 +605,9 @@ public class CMSAdminServlet extends AdminServlet {
     /**
      * Reads server statistics.
      */
-    private void readStat(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private void readStat(HttpServletResponse resp) throws IOException {
         NameValuePairs params = new NameValuePairs();
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
         EngineConfig cs = engine.getConfig();
         try {
             String installdate = cs.getString(Constants.PR_STAT_INSTALLDATE, "");
@@ -664,7 +622,7 @@ public class CMSAdminServlet extends AdminServlet {
         }
 
         try {
-            String instanceId = cs.getInstanceID();
+            String instanceId = CMS.getInstanceID();
             params.put(Constants.PR_STAT_INSTANCEID, instanceId);
         } catch (Exception e) {
         }
@@ -679,9 +637,7 @@ public class CMSAdminServlet extends AdminServlet {
     /**
      * Modifies database information.
      */
-    private void setDBConfig(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private void setDBConfig(HttpServletRequest req, HttpServletResponse resp) throws IOException, EBaseException {
 
         LDAPConfig dbConfig = mConfig.getInternalDBConfig();
         Enumeration<String> enum1 = req.getParameterNames();
@@ -706,9 +662,7 @@ public class CMSAdminServlet extends AdminServlet {
     /**
      * Create Master Key
      */
-    private void createMasterKey(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private void createMasterKey(HttpServletRequest req, HttpServletResponse resp) throws IOException, EBaseException {
 
         NameValuePairs params = new NameValuePairs();
         Enumeration<String> e = req.getParameterNames();
@@ -725,7 +679,7 @@ public class CMSAdminServlet extends AdminServlet {
 
         }
 
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
         EngineConfig cs = engine.getConfig();
 
         if (selectedToken != null && newKeyName != null) {
@@ -743,14 +697,12 @@ public class CMSAdminServlet extends AdminServlet {
     /**
      * Reads secmod.db
      */
-    private void getTKSKeys(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private void getTKSKeys(HttpServletRequest req, HttpServletResponse resp) throws IOException, EBaseException {
 
         NameValuePairs params = new NameValuePairs();
         Enumeration<String> e = req.getParameterNames();
 
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
 
         while (e.hasMoreElements()) {
             String name = e.nextElement();
@@ -787,9 +739,7 @@ public class CMSAdminServlet extends AdminServlet {
     /**
      * Reads database information.
      */
-    private void getDBConfig(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private void getDBConfig(HttpServletRequest req, HttpServletResponse resp) throws IOException, EBaseException {
         DatabaseConfig dbConfig = mConfig.getDatabaseConfig();
         ConfigStore ldapConfig = dbConfig.getSubStore("ldap", ConfigStore.class);
         NameValuePairs params = new NameValuePairs();
@@ -815,10 +765,8 @@ public class CMSAdminServlet extends AdminServlet {
     /**
      * Modifies SMTP configuration.
      */
-    private void modifySMTPConfig(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
-        // XXX
+    private void modifySMTPConfig(HttpServletRequest req, HttpServletResponse resp)
+            throws IOException, EBaseException {
         ConfigStore sConfig = mConfig.getSubStore(PROP_SMTP, ConfigStore.class);
 
         String host = req.getParameter(Constants.PR_SERVER_NAME);
@@ -839,9 +787,7 @@ public class CMSAdminServlet extends AdminServlet {
     /**
      * Reads SMTP configuration.
      */
-    private void readSMTPConfig(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private void readSMTPConfig(HttpServletResponse resp) throws IOException, EBaseException {
         ConfigStore dbConfig = mConfig.getSubStore(PROP_SMTP, ConfigStore.class);
         NameValuePairs params = new NameValuePairs();
 
@@ -852,9 +798,7 @@ public class CMSAdminServlet extends AdminServlet {
         sendResponse(SUCCESS, null, params, resp);
     }
 
-    private void loggedInToken(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private void loggedInToken(HttpServletRequest req, HttpServletResponse resp) throws IOException, EBaseException {
         Enumeration<String> enum1 = req.getParameterNames();
         String tokenName = "";
         String pwd = "";
@@ -870,7 +814,7 @@ public class CMSAdminServlet extends AdminServlet {
             }
         }
 
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
         JssSubsystem jssSubsystem = engine.getJSSSubsystem();
         jssSubsystem.loggedInToken(tokenName, pwd);
 
@@ -879,9 +823,7 @@ public class CMSAdminServlet extends AdminServlet {
         sendResponse(SUCCESS, null, null, resp);
     }
 
-    private void checkTokenStatus(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private void checkTokenStatus(HttpServletRequest req, HttpServletResponse resp) throws IOException, EBaseException {
         Enumeration<String> enum1 = req.getParameterNames();
         String key = "";
         String value = "";
@@ -894,7 +836,7 @@ public class CMSAdminServlet extends AdminServlet {
             }
         }
 
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
         JssSubsystem jssSubsystem = engine.getJSSSubsystem();
         boolean status = jssSubsystem.isTokenLoggedIn(value);
 
@@ -917,9 +859,11 @@ public class CMSAdminServlet extends AdminServlet {
      * @exception IOException an input/output error has occurred
      * @exception EBaseException failed to retrieve certificate request
      */
-    private void getCertRequest(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private void getCertRequest(HttpServletRequest req, HttpServletResponse resp) throws IOException, EBaseException {
+
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
+
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
         String auditPublicKey = ILogger.SIGNED_AUDIT_EMPTY_VALUE;
@@ -961,10 +905,9 @@ public class CMSAdminServlet extends AdminServlet {
                 }
             }
 
-            pathname = mConfig.getInstanceDir() + File.separator + "conf" + File.separator;
+            pathname = CMS.getInstanceDir() + File.separator + "conf" + File.separator;
             dir = pathname;
 
-            CMSEngine engine = CMS.getCMSEngine();
             JssSubsystem jssSubsystem = engine.getJSSSubsystem();
 
             KeyPair keypair = null;
@@ -1003,7 +946,7 @@ public class CMSAdminServlet extends AdminServlet {
                                 ILogger.FAILURE,
                                 auditPublicKey);
 
-                    audit(auditMessage);
+                    auditor.log(auditMessage);
 
                     throw new EBaseException(
                             CMS.getLogMessage("BASE_CERT_NOT_FOUND"));
@@ -1062,7 +1005,7 @@ public class CMSAdminServlet extends AdminServlet {
                         ILogger.SUCCESS,
                         auditPublicKey);
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             mConfig.commit(true);
             sendResponse(SUCCESS, null, params, resp);
@@ -1074,7 +1017,7 @@ public class CMSAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditPublicKey);
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit1;
@@ -1086,7 +1029,7 @@ public class CMSAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditPublicKey);
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit2;
@@ -1098,7 +1041,7 @@ public class CMSAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditPublicKey );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit3;
@@ -1113,28 +1056,10 @@ public class CMSAdminServlet extends AdminServlet {
     }
 
     void setOCSPNewnickname(String tokenName, String nickname) throws EBaseException {
-
-        CMSEngine engine = CMS.getCMSEngine();
-        IOCSPAuthority ocsp = (IOCSPAuthority) engine.getSubsystem(IOCSPAuthority.ID);
-        SigningUnit signingUnit = ocsp.getSigningUnit();
-
-        if (CryptoUtil.isInternalToken(tokenName)) {
-            signingUnit.setNewNickName(nickname);
-
-        } else if (tokenName.equals("") && nickname.equals("")) {
-            signingUnit.setNewNickName("");
-
-        } else {
-            signingUnit.setNewNickName(tokenName + ":" + nickname);
-        }
     }
 
-    private String getOCSPNewnickname() throws EBaseException {
-        CMSEngine engine = CMS.getCMSEngine();
-        IOCSPAuthority ocsp = (IOCSPAuthority) engine.getSubsystem(IOCSPAuthority.ID);
-        SigningUnit signingUnit = ocsp.getSigningUnit();
-
-        return signingUnit.getNewNickName();
+    String getOCSPNewnickname() throws EBaseException {
+        return null;
     }
 
     String getKRANewnickname() throws EBaseException {
@@ -1151,9 +1076,8 @@ public class CMSAdminServlet extends AdminServlet {
     void setKRANickname(String nickname) throws EBaseException {
     }
 
-    private void setRADMNewnickname(String tokenName, String nickName)
-            throws EBaseException {
-        CMSEngine engine = CMS.getCMSEngine();
+    private void setRADMNewnickname(String tokenName, String nickName) {
+        CMSEngine engine = getCMSEngine();
         engine.setServerCertNickname(tokenName, nickName);
 
         /*
@@ -1170,10 +1094,9 @@ public class CMSAdminServlet extends AdminServlet {
          */
     }
 
-    private String getRADMNewnickname()
-            throws EBaseException {
+    private String getRADMNewnickname() {
         // assuming the nickname does not change.
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
         return engine.getServerCertNickname();
 
         /*
@@ -1183,9 +1106,8 @@ public class CMSAdminServlet extends AdminServlet {
          */
     }
 
-    private void setAgentNewnickname(String tokenName, String nickName)
-            throws EBaseException {
-        CMSEngine engine = CMS.getCMSEngine();
+    private void setAgentNewnickname(String tokenName, String nickName) {
+        CMSEngine engine = getCMSEngine();
         engine.setServerCertNickname(tokenName, nickName);
 
         /*
@@ -1202,10 +1124,9 @@ public class CMSAdminServlet extends AdminServlet {
          */
     }
 
-    private String getAgentNewnickname()
-            throws EBaseException {
+    private String getAgentNewnickname() {
         // assuming the nickname does not change.
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
         return engine.getServerCertNickname();
 
         /*
@@ -1260,9 +1181,11 @@ public class CMSAdminServlet extends AdminServlet {
      * @exception IOException an input/output error has occurred
      * @exception EBaseException failed to install a certificate
      */
-    private void installCert(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private void installCert(HttpServletRequest req, HttpServletResponse resp) throws IOException, EBaseException {
+
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
+
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
 
@@ -1305,7 +1228,7 @@ public class CMSAdminServlet extends AdminServlet {
                 if (pkcs == null || pkcs.equals("")) {
                     if (certpath == null || certpath.equals("")) {
 
-                        audit(new ConfigTrustedPublicKeyEvent(
+                        auditor.log(new ConfigTrustedPublicKeyEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditParams(req)));
@@ -1335,7 +1258,7 @@ public class CMSAdminServlet extends AdminServlet {
                 }
             } catch (IOException ee) {
 
-                audit(new ConfigTrustedPublicKeyEvent(
+                auditor.log(new ConfigTrustedPublicKeyEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             auditParams(req)));
@@ -1348,7 +1271,6 @@ public class CMSAdminServlet extends AdminServlet {
             pathname = serverRoot + File.separator + serverID
                      + File.separator + "config" + File.separator + pathname;
 
-            CMSEngine engine = CMS.getCMSEngine();
             JssSubsystem jssSubsystem = engine.getJSSSubsystem();
             //String nickname = getNickname(certType);
             String nicknameWithoutTokenName = "";
@@ -1362,7 +1284,7 @@ public class CMSAdminServlet extends AdminServlet {
                 nicknameWithoutTokenName = nickname.substring(index + 1);
             } else {
 
-                audit(new ConfigTrustedPublicKeyEvent(
+                auditor.log(new ConfigTrustedPublicKeyEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             auditParams(req)));
@@ -1473,21 +1395,8 @@ public class CMSAdminServlet extends AdminServlet {
                 installCASigningCert(nickname, nicknameWithoutTokenName, tokenname1);
 
             } else if (certType.equals(Constants.PR_OCSP_SIGNING_CERT)) {
-                IOCSPAuthority ocsp = (IOCSPAuthority) engine.getSubsystem(IOCSPAuthority.ID);
+                installOCSPSigningCert(nickname, nicknameWithoutTokenName, tokenname1);
 
-                if (ocsp != null) {
-                    setOCSPNewnickname("", "");
-                    SigningUnit signingUnit = ocsp.getSigningUnit();
-
-                    if (nickname.equals(nicknameWithoutTokenName)) {
-                        signingUnit.updateConfig(nickname,
-                                CryptoUtil.INTERNAL_TOKEN_NAME);
-                    } else {
-                        signingUnit.updateConfig(nickname, tokenname1);
-                    }
-                } else {
-                    installOCSPSigningCert(nickname, nicknameWithoutTokenName, tokenname1);
-                }
             } else if (certType.equals(Constants.PR_KRA_TRANSPORT_CERT)) {
                 setKRANewnickname("", "");
                 setKRANickname(nickname);
@@ -1504,7 +1413,7 @@ public class CMSAdminServlet extends AdminServlet {
             boolean verified = false;
             try {
                 logger.debug("CMSAdminServlet: verifying system certificate " + nickname);
-                CertUtils.verifySystemCertByNickname(nickname, null);
+                CertUtil.verifyCertificateUsage(nickname, null);
                 verified = true;
 
                 auditMessage = CMS.getLogMessage(
@@ -1513,7 +1422,7 @@ public class CMSAdminServlet extends AdminServlet {
                         ILogger.SUCCESS,
                                 nickname);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
             } catch (Exception e) {
                 logger.error("CMSAdminServlet: Unable to verify system certificate: " + e.getMessage(), e);
@@ -1523,10 +1432,10 @@ public class CMSAdminServlet extends AdminServlet {
                                 ILogger.FAILURE,
                                 nickname);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
             }
 
-            audit(new ConfigTrustedPublicKeyEvent(
+            auditor.log(new ConfigTrustedPublicKeyEvent(
                         auditSubjectID,
                         ILogger.SUCCESS,
                         auditParams(req)));
@@ -1540,7 +1449,7 @@ public class CMSAdminServlet extends AdminServlet {
             }
         } catch (EBaseException eAudit1) {
 
-            audit(new ConfigTrustedPublicKeyEvent(
+            auditor.log(new ConfigTrustedPublicKeyEvent(
                         auditSubjectID,
                         ILogger.FAILURE,
                         auditParams(req)));
@@ -1549,7 +1458,7 @@ public class CMSAdminServlet extends AdminServlet {
             throw eAudit1;
         } catch (IOException eAudit2) {
 
-            audit(new ConfigTrustedPublicKeyEvent(
+            auditor.log(new ConfigTrustedPublicKeyEvent(
                         auditSubjectID,
                         ILogger.FAILURE,
                         auditParams(req)));
@@ -1564,7 +1473,7 @@ public class CMSAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit3;
@@ -1574,10 +1483,10 @@ public class CMSAdminServlet extends AdminServlet {
     /**
      * For "importing" cross-signed cert into internal db for further
      * cross pair matching and publishing
-     * <P>
      *
      * <ul>
-     * <li>signed.audit LOGGING_SIGNED_AUDIT_CONFIG_TRUSTED_PUBLIC_KEY used when "Certificate Setup Wizard" is used to
+     * <li>signed.audit LOGGING_SIGNED_AUDIT_CONFIG_TRUSTED_PUBLIC_KEY
+     * used when "Certificate Setup Wizard" is used to
      * import a CA cross-signed certificate into the database
      * </ul>
      *
@@ -1585,173 +1494,8 @@ public class CMSAdminServlet extends AdminServlet {
      * @exception IOException an input/output error has occurred
      * @exception EBaseException failed to import a cross-certificate pair
      */
-    private void importXCert(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
-
-        String auditSubjectID = auditSubjectID();
-
-        // ensure that any low-level exceptions are reported
-        // to the signed audit log and stored as failures
-        try {
-            String b64Cert = "";
-            String pathname = "";
-            String serverRoot = "";
-            String serverID = "";
-            String certpath = "";
-            Enumeration<String> enum1 = req.getParameterNames();
-            NameValuePairs results = new NameValuePairs();
-
-            while (enum1.hasMoreElements()) {
-                String key = enum1.nextElement();
-                String value = req.getParameter(key);
-
-                // really should be PR_CERT_CONTENT
-                if (key.equals(Constants.PR_PKCS10))
-                    b64Cert = value;
-                else if (key.equals("pathname"))
-                    pathname = value;
-                else if (key.equals(Constants.PR_SERVER_ROOT))
-                    serverRoot = value;
-                else if (key.equals(Constants.PR_SERVER_ID))
-                    serverID = value;
-                else if (key.equals(Constants.PR_CERT_FILEPATH))
-                    certpath = value;
-            }
-
-            try {
-                if (b64Cert == null || b64Cert.equals("")) {
-                    if (certpath == null || certpath.equals("")) {
-
-                        audit(new ConfigTrustedPublicKeyEvent(
-                                auditSubjectID,
-                                ILogger.FAILURE,
-                                auditParams(req)));
-
-                        EBaseException ex = new EBaseException(
-                                CMS.getLogMessage("BASE_INVALID_FILE_PATH"));
-
-                        throw ex;
-                    }
-                    FileInputStream in = new FileInputStream(certpath);
-                    BufferedReader d =
-                            new BufferedReader(new InputStreamReader(in));
-                    String content = "";
-
-                    b64Cert = "";
-                    StringBuffer sb = new StringBuffer();
-                    while ((content = d.readLine()) != null) {
-                        sb.append(content);
-                        sb.append("\n");
-                    }
-                    b64Cert = sb.toString();
-                    if (d != null) {
-                        d.close();
-                    }
-                    b64Cert = b64Cert.substring(0, b64Cert.length() - 1);
-                }
-            } catch (IOException ee) {
-
-                audit(new ConfigTrustedPublicKeyEvent(
-                            auditSubjectID,
-                            ILogger.FAILURE,
-                            auditParams(req)));
-
-                throw new EBaseException(
-                        CMS.getLogMessage("BASE_OPEN_FILE_FAILED"));
-            }
-            logger.debug("CMSAdminServlet: got b64Cert");
-            b64Cert = Cert.stripBrackets(b64Cert.trim());
-
-            // Base64 decode cert
-            byte[] bCert = null;
-
-            try {
-                bCert = Utils.base64decode(b64Cert);
-            } catch (Exception e) {
-                logger.warn("CMSAdminServlet: exception: " + e.toString());
-            }
-
-            pathname = serverRoot + File.separator + serverID
-                     + File.separator + "config" + File.separator + pathname;
-
-            CMSEngine engine = CMS.getCMSEngine();
-            ICrossCertPairSubsystem ccps = (ICrossCertPairSubsystem) engine.getSubsystem(ICrossCertPairSubsystem.ID);
-
-            try {
-                //this will import into internal ldap crossCerts entry
-                ccps.importCert(bCert);
-            } catch (Exception e) {
-
-                audit(new ConfigTrustedPublicKeyEvent(
-                            auditSubjectID,
-                            ILogger.FAILURE,
-                            auditParams(req)));
-
-                sendResponse(1, "xcert importing failure:" + e.toString(),
-                             null, resp);
-                return;
-            }
-
-            try {
-                // this will publish all of the cross cert pairs from internal
-                // db to publishing directory, if turned on
-                ccps.publishCertPairs();
-            } catch (EBaseException e) {
-
-                audit(new ConfigTrustedPublicKeyEvent(
-                            auditSubjectID,
-                            ILogger.FAILURE,
-                            auditParams(req)));
-
-                sendResponse(1, "xcerts publishing failure:" + e.toString(), null, resp);
-                return;
-            }
-
-            JssSubsystem jssSubsystem = engine.getJSSSubsystem();
-            String content = jssSubsystem.getCertPrettyPrint(b64Cert,
-                    super.getLocale(req));
-
-            results.put(Constants.PR_NICKNAME, "FBCA cross-signed cert");
-            results.put(Constants.PR_CERT_CONTENT, content);
-
-            audit(new ConfigTrustedPublicKeyEvent(
-                        auditSubjectID,
-                        ILogger.SUCCESS,
-                        auditParams(req)));
-
-            sendResponse(SUCCESS, null, results, resp);
-        } catch (EBaseException eAudit1) {
-
-            audit(new ConfigTrustedPublicKeyEvent(
-                        auditSubjectID,
-                        ILogger.FAILURE,
-                        auditParams(req)));
-
-            // rethrow the specific exception to be handled later
-            throw eAudit1;
-        } catch (IOException eAudit2) {
-
-            audit(new ConfigTrustedPublicKeyEvent(
-                        auditSubjectID,
-                        ILogger.FAILURE,
-                        auditParams(req)));
-
-            // rethrow the specific exception to be handled later
-            throw eAudit2;
-            // } catch( ServletException eAudit3 ) {
-            //     // store a message in the signed audit log file
-            //     auditMessage = CMS.getLogMessage(
-            //                        LOGGING_SIGNED_AUDIT_CONFIG_TRUSTED_PUBLIC_KEY,
-            //                        auditSubjectID,
-            //                        ILogger.FAILURE,
-            //                        auditParams( req ) );
-            //
-            //     audit( auditMessage );
-            //
-            //     // rethrow the specific exception to be handled later
-            //     throw eAudit3;
-        }
+    protected void importXCert(HttpServletRequest req, HttpServletResponse resp)
+            throws ServletException, IOException, EBaseException {
     }
 
     String getCANickname() {
@@ -1764,21 +1508,12 @@ public class CMSAdminServlet extends AdminServlet {
 
     public String getNickname(String certType) throws EBaseException {
         String nickname = "";
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
 
         if (certType.equals(Constants.PR_CA_SIGNING_CERT)) {
             nickname = getCANickname();
         } else if (certType.equals(Constants.PR_OCSP_SIGNING_CERT)) {
-            IOCSPAuthority ocsp = (IOCSPAuthority) engine.getSubsystem(IOCSPAuthority.ID);
-
-            if (ocsp == null) {
-                // this is a local CA service
-                nickname = getOCSPNickname();
-            } else {
-                SigningUnit signingUnit = ocsp.getSigningUnit();
-
-                nickname = signingUnit.getNickname();
-            }
+            nickname = getOCSPNickname();
         } else if (certType.equals(Constants.PR_KRA_TRANSPORT_CERT)) {
             nickname = getKRANickname();
         } else if (certType.equals(Constants.PR_SERVER_CERT)) {
@@ -1790,9 +1525,7 @@ public class CMSAdminServlet extends AdminServlet {
         return nickname;
     }
 
-    private void getCertInfo(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private void getCertInfo(HttpServletRequest req, HttpServletResponse resp) throws IOException, EBaseException {
         Enumeration<String> enum1 = req.getParameterNames();
         NameValuePairs results = new NameValuePairs();
         String pkcs = "";
@@ -1871,7 +1604,7 @@ public class CMSAdminServlet extends AdminServlet {
         if (nickname.equals(""))
             nickname = getNickname(certType);
 
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
         JssSubsystem jssSubsystem = engine.getJSSSubsystem();
         String content = jssSubsystem.getCertPrettyPrint(pkcs,
                 super.getLocale(req));
@@ -1884,11 +1617,10 @@ public class CMSAdminServlet extends AdminServlet {
         sendResponse(SUCCESS, null, results, resp);
     }
 
-    private void getCertPrettyPrint(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private void getCertPrettyPrint(HttpServletRequest req, HttpServletResponse resp)
+            throws IOException, EBaseException {
         Enumeration<String> enum1 = req.getParameterNames();
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
         JssSubsystem jssSubsystem = engine.getJSSSubsystem();
         String nickname = "";
         String serialno = "";
@@ -1927,11 +1659,10 @@ public class CMSAdminServlet extends AdminServlet {
         sendResponse(SUCCESS, null, pairs, resp);
     }
 
-    private void getRootCertTrustBit(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private void getRootCertTrustBit(HttpServletRequest req, HttpServletResponse resp)
+            throws IOException, EBaseException {
         Enumeration<String> enum1 = req.getParameterNames();
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
         JssSubsystem jssSubsystem = engine.getJSSSubsystem();
         String nickname = "";
         String serialno = "";
@@ -1969,23 +1700,19 @@ public class CMSAdminServlet extends AdminServlet {
         sendResponse(SUCCESS, null, pairs, resp);
     }
 
-    private void getCACerts(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private void getCACerts(HttpServletResponse resp) throws IOException, EBaseException {
 
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
         JssSubsystem jssSubsystem = engine.getJSSSubsystem();
         NameValuePairs pairs = jssSubsystem.getCACerts();
 
         sendResponse(SUCCESS, null, pairs, resp);
     }
 
-    private void deleteRootCert(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private void deleteRootCert(HttpServletRequest req, HttpServletResponse resp) throws IOException, EBaseException {
 
         String id = req.getParameter(Constants.RS_ID);
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
         JssSubsystem jssSubsystem = engine.getJSSSubsystem();
         int mindex = id.indexOf(":SERIAL#<");
         String nickname = id.substring(0, mindex);
@@ -1997,12 +1724,10 @@ public class CMSAdminServlet extends AdminServlet {
         sendResponse(SUCCESS, null, null, resp);
     }
 
-    private void deleteUserCert(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private void deleteUserCert(HttpServletRequest req, HttpServletResponse resp) throws IOException, EBaseException {
 
         String id = req.getParameter(Constants.RS_ID);
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
         JssSubsystem jssSubsystem = engine.getJSSSubsystem();
         int mindex = id.indexOf(":SERIAL#<");
         String nickname = id.substring(0, mindex);
@@ -2014,40 +1739,32 @@ public class CMSAdminServlet extends AdminServlet {
         sendResponse(SUCCESS, null, null, resp);
     }
 
-    private void getRootCerts(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
-        CMSEngine engine = CMS.getCMSEngine();
+    private void getRootCerts(HttpServletResponse resp) throws IOException, EBaseException {
+        CMSEngine engine = getCMSEngine();
         JssSubsystem jssSubsystem = engine.getJSSSubsystem();
         NameValuePairs pairs = jssSubsystem.getRootCerts();
 
         sendResponse(SUCCESS, null, pairs, resp);
     }
 
-    private void getAllCertsManage(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
-        CMSEngine engine = CMS.getCMSEngine();
+    private void getAllCertsManage(HttpServletResponse resp) throws IOException, EBaseException {
+        CMSEngine engine = getCMSEngine();
         JssSubsystem jssSubsystem = engine.getJSSSubsystem();
         NameValuePairs pairs = jssSubsystem.getAllCertsManage();
 
         sendResponse(SUCCESS, null, pairs, resp);
     }
 
-    private void getUserCerts(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
-        CMSEngine engine = CMS.getCMSEngine();
+    private void getUserCerts(HttpServletResponse resp) throws IOException, EBaseException {
+        CMSEngine engine = getCMSEngine();
         JssSubsystem jssSubsystem = engine.getJSSSubsystem();
         NameValuePairs pairs = jssSubsystem.getUserCerts();
         sendResponse(SUCCESS, null, pairs, resp);
     }
 
-    private void deleteCerts(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private void deleteCerts(HttpServletRequest req, HttpServletResponse resp) throws IOException, EBaseException {
         Enumeration<String> enum1 = req.getParameterNames();
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
         JssSubsystem jssSubsystem = engine.getJSSSubsystem();
         String nickname = "";
         String date = "";
@@ -2075,11 +1792,10 @@ public class CMSAdminServlet extends AdminServlet {
         sendResponse(SUCCESS, null, null, resp);
     }
 
-    private void validateSubjectName(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private void validateSubjectName(HttpServletRequest req, HttpServletResponse resp)
+            throws IOException, EBaseException {
 
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
         Enumeration<String> enum1 = req.getParameterNames();
 
         while (enum1.hasMoreElements()) {
@@ -2095,16 +1811,12 @@ public class CMSAdminServlet extends AdminServlet {
         sendResponse(SUCCESS, null, null, resp);
     }
 
-    private void validateKeyLength(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
-
+    private void validateKeyLength(HttpServletResponse resp) throws IOException {
         sendResponse(SUCCESS, null, null, resp);
     }
 
-    private void validateCurveName(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private void validateCurveName(HttpServletRequest req, HttpServletResponse resp)
+            throws IOException, EBaseException {
         Enumeration<String> enum1 = req.getParameterNames();
         String curveName = null;
 
@@ -2132,9 +1844,8 @@ public class CMSAdminServlet extends AdminServlet {
         sendResponse(SUCCESS, null, null, resp);
     }
 
-    private void validateCertExtension(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private void validateCertExtension(HttpServletRequest req, HttpServletResponse resp)
+            throws IOException, EBaseException {
         Enumeration<String> enum1 = req.getParameterNames();
         String certExt = "";
 
@@ -2148,15 +1859,13 @@ public class CMSAdminServlet extends AdminServlet {
             }
         }
 
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
         JssSubsystem jssSubsystem = engine.getJSSSubsystem();
         jssSubsystem.checkCertificateExt(certExt);
         sendResponse(SUCCESS, null, null, resp);
     }
 
-    private void getSubjectName(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private void getSubjectName(HttpServletRequest req, HttpServletResponse resp) throws IOException, EBaseException {
         NameValuePairs params = new NameValuePairs();
         Enumeration<String> enum1 = req.getParameterNames();
 
@@ -2172,7 +1881,7 @@ public class CMSAdminServlet extends AdminServlet {
             }
         }
 
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
         JssSubsystem jssSubsystem = engine.getJSSSubsystem();
         String subjectName = jssSubsystem.getSubjectDN(nickname);
 
@@ -2180,9 +1889,8 @@ public class CMSAdminServlet extends AdminServlet {
         sendResponse(SUCCESS, null, params, resp);
     }
 
-    private void processSubjectName(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private void processSubjectName(HttpServletRequest req, HttpServletResponse resp)
+            throws IOException, EBaseException {
         NameValuePairs params = new NameValuePairs();
         Enumeration<String> enum1 = req.getParameterNames();
 
@@ -2197,7 +1905,7 @@ public class CMSAdminServlet extends AdminServlet {
             }
         }
 
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
         JssSubsystem jssSubsystem = engine.getJSSSubsystem();
         String subjectName = jssSubsystem.getSubjectDN(nickname);
 
@@ -2205,9 +1913,10 @@ public class CMSAdminServlet extends AdminServlet {
         sendResponse(SUCCESS, null, params, resp);
     }
 
-    public void setRootCertTrust(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    public void setRootCertTrust(HttpServletRequest req, HttpServletResponse resp) throws IOException, EBaseException {
+
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
 
         String auditSubjectID = auditSubjectID();
         String nickname = req.getParameter(Constants.PR_NICK_NAME);
@@ -2217,13 +1926,12 @@ public class CMSAdminServlet extends AdminServlet {
 
         logger.debug("CMSAdminServlet: setRootCertTrust()");
 
-        CMSEngine engine = CMS.getCMSEngine();
         JssSubsystem jssSubsystem = engine.getJSSSubsystem();
         try {
             jssSubsystem.setRootCertTrust(nickname, serialno, issuername, trust);
         } catch (EBaseException e) {
 
-            audit(new ConfigTrustedPublicKeyEvent(
+            auditor.log(new ConfigTrustedPublicKeyEvent(
                         auditSubjectID,
                         ILogger.FAILURE,
                         auditParams(req)));
@@ -2232,7 +1940,7 @@ public class CMSAdminServlet extends AdminServlet {
             throw e;
         }
 
-        audit(new ConfigTrustedPublicKeyEvent(
+        auditor.log(new ConfigTrustedPublicKeyEvent(
                     auditSubjectID,
                     ILogger.SUCCESS,
                     auditParams(req)));
@@ -2253,11 +1961,11 @@ public class CMSAdminServlet extends AdminServlet {
      * @exception IOException an input/output error has occurred
      * @exception EBaseException failed to establish CA certificate trust
      */
-    private void trustCACert(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private void trustCACert(HttpServletRequest req, HttpServletResponse resp) throws IOException, EBaseException {
 
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
+
         String auditSubjectID = auditSubjectID();
 
         logger.debug("CMSAdminServlet: trustCACert()");
@@ -2284,7 +1992,7 @@ public class CMSAdminServlet extends AdminServlet {
                 }
             }
 
-            audit(new ConfigTrustedPublicKeyEvent(
+            auditor.log(new ConfigTrustedPublicKeyEvent(
                         auditSubjectID,
                         ILogger.SUCCESS,
                         auditParams(req)));
@@ -2293,7 +2001,7 @@ public class CMSAdminServlet extends AdminServlet {
             sendResponse(RESTART, null, null, resp);
         } catch (EBaseException eAudit1) {
 
-            audit(new ConfigTrustedPublicKeyEvent(
+            auditor.log(new ConfigTrustedPublicKeyEvent(
                         auditSubjectID,
                         ILogger.FAILURE,
                         auditParams(req)));
@@ -2302,7 +2010,7 @@ public class CMSAdminServlet extends AdminServlet {
             throw eAudit1;
         } catch (IOException eAudit2) {
 
-            audit(new ConfigTrustedPublicKeyEvent(
+            auditor.log(new ConfigTrustedPublicKeyEvent(
                         auditSubjectID,
                         ILogger.FAILURE,
                         auditParams(req)));
@@ -2317,7 +2025,7 @@ public class CMSAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit3;
@@ -2338,14 +2046,12 @@ public class CMSAdminServlet extends AdminServlet {
      *                configuration parameter
      * @exception IOException an input/output error has occurred
      */
-    private synchronized void
-            runSelfTestsOnDemand(HttpServletRequest req,
-                    HttpServletResponse resp)
-                    throws EMissingSelfTestException,
-                    ESelfTestException,
-                    IOException {
+    private synchronized void runSelfTestsOnDemand(HttpServletRequest req, HttpServletResponse resp)
+            throws ESelfTestException, IOException {
 
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
+
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
 
@@ -2391,7 +2097,7 @@ public class CMSAdminServlet extends AdminServlet {
                             auditSubjectID,
                             ILogger.FAILURE);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 // notify console of FAILURE
                 content += logMessage
@@ -2444,7 +2150,7 @@ public class CMSAdminServlet extends AdminServlet {
                                     auditSubjectID,
                                     ILogger.FAILURE);
 
-                        audit(auditMessage);
+                        auditor.log(auditMessage);
 
                         // notify console of FAILURE
                         content += logMessage
@@ -2474,7 +2180,7 @@ public class CMSAdminServlet extends AdminServlet {
                                     auditSubjectID,
                                     ILogger.FAILURE);
 
-                        audit(auditMessage);
+                        auditor.log(auditMessage);
 
                         // notify console of FAILURE
                         content += logMessage
@@ -2523,7 +2229,7 @@ public class CMSAdminServlet extends AdminServlet {
                                         auditSubjectID,
                                         ILogger.FAILURE);
 
-                            audit(auditMessage);
+                            auditor.log(auditMessage);
 
                             // notify console of FAILURE
                             content += "FAILED WITH CRITICAL ERROR\n";
@@ -2572,7 +2278,7 @@ public class CMSAdminServlet extends AdminServlet {
                         auditSubjectID,
                         ILogger.SUCCESS);
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // notify console of SUCCESS
             results.put(Constants.PR_RUN_SELFTESTS_ON_DEMAND_CLASS,
@@ -2588,7 +2294,7 @@ public class CMSAdminServlet extends AdminServlet {
                         auditSubjectID,
                         ILogger.FAILURE);
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit1;
@@ -2599,7 +2305,7 @@ public class CMSAdminServlet extends AdminServlet {
                         auditSubjectID,
                         ILogger.FAILURE);
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit2;
@@ -2610,7 +2316,7 @@ public class CMSAdminServlet extends AdminServlet {
                         auditSubjectID,
                         ILogger.FAILURE);
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit3;

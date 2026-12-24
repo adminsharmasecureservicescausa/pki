@@ -19,10 +19,11 @@ package com.netscape.cms.servlet.key;
 
 import java.util.Date;
 
+import org.mozilla.jss.netscape.security.util.PrettyPrintFormat;
+
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
 import com.netscape.certsrv.base.MetaInfo;
-import com.netscape.cmscore.cert.PrettyPrintFormat;
+import com.netscape.cmscore.base.ArgBlock;
 import com.netscape.cmscore.dbs.KeyRecord;
 
 /**
@@ -46,6 +47,7 @@ public class KeyRecordParser {
     public final static String OUT_RECOVERED_ON = "recoveredOn";
 
     /* parameters to populate WrappingParams */
+    public final static String OUT_STORAGE_KEY_ALGORITHM = "storageKeyAlgorithm";
     public final static String OUT_SK_TYPE = "sessionKeyType";
     public final static String OUT_SK_KEYGEN_ALGORITHM = "sessionKeyKeyGenAlgorithm";
     public final static String OUT_SK_LENGTH = "sessionKeyLength";
@@ -64,7 +66,7 @@ public class KeyRecordParser {
     /**
      * Fills key record into argument block.
      */
-    public static void fillRecordIntoArg(KeyRecord rec, IArgBlock rarg)
+    public static void fillRecordIntoArg(KeyRecord rec, ArgBlock rarg)
             throws EBaseException {
         if (rec == null)
             return;

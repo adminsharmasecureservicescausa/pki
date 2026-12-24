@@ -32,7 +32,6 @@ import java.util.Vector;
 import org.dogtagpki.server.ca.CAConfig;
 import org.dogtagpki.server.ca.CAEngine;
 import org.dogtagpki.server.ca.CAEngineConfig;
-import org.dogtagpki.server.ca.ICMSCRLExtensions;
 import org.dogtagpki.server.ca.ProfileSubsystemConfig;
 import org.mozilla.jss.netscape.security.x509.AlgorithmId;
 import org.mozilla.jss.netscape.security.x509.CRLExtensions;
@@ -54,8 +53,9 @@ import com.netscape.certsrv.ca.ECAException;
 import com.netscape.certsrv.ca.EErrorPublishCRL;
 import com.netscape.certsrv.common.Constants;
 import com.netscape.certsrv.common.NameValuePairs;
-import com.netscape.certsrv.dbs.EDBNotAvailException;
-import com.netscape.certsrv.dbs.EDBRecordNotFoundException;
+import com.netscape.certsrv.dbs.DBNotAvailableException;
+import com.netscape.certsrv.dbs.DBRecordNotFoundException;
+import com.netscape.certsrv.dbs.certdb.CertId;
 import com.netscape.certsrv.logging.ILogger;
 import com.netscape.certsrv.logging.event.DeltaCRLGenerationEvent;
 import com.netscape.certsrv.logging.event.DeltaCRLPublishingEvent;
@@ -63,21 +63,16 @@ import com.netscape.certsrv.logging.event.FullCRLGenerationEvent;
 import com.netscape.certsrv.logging.event.FullCRLPublishingEvent;
 import com.netscape.certsrv.request.IRequestVirtualList;
 import com.netscape.certsrv.request.RequestId;
-import com.netscape.certsrv.util.IStatsSubsystem;
-import com.netscape.cms.logging.Logger;
-import com.netscape.cms.logging.SignedAuditLogger;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.dbs.CRLIssuingPointRecord;
 import com.netscape.cmscore.dbs.CRLRepository;
 import com.netscape.cmscore.dbs.CertRecord;
-import com.netscape.cmscore.dbs.CertRecordList;
-import com.netscape.cmscore.dbs.CertificateRepository;
-import com.netscape.cmscore.dbs.ElementProcessor;
 import com.netscape.cmscore.ldap.CAPublisherProcessor;
 import com.netscape.cmscore.ldap.LdapRule;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.request.CertRequestRepository;
 import com.netscape.cmscore.request.Request;
+import com.netscape.cmscore.util.StatsSubsystem;
 
 /**
  * This class encapsulates CRL issuing mechanism. CertificateAuthority
@@ -85,22 +80,21 @@ import com.netscape.cmscore.request.Request;
  * point contains information about CRL issuing and publishing parameters
  * as well as state information which includes last issued CRL, next CRL
  * serial number, time of the next update etc.
+ *
  * If autoUpdateInterval is set to non-zero value then worker thread
  * is created that will perform CRL update at scheduled intervals. Update
  * can also be triggered by invoking updateCRL method directly. Another
  * parameter minUpdateInterval can be used to prevent CRL
  * from being updated too often
- * <P>
  *
  * @author awnuk
  * @author lhsiao
  * @author galperin
- * @version $Revision$, $Date$
  */
 
-public class CRLIssuingPoint implements Runnable {
+public class CRLIssuingPoint {
 
-    public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CRLIssuingPoint.class);
+    public static final org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CRLIssuingPoint.class);
 
     public static final String PROP_PUBLISH_DN = "publishDN";
     public static final String PROP_PUBLISH_ON_START = "publishOnStart";
@@ -123,19 +117,13 @@ public class CRLIssuingPoint implements Runnable {
         NotInitialized,
         Initialized,
         InitializationFailed
-    };
-
-    private static Logger signedAuditLogger = SignedAuditLogger.getLogger();
+    }
 
     /* Foreign config param for IssuingDistributionPointExtension. */
     public static final String PROP_CACERTS = "onlyContainsCACerts";
 
     public static final long SECOND = 1000L;
     public static final long MINUTE = (SECOND * 60L);
-
-    private static final int CRL_PAGE_SIZE = 10000;
-
-    private static final String PROP_CRL_STARTING_NUMBER = "startingCrlNumber";
 
     /* configuration file property names */
 
@@ -145,7 +133,7 @@ public class CRLIssuingPoint implements Runnable {
 
     private int mCountMod = 0;
     private int mCount = 0;
-    private int mPageSize = CRL_PAGE_SIZE;
+    private int mPageSize;
 
     private CMSCRLExtensions mCMSCRLExtensions = null;
 
@@ -155,25 +143,14 @@ public class CRLIssuingPoint implements Runnable {
     protected String mId = null;
 
     /**
-     * Reference to the CertificateAuthority instance which owns this
-     * issuing point.
-     */
-    protected CertificateAuthority mCA;
-
-    /**
      * Reference to the CRL repository maintained in CA.
      */
     protected CRLRepository mCRLRepository;
 
     /**
-     * Reference to the cert repository maintained in CA.
-     */
-    private CertificateRepository mCertRepository;
-
-    /**
      * Enable CRL issuing point.
      */
-    private boolean mEnable = true;
+    boolean mEnable = true;
 
     /**
      * Description of the issuing point
@@ -197,7 +174,7 @@ public class CRLIssuingPoint implements Runnable {
     /**
      * Enable CRL cache.
      */
-    private boolean mEnableCRLCache = true;
+    boolean mEnableCRLCache = true;
     private boolean mCRLCacheIsCleared = true;
     private boolean mEnableCacheRecovery = false;
     private String mFirstUnsaved = null;
@@ -206,18 +183,18 @@ public class CRLIssuingPoint implements Runnable {
     /**
      * Last CRL cache update
      */
-    private long mLastCacheUpdate = 0;
+    long mLastCacheUpdate;
 
     /**
      * Time interval in milliseconds between consequential CRL cache
      * updates performed automatically.
      */
-    private long mCacheUpdateInterval;
+    long mCacheUpdateInterval;
 
     /**
      * Enable CRL updates.
      */
-    private boolean mEnableCRLUpdates = true;
+    boolean mEnableCRLUpdates = true;
 
     /**
      * CRL update schema.
@@ -228,23 +205,23 @@ public class CRLIssuingPoint implements Runnable {
     /**
      * Enable CRL daily updates at listed times.
      */
-    private boolean mEnableDailyUpdates = false;
-    private Vector<Vector<Integer>> mDailyUpdates = null;
+    boolean mEnableDailyUpdates;
+    Vector<Vector<Integer>> mDailyUpdates;
     private int mCurrentDay = 0;
     private int mLastDay = 0;
-    private int mTimeListSize = 0;
+    int mTimeListSize;
     private boolean mExtendedTimeList = false;
 
     /**
      * Enable CRL auto update with interval
      */
-    private boolean mEnableUpdateFreq = false;
+    boolean mEnableUpdateFreq;
 
     /**
      * Time interval in milliseconds between consequential CRL Enable CRL daily update at updates
      * performed automatically.
      */
-    private long mAutoUpdateInterval;
+    long mAutoUpdateInterval;
 
     /**
      * Minimum time interval in milliseconds between consequential
@@ -265,14 +242,14 @@ public class CRLIssuingPoint implements Runnable {
     /**
      * time to wait at the next loop if exception happens during CRL generation
      */
-    private long mUnexpectedExceptionWaitTime;
+    long mUnexpectedExceptionWaitTime;
 
     /**
      * Max number allowed to loop if exception happens during CRL generation.
      * When mUnexpectedExceptionLoopMax is reached, a slow down procedure
      * will be executed
      */
-    private int mUnexpectedExceptionLoopMax;
+    int mUnexpectedExceptionLoopMax;
 
      /**
       * next update as this update extension
@@ -296,11 +273,6 @@ public class CRLIssuingPoint implements Runnable {
      */
     private String mSigningAlgorithm = null;
     private String mLastSigningAlgorithm = null;
-
-    /**
-     * Cached value of the CRL extensions to be placed in CRL
-     */
-    //protected CRLExtensions mCrlExtensions;
 
     /**
      * CRL number
@@ -331,18 +303,17 @@ public class CRLIssuingPoint implements Runnable {
     /**
      * Worker thread doing auto-update
      */
-    private Thread mUpdateThread = null;
+    Thread mUpdateThread;
 
     /**
      * for going one more round when auto-interval is set to 0 (turned off)
      */
-    private boolean mDoLastAutoUpdate = false;
+    boolean mDoLastAutoUpdate;
 
     /**
      * whether issuing point has been initialized.
      */
-    private CRLIssuingPointStatus mInitialized =
-        CRLIssuingPointStatus.NotInitialized;
+    CRLIssuingPointStatus mInitialized = CRLIssuingPointStatus.NotInitialized;
 
     /**
      * number of entries in the CRL
@@ -367,8 +338,8 @@ public class CRLIssuingPoint implements Runnable {
 
     private int mUpdatingCRL = CRL_UPDATE_DONE;
 
-    private boolean mDoManualUpdate = false;
-    private String mSignatureAlgorithmForManualUpdate = null;
+    boolean mDoManualUpdate;
+    String mSignatureAlgorithmForManualUpdate;
 
     private boolean mPublishOnStart = false;
     private long[] mSplits = new long[10];
@@ -383,22 +354,29 @@ public class CRLIssuingPoint implements Runnable {
     private boolean mAutoUpdateIntervalEffectiveAtStart = false;
 
 
-     /* Optional future value for thisUpdate field of generated CRL
-      * Feature for now only available by command line "sslget" examples:
-      *
-      * # with future update date:
-
-       sslget -n "PKI Administrator for localhost.localdomain"
-             -e "crlIssuingPoint=MasterCRL&signatureAlgorithm&waitForUpdate=true&clearCRLCache=true&customFutureThisUpdateDateValue=2020:9:22:13:0:0"
-             -v -d . -p ""  -r /ca/agent/ca/updateCRL localhost.localdomain:8443
-
-
-       # Cancel any outstanding future thisUpdate value already established, if necessary to recover
-       sslget -n "PKI Administrator for localhost.localdomain"
-             -e "crlIssuingPoint=MasterCRL&signatureAlgorithm&waitForUpdate=true&clearCRLCache=true&cancelCurCustomFutureThisUpdateValue=true"
-             -v -d . -p ""  -r /ca/agent/ca/updateCRL localhost.localdomain:8443
-
-
+    /**
+     * Optional future value for thisUpdate field of generated CRL.
+     * Feature for now only available by command line:
+     *
+     * # with future update date:
+     * curl \
+     *     --cert-type P12 \
+     *     --cert /root/.dogtag/pki-tomcat/ca_admin_cert.p12:Secret.123 \
+     *     -sk \
+     *     -d "crlIssuingPoint=MasterCRL&waitForUpdate=true&clearCRLCache=true&customFutureThisUpdateDateValue=2020:9:22:13:0:0&xml=true" \
+     *     https://$HOSTNAME:8443/ca/agent/ca/updateCRL \
+     *     | xmllint --format -
+     *
+     * # Cancel any outstanding future thisUpdate value already established, if necessary to recover
+     * curl \
+     *     --cert-type P12 \
+     *     --cert /root/.dogtag/pki-tomcat/ca_admin_cert.p12:Secret.123 \
+     *     -sk \
+     *     -d "crlIssuingPoint=MasterCRL&waitForUpdate=true&clearCRLCache=true&cancelCurCustomFutureThisUpdateValue=true&xml=true" \
+     *     https://$HOSTNAME:8443/ca/agent/ca/updateCRL \
+     *     | xmllint --format -
+     *
+     * See also https://github.com/dogtagpki/pki/wiki/UpdateCRL-Service
      */
     private Date mCustomFutureThisUpdateValue = null;
 
@@ -408,7 +386,7 @@ public class CRLIssuingPoint implements Runnable {
 
     /**
      * Constructs a CRL issuing point from instantiating from class name.
-     * CRL Issuing point must be followed by method call init(CA, id, config);
+     * CRL Issuing point must be followed by method call init(id, config);
      */
     public CRLIssuingPoint() {
     }
@@ -497,7 +475,7 @@ public class CRLIssuingPoint implements Runnable {
      *
      * @return list of CRL extensions
      */
-    public ICMSCRLExtensions getCRLExtensions() {
+    public CMSCRLExtensions getCRLExtensions() {
         return mCMSCRLExtensions;
     }
 
@@ -510,7 +488,6 @@ public class CRLIssuingPoint implements Runnable {
 
     public void setCancelCurFutureThisUpdateValue(boolean b) {
         mCancelCurFutureThisUpdateValue = b;
-
     }
 
     /**
@@ -556,7 +533,7 @@ public class CRLIssuingPoint implements Runnable {
      * @return true if CRL includes profile certificates only
      */
     public boolean isProfileCertsOnly() {
-        return (mProfileCertsOnly && mProfileList != null && mProfileList.size() > 0);
+        return (mProfileCertsOnly && mProfileList != null && !mProfileList.isEmpty());
     }
 
     /**
@@ -567,7 +544,7 @@ public class CRLIssuingPoint implements Runnable {
     public boolean checkCurrentProfile(String id) {
         boolean b = false;
 
-        if (mProfileCertsOnly && mProfileList != null && mProfileList.size() > 0) {
+        if (mProfileCertsOnly && mProfileList != null && !mProfileList.isEmpty()) {
             for (int k = 0; k < mProfileList.size(); k++) {
                 String profileId = mProfileList.elementAt(k);
                 if (id != null && profileId != null && profileId.equalsIgnoreCase(id)) {
@@ -582,16 +559,15 @@ public class CRLIssuingPoint implements Runnable {
 
     /**
      * Initializes a CRL issuing point config.
-     * <P>
      *
-     * @param ca reference to CertificateAuthority instance which
-     *            owns this issuing point.
      * @param id string id of this CRL issuing point.
      * @param config configuration of this CRL issuing point.
      * @exception EBaseException if initialization failed
      */
-    public void init(CertificateAuthority ca, String id, CRLIssuingPointConfig config) throws EBaseException {
-        mCA = ca;
+    public void init(String id, CRLIssuingPointConfig config) throws EBaseException {
+
+        logger.info("CRLIssuingPoint: Initializing " + id);
+
         mId = id;
 
         if (mId.equals(CertificateAuthority.PROP_MASTER_CRL)) {
@@ -608,19 +584,18 @@ public class CRLIssuingPoint implements Runnable {
 
         mConfigStore = config;
 
-        CAConfig caConfig = mCA.getConfigStore();
+        CAEngine engine = CAEngine.getInstance();
+        CAEngineConfig engineConfig = engine.getConfig();
+        CAConfig caConfig = engineConfig.getCAConfig();
         CRLConfig crlConfig = caConfig.getCRLConfig();
-        mPageSize = crlConfig.getInteger(CertificateAuthority.PROP_CRL_PAGE_SIZE, CRL_PAGE_SIZE);
-        logger.debug("CRL Page Size: " + mPageSize);
+
+        mPageSize = crlConfig.getPageSize();
+        logger.debug("CRLIssuingPoint: - page size: " + mPageSize);
 
         mCountMod = mConfigStore.getCountMod();
 
-        CAEngine engine = CAEngine.getInstance();
         mCRLRepository = engine.getCRLRepository();
-        mCertRepository = engine.getCertificateRepository();
         mPublisherProcessor = engine.getPublisherProcessor();
-
-        //mCRLPublisher = mCA.getCRLPublisher();
 
         // read in config parameters.
         initConfig(mConfigStore);
@@ -690,12 +665,12 @@ public class CRLIssuingPoint implements Runnable {
             if (times1.size() != times2.size())
                 identical = false;
             for (int j = 0; identical && j < times1.size(); j++) {
-                if ((((times1.elementAt(j))).intValue()) != (((times2.elementAt(j))).intValue())) {
+                if ((times1.elementAt(j)).intValue() != (times2.elementAt(j).intValue())) {
                     identical = false;
                 }
             }
         }
-        logger.debug("areTimeListsIdentical:  identical: " + identical);
+        logger.debug("CRLIssuingPoint: time lists identical: " + identical);
         return identical;
     }
 
@@ -705,7 +680,7 @@ public class CRLIssuingPoint implements Runnable {
             Vector<Integer> listedTimes = listedDays.elementAt(i);
             listSize += ((listedTimes != null) ? listedTimes.size() : 0);
         }
-        logger.debug("getTimeListSize:  ListSize=" + listSize);
+        logger.debug("CRLIssuingPoint: time list size: " + listSize);
         return listSize;
     }
 
@@ -740,11 +715,10 @@ public class CRLIssuingPoint implements Runnable {
                     listedDays.addElement(listedTimes);
                 }
                 continue;
-            } else {
-                listedTimes = new Vector<>();
-                listedDays.addElement(listedTimes);
-                timeListPresent = true;
             }
+            listedTimes = new Vector<>();
+            listedDays.addElement(listedTimes);
+            timeListPresent = true;
             int t0 = -1;
             StringTokenizer times = new StringTokenizer(dayList, ",");
             while (times.hasMoreTokens()) {
@@ -757,13 +731,12 @@ public class CRLIssuingPoint implements Runnable {
                 int t = checkTime(time);
                 if (t < 0) {
                     return null;
+                }
+                if (t > t0) {
+                    listedTimes.addElement(Integer.valueOf(k * t));
+                    t0 = t;
                 } else {
-                    if (t > t0) {
-                        listedTimes.addElement(Integer.valueOf(k * t));
-                        t0 = t;
-                    } else {
-                        return null;
-                    }
+                    return null;
                 }
             }
         }
@@ -792,7 +765,7 @@ public class CRLIssuingPoint implements Runnable {
         CAEngineConfig engineConfig = engine.getConfig();
         ProfileSubsystemConfig profileSubsystemConfig = engineConfig.getProfileSubsystemConfig();
         if (profileSubsystemConfig != null)
-            e = profileSubsystemConfig.getSubStoreNames();
+            e = profileSubsystemConfig.getSubStoreNames().elements();
         if (list == null)
             return null;
         if (list.length() > 0 && list.charAt(list.length() - 1) == ',')
@@ -867,12 +840,14 @@ public class CRLIssuingPoint implements Runnable {
 
         // get next update grace period
         mNextUpdateGracePeriod = MINUTE * config.getNextUpdateGracePeriod();
+
         // get unexpected exception wait time; default to 30 minutes
         mUnexpectedExceptionWaitTime = MINUTE * config.getUnexpectedExceptionWaitTime();
-        logger.debug("CRLIssuingPoint:initConfig: mUnexpectedExceptionWaitTime set to " + mUnexpectedExceptionWaitTime);
+        logger.debug("CRLIssuingPoint: unexpected exception wait time: " + mUnexpectedExceptionWaitTime);
+
         // get unexpected exception loop max; default to 10 times
         mUnexpectedExceptionLoopMax = config.getUnexpectedExceptionLoopMax();
-        logger.debug("CRLIssuingPoint:initConfig: mUnexpectedExceptionLoopMax set to " + mUnexpectedExceptionLoopMax);
+        logger.debug("CRLIssuingPoint: unexpected exception loop max: " + mUnexpectedExceptionLoopMax);
 
         // get next update as this update extension
         mNextAsThisUpdateExtension = MINUTE * config.getNextAsThisUpdateExtension();
@@ -891,12 +866,14 @@ public class CRLIssuingPoint implements Runnable {
 
         // Get default signing algorithm.
         // check if algorithm is supported.
-        mSigningAlgorithm = mCA.getCRLSigningUnit().getDefaultAlgorithm();
+        CAEngine engine = CAEngine.getInstance();
+        CertificateAuthority ca = engine.getCA();
+        mSigningAlgorithm = ca.getCRLSigningUnit().getDefaultAlgorithm();
         String algorithm = config.getSigningAlgorithm();
 
         if (algorithm != null) {
             // make sure this algorithm is acceptable to CA.
-            mCA.getCRLSigningUnit().checkSigningAlgorithmFromName(algorithm);
+            ca.getCRLSigningUnit().checkSigningAlgorithmFromName(algorithm);
             mSigningAlgorithm = algorithm;
         }
 
@@ -909,10 +886,9 @@ public class CRLIssuingPoint implements Runnable {
 
         mCMSCRLExtensions = new CMSCRLExtensions(this, config);
 
-        mExtendedNextUpdate =
-                ((mUpdateSchema > 1 || (mEnableDailyUpdates && mExtendedTimeList)) && isDeltaCRLEnabled()) ?
-                                config.getExtendedNextUpdate() :
-                                false;
+        mExtendedNextUpdate = (
+                (mUpdateSchema > 1 || (mEnableDailyUpdates && mExtendedTimeList)) && isDeltaCRLEnabled())
+                && config.getExtendedNextUpdate();
 
         // Get serial number ranges if any.
         mBeginSerial = config.getCRLBeginSerialNo();
@@ -929,9 +905,10 @@ public class CRLIssuingPoint implements Runnable {
         }
 
         mAutoUpdateIntervalEffectiveAtStart = config.getAutoUpdateIntervalEffectiveAtStart();
-        logger.debug("CRLIssuingPoint.initConfig : mAutoUpdateIntervalEffectiveAtStart: " +  mAutoUpdateIntervalEffectiveAtStart);
-	mForbidCustomFutureThisUpdateValue = config.getBoolean("forbidCustomFutureThisUpdateValue",true);
-        logger.debug("CRLIssuingPoint.initConfig: mForbidCustomFutureThisUpdateValue " + mForbidCustomFutureThisUpdateValue);
+        logger.debug("CRLIssuingPoint: auto update interval effective at start: " + mAutoUpdateIntervalEffectiveAtStart);
+
+        mForbidCustomFutureThisUpdateValue = config.getBoolean("forbidCustomFutureThisUpdateValue", true);
+        logger.debug("CRLIssuingPoint: forbid future thisUpdate: " + mForbidCustomFutureThisUpdateValue);
     }
 
     /**
@@ -941,7 +918,7 @@ public class CRLIssuingPoint implements Runnable {
      * Do not call it from init(), because it will block CMS on start.
      * @throws EBaseException
      */
-    private void initCRL() throws EBaseException {
+    void initCRL() throws EBaseException {
         CRLIssuingPointRecord crlRecord = null;
 
         mLastCacheUpdate = System.currentTimeMillis() + mCacheUpdateInterval;
@@ -950,12 +927,12 @@ public class CRLIssuingPoint implements Runnable {
             logger.info("CRLIssuingPoint: reading CRL issuing point: " + mId);
             crlRecord = mCRLRepository.readCRLIssuingPointRecord(mId);
 
-        } catch (EDBNotAvailException e) {
+        } catch (DBNotAvailableException e) {
             logger.error(CMS.getLogMessage("CMSCORE_CA_ISSUING_INST_CRL", e.toString()), e);
             mInitialized = CRLIssuingPointStatus.InitializationFailed;
             return;
 
-        } catch (EDBRecordNotFoundException e) {
+        } catch (DBRecordNotFoundException e) {
             logger.warn("CRLIssuingPoint: CRL issuing point not found: " + mId);
         }
 
@@ -996,15 +973,17 @@ public class CRLIssuingPoint implements Runnable {
 
             mNextUpdate = crlRecord.getNextUpdate();
 
-            logger.debug("CRLIssuingPoint.initCRL: mNextUpdate: " + mNextUpdate);
+            logger.debug("CRLIssuingPoint: next update: " + mNextUpdate);
 
             if (isDeltaCRLEnabled()) {
                 mNextDeltaUpdate = (mNextUpdate != null) ? new Date(mNextUpdate.getTime()) : null;
             }
 
             mFirstUnsaved = crlRecord.getFirstUnsaved();
-            logger.debug("initCRL  CRLNumber=" + mCRLNumber.toString() + "  CRLSize=" + mCRLSize +
-                            "  FirstUnsaved=" + mFirstUnsaved);
+            logger.debug("CRLIssuingPoint: CRL number: " + mCRLNumber);
+            logger.debug("CRLIssuingPoint: CRL size: " + mCRLSize);
+            logger.debug("CRLIssuingPoint: first unsaved: " + mFirstUnsaved);
+
             if (mFirstUnsaved == null ||
                     (mFirstUnsaved != null && mFirstUnsaved.equals(CRLIssuingPointRecord.NEW_CACHE))) {
                 clearCRLCache();
@@ -1033,23 +1012,33 @@ public class CRLIssuingPoint implements Runnable {
                     if (x509crl != null) {
                         mLastFullUpdate = x509crl.getThisUpdate();
                         if (mEnableCRLCache) {
+                            logger.info("CRLIssuingPoint: Loading CRL cache");
+
                             if (mCRLCacheIsCleared && mUpdatingCRL == CRL_UPDATE_DONE) {
                                 mRevokedCerts = crlRecord.getRevokedCerts();
                                 if (mRevokedCerts == null) {
                                     mRevokedCerts = new Hashtable<>();
                                 }
+                                logger.debug("CRLIssuingPoint: - revoked certs: " + mRevokedCerts.size());
+
                                 mUnrevokedCerts = crlRecord.getUnrevokedCerts();
                                 if (mUnrevokedCerts == null) {
                                     mUnrevokedCerts = new Hashtable<>();
                                 }
+                                logger.debug("CRLIssuingPoint: - unrevoked certs: " + mUnrevokedCerts.size());
+
                                 mExpiredCerts = crlRecord.getExpiredCerts();
                                 if (mExpiredCerts == null) {
                                     mExpiredCerts = new Hashtable<>();
                                 }
+                                logger.debug("CRLIssuingPoint: - expired certs: " + mExpiredCerts.size());
+
                                 if (isDeltaCRLEnabled()) {
                                     mNextUpdate = x509crl.getNextUpdate();
                                 }
+
                                 mCRLCerts = x509crl.getListOfRevokedCertificates();
+                                logger.debug("CRLIssuingPoint: - CRL certs: " + mCRLCerts.size());
                             }
                             if (mFirstUnsaved != null && !mFirstUnsaved.equals(CRLIssuingPointRecord.CLEAN_CACHE)) {
                                 recoverCRLCache();
@@ -1062,13 +1051,7 @@ public class CRLIssuingPoint implements Runnable {
                             try {
                                 publishCRL(x509crl);
                                 x509crl = null;
-
-                            } catch (EBaseException e) {
-                                x509crl = null;
-                                logger.warn(CMS.getLogMessage("CMSCORE_CA_ISSUING_PUBLISH_CRL", mCRLNumber.toString(),
-                                                e.toString()), e);
-
-                            } catch (OutOfMemoryError e) {
+                            } catch (EBaseException | OutOfMemoryError e) {
                                 x509crl = null;
                                 logger.warn(CMS.getLogMessage("CMSCORE_CA_ISSUING_PUBLISH_CRL", mCRLNumber.toString(),
                                                 e.toString()), e);
@@ -1081,15 +1064,17 @@ public class CRLIssuingPoint implements Runnable {
 
         if (crlRecord == null) {
             // no crl was ever created, or crl in db is corrupted.
-            logger.info("CRLIssuingPoint: creating new CRL issuing point: " + mId);
+            logger.info("CRLIssuingPoint: Creating new CRL issuing point: " + mId);
 
-            CAConfig caConfig = mCA.getConfigStore();
+            CAEngine engine = CAEngine.getInstance();
+            CAEngineConfig engineConfig = engine.getConfig();
+            CAConfig caConfig = engineConfig.getCAConfig();
             CRLConfig crlConfig = caConfig.getCRLConfig();
             CRLIssuingPointConfig ipConfig = crlConfig.getCRLIssuingPointConfig(mId);
 
             try {
-                BigInteger startingCrlNumberBig = ipConfig.getBigInteger(PROP_CRL_STARTING_NUMBER, BigInteger.ZERO);
-                logger.debug("CRLIssuingPoint: startingCrlNumber: " + startingCrlNumberBig);
+                BigInteger startingCrlNumberBig = ipConfig.getStartingCRLNumber();
+                logger.debug("CRLIssuingPoint: starting CRL number: " + startingCrlNumberBig);
 
                 // Check for bogus negative value
 
@@ -1121,7 +1106,7 @@ public class CRLIssuingPoint implements Runnable {
 
                 if (crlRecord != null) {
                     // This will trigger updateCRLNow, which will also publish CRL.
-                    if ((mDoManualUpdate == false) &&
+                    if ((!mDoManualUpdate) &&
                             (mEnableCRLCache || mAlwaysUpdate ||
                             (mEnableUpdateFreq && mAutoUpdateInterval > 0))) {
                         mInitialized = CRLIssuingPointStatus.Initialized;
@@ -1388,19 +1373,16 @@ public class CRLIssuingPoint implements Runnable {
                     if (issuingDistributionPoint != null && params.size() > 1) {
                         boolean onlyContainsCACerts = issuingDistributionPoint.getOnlyContainsCACerts();
                         if (onlyContainsCACerts != mCACertsOnly) {
-                            CAConfig caConfig = mCA.getConfigStore();
+                            CAEngine engine = CAEngine.getInstance();
+                            CAEngineConfig engineConfig = engine.getConfig();
+                            CAConfig caConfig = engineConfig.getCAConfig();
                             CRLConfig crlConfig = caConfig.getCRLConfig();
                             CRLIssuingPointConfig ipConfig = crlConfig.getCRLIssuingPointConfig(mId);
-                            CRLIssuingPointExtensionsConfig crlExtsConfig = ipConfig.getExtensionsConfig();
-                            ConfigStore crlExtsSubStore = crlExtsConfig.getSubStore(IssuingDistributionPointExtension.NAME, ConfigStore.class);
+                            CRLExtensionsConfig crlExtsConfig = ipConfig.getExtensionsConfig();
+                            CRLExtensionConfig crlExtsSubStore = crlExtsConfig.getExtensionConfig(IssuingDistributionPointExtension.NAME);
 
                             if (crlExtsSubStore != null) {
-                                String val = "";
-                                if (mCACertsOnly == true) {
-                                    val = Constants.TRUE;
-                                } else {
-                                    val = Constants.FALSE;
-                                }
+                                String val = mCACertsOnly ? Constants.TRUE : Constants.FALSE;
                                 crlExtsSubStore.putString(PROP_CACERTS, val);
                                 try {
                                     crlExtsSubStore.commit(true);
@@ -1464,15 +1446,6 @@ public class CRLIssuingPoint implements Runnable {
         mEnable = false;
 
         setAutoUpdates();
-        /*
-        if (mUpdateThread != null) {
-            try {
-                mUpdateThread.interrupt();
-            }
-            catch (Exception e) {
-            }
-        }
-        */
     }
 
     /**
@@ -1621,19 +1594,8 @@ public class CRLIssuingPoint implements Runnable {
     public Set<RevokedCertificate> getRevokedCertificates(int start, int end) {
         if (mCRLCacheIsCleared || mCRLCerts == null || mCRLCerts.isEmpty()) {
             return null;
-        } else {
-            Set<RevokedCertificate> certSet = new LinkedHashSet<>(mCRLCerts.values());
-            return certSet;
         }
-    }
-
-    /**
-     * Returns certificate authority.
-     *
-     * @return certificate authority
-     */
-    public CertificateAuthority getCertificateAuthority() {
-        return mCA;
+        return new LinkedHashSet<>(mCRLCerts.values());
     }
 
     /**
@@ -1652,7 +1614,9 @@ public class CRLIssuingPoint implements Runnable {
 
             logger.info(CMS.getLogMessage("CMSCORE_CA_ISSUING_START_CRL", mId));
 
-            mUpdateThread = new Thread(this, "CRLIssuingPoint-" + mId);
+            CRLAutoUpdateTask task = new CRLAutoUpdateTask(this);
+
+            mUpdateThread = new Thread(task, "CRLIssuingPoint-" + mId);
             mUpdateThread.setDaemon(true);
             mUpdateThread.start();
         }
@@ -1727,7 +1691,7 @@ public class CRLIssuingPoint implements Runnable {
      *            otherwise returns the next update time for CRL.
      * @return delay to the next update time or the next update time itself
      */
-    private long findNextUpdate(boolean fromLastUpdate, boolean delta) {
+    long findNextUpdate(boolean fromLastUpdate, boolean delta) {
         long now = System.currentTimeMillis();
 
         //If we have already created a future thisUpdate value, make "now" this time in the future.
@@ -1755,10 +1719,10 @@ public class CRLIssuingPoint implements Runnable {
         long next = 0L;
         long nextUpdate = 0L;
 
-        logger.debug("CRLIssuingPoint.findNextUpdate: mLastUpdate: " + mLastUpdate);
-        logger.debug("CRLIssuingPoint.findNextUpdate: mNextUpdate: " + mNextUpdate);
-        logger.debug("CRLIssuingPoint.findNextUpdate: mAutoUpdateInterval: " + mAutoUpdateInterval / 60000);
-        logger.debug("CRLIssuingPOint.findNextUpdate: lastUpdate: " + new Date(lastUpdate));
+        logger.debug("CRLIssuingPoint: last update: " + mLastUpdate);
+        logger.debug("CRLIssuingPoint: next update: " + mNextUpdate);
+        logger.debug("CRLIssuingPoint: auto update interval: " + mAutoUpdateInterval / 60000);
+        logger.debug("CRLIssuingPOint: last lpdate: " + new Date(lastUpdate));
 
         int numberOfDays = (int) ((startOfToday - lastUpdateDay) / oneDay);
         if (numberOfDays > 0 && mDailyUpdates.size() > 1 &&
@@ -1776,7 +1740,7 @@ public class CRLIssuingPoint implements Runnable {
         }
 
         if (mEnableDailyUpdates &&
-                mDailyUpdates != null && mDailyUpdates.size() > 0) {
+                mDailyUpdates != null && !mDailyUpdates.isEmpty()) {
             int n = 0;
             if (mDailyUpdates.size() == 1 && mDailyUpdates.elementAt(0).size() == 1 &&
                     mEnableUpdateFreq && mAutoUpdateInterval > 0) {
@@ -1818,7 +1782,8 @@ public class CRLIssuingPoint implements Runnable {
                 if (last > nowToday) {
                     last = nowToday - 100; // 100ms - precision
                 }
-                int i, m;
+                int i;
+                int m;
                 for (i = 0, m = 0; i < mCurrentDay; i++) {
                     m += mDailyUpdates.elementAt(i).size();
                 }
@@ -1875,7 +1840,7 @@ public class CRLIssuingPoint implements Runnable {
                     int j = i - mDailyUpdates.elementAt(mCurrentDay).size();
                     int nDays = 1;
                     long t = 0;
-                    if (mDailyUpdates.size() >= 1) {
+                    if (!mDailyUpdates.isEmpty()) {
                         while (nDays <= mDailyUpdates.size()) {
                             int nextDay = (mCurrentDay + nDays) % mDailyUpdates.size();
                             if (j < mDailyUpdates.elementAt(nextDay).size()) {
@@ -1900,9 +1865,8 @@ public class CRLIssuingPoint implements Runnable {
                                     }
                                 }
                                 break;
-                            } else {
-                                j -= mDailyUpdates.elementAt(nextDay).size();
                             }
+                            j -= mDailyUpdates.elementAt(nextDay).size();
                             nDays++;
                         }
                     }
@@ -1922,7 +1886,7 @@ public class CRLIssuingPoint implements Runnable {
             }
         }
 
-        logger.debug("CRLIssuingPoint.findNextUpdate: nextUpdate : " + new Date(nextUpdate) + " next: " + new Date(next));
+        logger.debug("CRLIssuingPoint: next update: " + new Date(nextUpdate) + " next: " + new Date(next));
 
         if (fromLastUpdate && nextUpdate > 0 && (nextUpdate < next || nextUpdate >= now)) {
             // We have the one time schedule updated flag set in CS.cfg, which means
@@ -1934,191 +1898,38 @@ public class CRLIssuingPoint implements Runnable {
                 // Check and see if the new schedule has taken us into the past:
                 if(next <= now ) {
                     mNextUpdate = new Date(now);
-                    logger.debug("CRLIssuingPoint.findNextUpdate: schedule updated to the past. Making mNextUpdate now: " +  mNextUpdate);
+                    logger.debug("CRLIssuingPoint: schedule updated to the past. Making nextUpdate now: " +  mNextUpdate);
                     next = now;
                 }  else {
                     //alter the value of the nextUpdate to be the time calculated from the new schedule
                     mNextUpdate = new Date(next);
                 }
 
-                logger.debug("CRLIssuingPoint.findNextUpdate: taking updated schedule value: " + mNextUpdate);
+                logger.debug("CRLIssuingPoint: taking updated schedule value: " + mNextUpdate);
                 // Now clear it since we only want this once upon startup.
                 mAutoUpdateIntervalEffectiveAtStart = false;
             } else {
-                logger.debug("CRLIssuingPoint.findNextUpdate: taking current schedule's nextUpdate value: " + new Date(nextUpdate));
+                logger.debug("CRLIssuingPoint: taking current schedule's nextUpdate value: " + new Date(nextUpdate));
                 //Normal behavior where the previous or current shedule's nextUpdate time is observed.
                 next = nextUpdate;
             }
         }
 
-        logger.debug("findNextUpdate:  "
+        logger.debug("CRLIssuingPoint: nextUpdate: "
                 + ((new Date(next)).toString()) + ((fromLastUpdate) ? "  delay: " + (next - now) : ""));
 
         return (fromLastUpdate) ? next - now : next;
     }
 
-    public void handleUnexpectedFailure(int loopCounter, long timeOfUnexpectedFailure) {
-
-        logger.info("CRLIssuingPoint: Handling unexpected failure");
-        logger.info("CRLIssuingPoint: - loop counter: " + loopCounter);
-
-        if (loopCounter <= mUnexpectedExceptionLoopMax) {
-            logger.info("CRLIssuingPoint: Max loop not reached, no wait time");
-            return;
-        }
-
-        logger.info("CRLIssuingPoint: Max loop reached, slowdown procedure ensues");
-
-        long now = System.currentTimeMillis();
-        logger.info("CRLIssuingPoint: - now: " + now);
-        logger.info("CRLIssuingPoint: - time of unexpected failure: " + timeOfUnexpectedFailure);
-
-        long timeLapse = now - timeOfUnexpectedFailure;
-        logger.info("CRLIssuingPoint: - time lapse: " + timeLapse);
-
-        long waitTime = mUnexpectedExceptionWaitTime - timeLapse;
-        logger.info("CRLIssuingPoint: Wait time after last failure:" + waitTime);
-
-        if (waitTime <= 0) {
-            logger.info("CRLIssuingPoint: No wait after failure");
-            return;
-        }
-
-        logger.info("CRLIssuingPoint: Waiting for " + waitTime + " ms");
-
-        try {
-            wait(waitTime);
-
-        } catch (InterruptedException e) {
-            logger.error("CRLIssuingPoint: " + e.getMessage(), e);
-        }
-
-        // timeOfUnexpectedFailure will be reset again if it still fails
-    }
-
-    /**
-     * Implements Runnable interface. Defines auto-update
-     * logic used by worker thread.
-     * <P>
-     */
-    @Override
-    public void run() {
-        /*
-         * mechnism to slow down the infinite loop when depending
-         * components are not available: e.g. Directory server, HSM
-         */
-        boolean unexpectedFailure = false;
-        long timeOfUnexpectedFailure = 0;
-        int loopCounter = 0;
-
-        try {
-            while (mEnable && ((mEnableCRLCache && mCacheUpdateInterval > 0) ||
-                    (mInitialized == CRLIssuingPointStatus.NotInitialized) ||
-                    mDoLastAutoUpdate || (mEnableCRLUpdates &&
-                    ((mEnableDailyUpdates && mDailyUpdates != null &&
-                            mTimeListSize > 0) ||
-                            (mEnableUpdateFreq && mAutoUpdateInterval > 0) ||
-                    mDoManualUpdate)))) {
-
-                synchronized (this) {
-                    long delay = 0;
-                    long delay2 = 0;
-                    boolean doCacheUpdate = false;
-                    boolean scheduledUpdates = mEnableCRLUpdates &&
-                            ((mEnableDailyUpdates && mDailyUpdates != null &&
-                            mTimeListSize > 0) ||
-                            (mEnableUpdateFreq && mAutoUpdateInterval > 0));
-
-                    if (mInitialized == CRLIssuingPointStatus.NotInitialized) {
-                        initCRL();
-                    }
-
-                    if ((mEnableCRLUpdates && mDoManualUpdate) || mDoLastAutoUpdate) {
-                        delay = 0;
-                    } else if (scheduledUpdates) {
-                        delay = findNextUpdate(true, false);
-                    }
-
-                    if (mEnableCRLCache && mCacheUpdateInterval > 0) {
-                        delay2 = mLastCacheUpdate + mCacheUpdateInterval -
-                                System.currentTimeMillis();
-                        if (delay2 < delay ||
-                                (!(scheduledUpdates || mDoLastAutoUpdate ||
-                                (mEnableCRLUpdates && mDoManualUpdate)))) {
-                            delay = delay2;
-                            if (delay <= 0) {
-                                doCacheUpdate = true;
-                                mLastCacheUpdate = System.currentTimeMillis();
-                            }
-                        }
-                    }
-
-                    if (delay > 0) {
-                        try {
-                            wait(delay);
-                        } catch (InterruptedException e) {
-                        }
-                    } else {
-                        /*
-                         * handle last failure so we don't get into
-                         * non-delayed loop
-                         */
-                        if (unexpectedFailure == true) {
-                            // it gets mUnexpectedExceptionLoopMax tries
-                            loopCounter++;
-                            handleUnexpectedFailure(loopCounter, timeOfUnexpectedFailure);
-                        }
-
-                        logger.debug("CRLIssuingPoint:run(): before CRL generation");
-                        try {
-                            if (doCacheUpdate) {
-                                updateCRLCacheRepository();
-                            } else if (mAutoUpdateInterval > 0 || mDoLastAutoUpdate || mDoManualUpdate) {
-                                updateCRL();
-                            }
-                            // reset if no exception
-                            if (unexpectedFailure == true) {
-                                logger.debug("CRLIssuingPoint:run(): reset unexpectedFailure values if no Exception.");
-                                unexpectedFailure = false;
-                                timeOfUnexpectedFailure = 0;
-                                loopCounter = 0;
-                            }
-                        } catch (Exception e) {
-                            logger.debug("CRLIssuingPoint:run(): unexpectedFailure occurred:" + e);
-                            unexpectedFailure = true;
-                            timeOfUnexpectedFailure = System.currentTimeMillis();
-                            logger.warn(CMS.getLogMessage("CMSCORE_CA_ISSUING_CRL",
-                                    (doCacheUpdate) ? "update CRL cache" : "update CRL", e.toString()));
-                            logger.warn((doCacheUpdate) ? "update CRL cache" : "update CRL" + " error " + e, e);
-                        }
-                        // put this here to prevent continuous loop if internal
-                        // db is down.
-                        if (mDoLastAutoUpdate)
-                            logger.debug("CRLIssuingPoint:run(): mDoLastAutoUpdate set to false");
-                            mDoLastAutoUpdate = false;
-                        if (mDoManualUpdate) {
-                            logger.debug("CRLIssuingPoint:run(): mDoManualUpdate set to false");
-                            mDoManualUpdate = false;
-                            mSignatureAlgorithmForManualUpdate = null;
-                        }
-                    }
-
-                }
-            }
-        } catch (EBaseException e1) {
-            e1.printStackTrace();
-        }
-        logger.debug("CRLIssuingPoint:run(): out of the while loop");
-        mUpdateThread = null;
-    }
-
     /**
      * Updates CRL and publishes it.
      */
-    private void updateCRL() throws EBaseException {
+    void updateCRL() throws EBaseException {
         if (mDoManualUpdate && mSignatureAlgorithmForManualUpdate != null) {
+            logger.info("CRLIssuingPoint: Updating CRL now with " + mSignatureAlgorithmForManualUpdate);
             updateCRLNow(mSignatureAlgorithmForManualUpdate);
         } else {
+            logger.info("CRLIssuingPoint: Updating CRL now");
             updateCRLNow();
         }
     }
@@ -2132,6 +1943,10 @@ public class CRLIssuingPoint implements Runnable {
      * @return filter used to search local directory
      */
     public String getFilter() {
+
+        CAEngine engine = CAEngine.getInstance();
+        CertificateAuthority ca = engine.getCA();
+
         // PLEASE DONT CHANGE THE FILTER. It is indexed.
         // Changing it will degrade performance. See
         // also com.netscape.certsetup.LDAPUtil.java
@@ -2147,7 +1962,7 @@ public class CRLIssuingPoint implements Runnable {
             filter += "(x509cert.BasicConstraints.isCA=on)";
         }
 
-        if (mProfileCertsOnly && mProfileList != null && mProfileList.size() > 0) {
+        if (mProfileCertsOnly && mProfileList != null && !mProfileList.isEmpty()) {
             if (mProfileList.size() > 1) {
                 filter += "(|";
             }
@@ -2172,9 +1987,9 @@ public class CRLIssuingPoint implements Runnable {
 
         String issuerFilter =
             "(" + CertRecord.ATTR_X509CERT_ISSUER
-            + "=" + mCA.getX500Name().toString() + ")";
+            + "=" + ca.getX500Name().toString() + ")";
         // host authority may be absent issuer attribute
-        if (mCA.isHostAuthority()) {
+        if (ca.isHostAuthority()) {
             issuerFilter =
                 "(|"
                 + "(!(" + CertRecord.ATTR_X509CERT_ISSUER + "=*))"
@@ -2199,40 +2014,28 @@ public class CRLIssuingPoint implements Runnable {
      * <i>Override this method to make a CRL other than the
      * full/complete CRL.</i>
      *
-     * @param p certificate record processor
-     * @return Enumeration of CertRecords to put into CRL.
      * @exception EBaseException if an error occured in the database.
      */
-    public void processRevokedCerts(ElementProcessor p)
-            throws EBaseException {
-        CertRecordProcessor cp = (CertRecordProcessor) p;
+    public void processRevokedCerts() throws EBaseException {
+
+        logger.info("CRLIssuingPoint: Processing revoked certs");
+
+        CertRecordProcessor cp = new CertRecordProcessor(mCRLCerts, this, mAllowExtensions);
+
         String filter = getFilter();
+        logger.info("CRLIssuingPoint: - filter: " + filter);
 
         CAEngine engine = CAEngine.getInstance();
-        synchronized (engine.certStatusUpdateTask) {
-
-            logger.debug("Starting processRevokedCerts (entered lock)");
-            // this code and CertStatusUpdateTask.updateCertStatus() are mutually exclusive
-
-            CertRecordList list = mCertRepository.findCertRecordsInList(
-                    filter,
-                    new String[] {
-                            CertRecord.ATTR_ID, CertRecord.ATTR_REVO_INFO, "objectclass"
-                    },
-                    "serialno",
-                    mPageSize);
-
-            int totalSize = list.getSize();
-
-            list.processCertRecords(0, totalSize - 1, cp);
-            logger.debug("processRevokedCerts done");
-        }
+        engine.certStatusUpdateTask.processRevokedCerts(cp, filter, mPageSize);
     }
 
     /**
      * Clears CRL cache
      */
     public void clearCRLCache() {
+
+        logger.info("CRLIssuingPoint: Clearing CRL cache");
+
         mCRLCacheIsCleared = true;
         mCRLCerts.clear();
         mRevokedCerts.clear();
@@ -2245,6 +2048,9 @@ public class CRLIssuingPoint implements Runnable {
      * Clears delta-CRL cache
      */
     public void clearDeltaCRLCache() {
+
+        logger.info("CRLIssuingPoint: Clearing delta CRL cache");
+
         mRevokedCerts.clear();
         mUnrevokedCerts.clear();
         mExpiredCerts.clear();
@@ -2256,13 +2062,14 @@ public class CRLIssuingPoint implements Runnable {
      * @throws EBaseException
      */
     private void recoverCRLCache() throws EBaseException {
+
+        logger.info("CRLIssuingPoint: Recovering CRL cache");
+
         if (mEnableCacheRecovery) {
-            // 553815 - original filter was not aligned with any VLV index
-            // String filter = "(&(requeststate=complete)"+
-            //                 "(|(requestType=" + Request.REVOCATION_REQUEST + ")"+
-            //                 "(requestType=" + Request.UNREVOCATION_REQUEST + ")))";
+            logger.debug("CRLIssuingPoint: first unsaved: " + mFirstUnsaved);
+
             String filter = "(requeststate=complete)";
-            logger.debug("recoverCRLCache  mFirstUnsaved=" + mFirstUnsaved + "  filter=" + filter);
+            logger.debug("CRLIssuingPoint: filter: " + filter);
 
             CAEngine engine = CAEngine.getInstance();
             CertRequestRepository requestRepository = engine.getCertRequestRepository();
@@ -2274,7 +2081,8 @@ public class CRLIssuingPoint implements Runnable {
                         500,
                         "requestId");
 
-            logger.debug("recoverCRLCache  size=" + list.getSize() + "  index=" + list.getCurrentIndex());
+            logger.debug("CRLIssuingPoint: size: " + list.getSize());
+            logger.debug("CRLIssuingPoint: index: " + list.getCurrentIndex());
 
             CertRecordProcessor cp = new CertRecordProcessor(mCRLCerts, this, mAllowExtensions);
             boolean includeCert = true;
@@ -2290,15 +2098,15 @@ public class CRLIssuingPoint implements Runnable {
                 if (request == null) {
                     continue;
                 }
-                logger.debug("recoverCRLCache  request=" + request.getRequestId().toString() +
-                                "  type=" + request.getRequestType());
+                logger.debug("CRLIssuingPoint: request: " + request.getRequestId());
+                logger.debug("CRLIssuingPoint: type: " + request.getRequestType());
                 if (Request.REVOCATION_REQUEST.equals(request.getRequestType())) {
-                    RevokedCertImpl revokedCert[] =
+                    RevokedCertImpl[] revokedCert =
                             request.getExtDataInRevokedCertArray(Request.CERT_INFO);
                     if (revokedCert != null) {
                         for (int j = 0; j < revokedCert.length; j++) {
-                            logger.debug("recoverCRLCache R j=" + j + "  length=" + revokedCert.length +
-                                        "  SerialNumber=0x" + revokedCert[j].getSerialNumber().toString(16));
+                            logger.debug("CRLIssuingPoint: R j: " + j + " length: " + revokedCert.length +
+                                        " serial number: 0x" + revokedCert[j].getSerialNumber().toString(16));
                             if (cp != null)
                                 includeCert = cp.checkRevokedCertExtensions(revokedCert[j].getExtensions());
                             if (includeCert) {
@@ -2306,20 +2114,20 @@ public class CRLIssuingPoint implements Runnable {
                             }
                         }
                     } else {
-                        logger.error("Revocation Request: Revoked Certificates is a Null or has Invalid Values");
-                        throw new EBaseException("Revocation Request: Revoked Certificates is a Null or has Invalid Values");
+                        logger.error("CRLIssuingPoint: Revoked certificates is null or has invalid values");
+                        throw new EBaseException("Revoked certificates is null or has invalid values");
                     }
                 } else if (Request.UNREVOCATION_REQUEST.equals(request.getRequestType())) {
-                    BigInteger serialNo[] = request.getExtDataInBigIntegerArray(Request.OLD_SERIALS);
+                    BigInteger[] serialNo = request.getExtDataInBigIntegerArray(Request.OLD_SERIALS);
                     if (serialNo != null) {
                         for (int j = 0; j < serialNo.length; j++) {
-                            logger.debug("recoverCRLCache U j=" + j + "  length=" + serialNo.length +
-                                        "  SerialNumber=0x" + serialNo[j].toString(16));
+                            logger.debug("CRLIssuingPoint: U j: " + j + " length: " + serialNo.length +
+                                        " serial number: 0x" + serialNo[j].toString(16));
                             updateRevokedCert(UNREVOKED_CERT, serialNo[j], null);
                         }
                     } else {
-                        logger.error("Unrevocation Request: Serial Numbers is a Null or has Invalid Values");
-                        throw new EBaseException("Unrevocation Request: Serial Numbers is a Null or has Invalid Values");
+                        logger.error("CRLIssuingPoint: Serial number is null or has invalid values");
+                        throw new EBaseException("Serial number is null or has invalid values");
                     }
                 }
             }
@@ -2365,14 +2173,14 @@ public class CRLIssuingPoint implements Runnable {
     }
 
     private Extension getCRLExtension(String extName) {
-        if (mAllowExtensions == false) {
+        if (!mAllowExtensions) {
             return null;
         }
-        if (mCMSCRLExtensions.isCRLExtensionEnabled(extName) == false) {
+        if (!mCMSCRLExtensions.isCRLExtensionEnabled(extName)) {
             return null;
         }
 
-        CMSCRLExtensions exts = (CMSCRLExtensions) this.getCRLExtensions();
+        CMSCRLExtensions exts = this.getCRLExtensions();
         CRLExtensions ext = new CRLExtensions();
 
         Vector<String> extNames = exts.getCRLExtensionNames();
@@ -2388,7 +2196,7 @@ public class CRLIssuingPoint implements Runnable {
         } catch (Exception e) {
         }
 
-        logger.debug("CRLIssuingPoint.getCRLExtension extension: " + theExt);
+        logger.debug("CRLIssuingPoint: extension: " + theExt);
         return theExt;
     }
 
@@ -2402,7 +2210,7 @@ public class CRLIssuingPoint implements Runnable {
     public CRLExtensions getRequiredEntryExtensions(CRLExtensions exts) {
         CRLExtensions entryExt = null;
 
-        if (mAllowExtensions && exts != null && exts.size() > 0) {
+        if (mAllowExtensions && exts != null && !exts.isEmpty()) {
             entryExt = new CRLExtensions();
             Vector<String> extNames = mCMSCRLExtensions.getCRLEntryExtensionNames();
 
@@ -2418,8 +2226,8 @@ public class CRLIssuingPoint implements Runnable {
                                 ext.getExtensionId().toString());
 
                         if (extName.equals(name)) {
-                            if (!(ext instanceof CRLReasonExtension) ||
-                                    (((CRLReasonExtension) ext).getReason().getCode() >
+                            if (!(ext instanceof CRLReasonExtension crlreasonextension) ||
+                                    (crlreasonextension.getReason().getCode() >
                                     RevocationReason.UNSPECIFIED.getCode())) {
                                 mCMSCRLExtensions.addToCRLExtensions(entryExt, extName, ext);
                             }
@@ -2453,6 +2261,10 @@ public class CRLIssuingPoint implements Runnable {
                                    BigInteger serialNumber,
                                    RevokedCertImpl revokedCert,
                                    String requestId) {
+
+        CertId certID = new CertId(serialNumber);
+        logger.info("CRLIssuingPoint: Updating revoked cert " + certID.toHexString());
+
         synchronized (cacheMonitor) {
             if (requestId != null && mFirstUnsaved != null &&
                     mFirstUnsaved.equals(CRLIssuingPointRecord.CLEAN_CACHE)) {
@@ -2474,6 +2286,7 @@ public class CRLIssuingPoint implements Runnable {
 
                         mCRLCerts.put(serialNumber, newRevokedCert);
                     }
+
                 } else {
                     Date revocationDate = revokedCert.getRevocationDate();
                     CRLExtensions entryExt = getRequiredEntryExtensions(revokedCert.getExtensions());
@@ -2482,6 +2295,7 @@ public class CRLIssuingPoint implements Runnable {
 
                     mRevokedCerts.put(serialNumber, newRevokedCert);
                 }
+
             } else if (certType == UNREVOKED_CERT) {
                 if (mRevokedCerts.containsKey(serialNumber)) {
                     mRevokedCerts.remove(serialNumber);
@@ -2500,6 +2314,10 @@ public class CRLIssuingPoint implements Runnable {
                 }
             }
         }
+
+        logger.debug("CRLIssuingPoint: - CRL certs: " + mCRLCerts.size());
+        logger.debug("CRLIssuingPoint: - revoked certs: " + mRevokedCerts.size());
+        logger.debug("CRLIssuingPoint: - unrevoked certs: " + mUnrevokedCerts.size());
     }
 
     /**
@@ -2522,12 +2340,13 @@ public class CRLIssuingPoint implements Runnable {
     public void addRevokedCert(BigInteger serialNumber, RevokedCertImpl revokedCert,
                                String requestId) {
 
-        CertRecordProcessor cp = new CertRecordProcessor(mCRLCerts, this, mAllowExtensions);
-        boolean includeCert = true;
-        if (cp != null)
-            includeCert = cp.checkRevokedCertExtensions(revokedCert.getExtensions());
+        CertId certID = new CertId(serialNumber);
+        logger.info("CRLIssuingPoint: Adding revoked cert " + certID.toHexString());
 
-        if (mEnable && mEnableCRLCache && includeCert == true) {
+        CertRecordProcessor cp = new CertRecordProcessor(mCRLCerts, this, mAllowExtensions);
+        boolean includeCert = cp.checkRevokedCertExtensions(revokedCert.getExtensions());
+
+        if (mEnable && mEnableCRLCache && includeCert) {
             updateRevokedCert(REVOKED_CERT, serialNumber, revokedCert, requestId);
 
             if (mCacheUpdateInterval == 0) {
@@ -2557,6 +2376,10 @@ public class CRLIssuingPoint implements Runnable {
      * @param requestId unrevocation request id
      */
     public void addUnrevokedCert(BigInteger serialNumber, String requestId) {
+
+        CertId certID = new CertId(serialNumber);
+        logger.info("CRLIssuingPoint: Adding unrevoked cert " + certID.toHexString());
+
         if (mEnable && mEnableCRLCache) {
             updateRevokedCert(UNREVOKED_CERT, serialNumber, null, requestId);
 
@@ -2577,6 +2400,9 @@ public class CRLIssuingPoint implements Runnable {
      * @param serialNumber serial number of expired and revoked certificate
      */
     public void addExpiredCert(BigInteger serialNumber) {
+
+        CertId certID = new CertId(serialNumber);
+        logger.info("CRLIssuingPoint: Adding expired cert " + certID.toHexString());
 
         if (mEnable && mEnableCRLCache && (!mIncludeExpiredCerts)) {
             if (!(mExpiredCerts.containsKey(serialNumber))) {
@@ -2601,6 +2427,8 @@ public class CRLIssuingPoint implements Runnable {
                 }
             }
         }
+
+        logger.debug("CRLIssuingPoint: - expired certs: " + mExpiredCerts.size());
     }
 
     private Object repositoryMonitor = new Object();
@@ -2684,7 +2512,7 @@ public class CRLIssuingPoint implements Runnable {
      * @return true if CRL cache is empty
      */
     public boolean isCRLCacheEmpty() {
-        return ((mCRLCerts != null) ? mCRLCerts.isEmpty() : true);
+        return mCRLCerts == null || mCRLCerts.isEmpty();
     }
 
     /**
@@ -2779,20 +2607,22 @@ public class CRLIssuingPoint implements Runnable {
             throws EBaseException {
 
         logger.info("CRLIssuingPoint: Updating " + mId);
-
+        logger.debug("CRLIssuingPoint: - signing algorithm: " + signingAlgorithm);
         logger.debug("CRLIssuingPoint: - enable: " + mEnable);
         logger.debug("CRLIssuingPoint: - enable CRL updates: " + mEnableCRLUpdates);
         logger.debug("CRLIssuingPoint: - do last auto update: " + mDoLastAutoUpdate);
 
         CAEngine engine = CAEngine.getInstance();
-        if ((!mEnable) || (!mEnableCRLUpdates && !mDoLastAutoUpdate))
+        if ((!mEnable) || (!mEnableCRLUpdates && !mDoLastAutoUpdate)) {
+            logger.info("CRLIssuingPoint: Not enabled");
             return;
+        }
 
         logger.debug("CRLIssuingPoint: - next CRL number: " + mNextDeltaCRLNumber);
         logger.debug("CRLIssuingPoint: - delta CRL enabled: " + isDeltaCRLEnabled());
         logger.debug("CRLIssuingPoint: - CRL cache enabled: " + mEnableCRLCache);
         logger.debug("CRLIssuingPoint: - cache recovery enabled: " + mCRLCacheIsCleared);
-        logger.debug("CRLIssuingPoint: - cache size: " + mCRLCerts.size());
+        logger.debug("CRLIssuingPoint: - CRL certs: " + mCRLCerts.size());
         logger.debug("CRLIssuingPoint: - revoked certs: " + mRevokedCerts.size());
         logger.debug("CRLIssuingPoint: - unrevoked certs: " + mUnrevokedCerts.size());
         logger.debug("CRLIssuingPoint: - expired certs: " + mExpiredCerts.size());
@@ -2804,18 +2634,19 @@ public class CRLIssuingPoint implements Runnable {
         Date thisUpdate = null;
         Date nowDate = new Date();
 
-	if(mForbidCustomFutureThisUpdateValue == true && mCustomFutureThisUpdateValue != null) {
-            logger.debug("CRLIssuingPoint:updateCRLNow : Policy forbids use of the futerUpdate values feature.");
+	if(mForbidCustomFutureThisUpdateValue && mCustomFutureThisUpdateValue != null) {
+            logger.error("CRLIssuingPoint: Unable to update CRL: Future thisUpdate not allowed");
             mUpdatingCRL = CRL_UPDATE_DONE;
             mCustomFutureThisUpdateValue = null;
-            throw new EBaseException("Can not update the CRL Now with future this update value, policy forbids it.");
+            throw new EBaseException("Unable to update CRL: Future thisUpdate not allowed");
         }
 
         if (mCustomFutureThisUpdateValue != null && mCustomFutureThisUpdateValue.after(nowDate)) {
-            logger.debug("CRLIssuingPoint:updateCRLNow : Future thisUpdate value requested: " + mCustomFutureThisUpdateValue.toString());
+            logger.info("CRLIssuingPoint: Setting thisUpdate to " + mCustomFutureThisUpdateValue);
             thisUpdate = mCustomFutureThisUpdateValue;
+
         } else {
-            logger.debug("CRLIssuingPoint:updateCRLNow : mCancelCurFutureThisUpdateValue: " + mCancelCurFutureThisUpdateValue);
+            logger.info("CRLIssuingPoint: Cancel future thisUpdate: " + mCancelCurFutureThisUpdateValue);
             //Check to see if the crl already has a future thisUpdate value. Thus we can't proceed
             if(nowDate.before(getLastUpdate()) && !mCancelCurFutureThisUpdateValue) {
                 //Here we have a case where the optional custom future thisUpdate feature
@@ -2824,10 +2655,10 @@ public class CRLIssuingPoint implements Runnable {
                 //If the cancel custom future thisUpdate option is set,  proceed and allow a normal update now.
                 //operation to take place.
 
-                logger.debug("CRLIssuingPoint:updateCRLNow : Future thisUpdate has been set, exit this attempt to update the CRL.");
+                logger.error("CRLIssuingPoint: Unable to update CRL: Future thisUpdate already set");
                 mUpdatingCRL = CRL_UPDATE_DONE;
                 mCancelCurFutureThisUpdateValue = false;
-                throw new EBaseException("Can not update the CR Now : thisUpdate Field of CRL set to future date.");
+                throw new EBaseException("Unable to update CRL: Future thisUpdate already set");
             }
             thisUpdate = nowDate;
         }
@@ -2872,7 +2703,6 @@ public class CRLIssuingPoint implements Runnable {
 
         //Clear this value since it is no longer needed
         mCustomFutureThisUpdateValue = null;
-        // mNextUpdate = nextUpdate;
         mNextDeltaUpdate = (nextDeltaUpdate != null) ? new Date(nextDeltaUpdate.getTime()) : null;
         if (mNextAsThisUpdateExtension > 0) {
             Date nextUpdateAsThisUpdateExtension = new Date(thisUpdate.getTime()+mNextAsThisUpdateExtension);
@@ -2921,12 +2751,11 @@ public class CRLIssuingPoint implements Runnable {
             clonedExpiredCerts.clear();
             mSchemaCounter = 0;
 
-            IStatsSubsystem statsSub = (IStatsSubsystem) engine.getSubsystem(IStatsSubsystem.ID);
+            StatsSubsystem statsSub = (StatsSubsystem) engine.getSubsystem(StatsSubsystem.ID);
             if (statsSub != null) {
                 statsSub.startTiming("generation");
             }
-            CertRecordProcessor cp = new CertRecordProcessor(mCRLCerts, this, mAllowExtensions);
-            processRevokedCerts(cp);
+            processRevokedCerts();
 
             if (statsSub != null) {
                 statsSub.endTiming("generation");
@@ -2959,8 +2788,10 @@ public class CRLIssuingPoint implements Runnable {
                     if (!clonedUnrevokedCerts.isEmpty()) {
                         for (Enumeration<BigInteger> e = clonedUnrevokedCerts.keys(); e.hasMoreElements();) {
                             BigInteger serialNumber = e.nextElement();
+                            CertId certID = new CertId(serialNumber);
 
                             if (mCRLCerts.containsKey(serialNumber)) {
+                                logger.info("CRLIssuingPoint: Removing unrevoked cert " + certID.toHexString() + " from cache");
                                 mCRLCerts.remove(serialNumber);
                             }
                             mUnrevokedCerts.remove(serialNumber);
@@ -2970,7 +2801,9 @@ public class CRLIssuingPoint implements Runnable {
                     if (!clonedRevokedCerts.isEmpty()) {
                         for (Enumeration<BigInteger> e = clonedRevokedCerts.keys(); e.hasMoreElements();) {
                             BigInteger serialNumber = e.nextElement();
+                            CertId certID = new CertId(serialNumber);
 
+                            logger.info("CRLIssuingPoint: Adding revoked cert " + certID.toHexString() + " to cache");
                             mCRLCerts.put(serialNumber, mRevokedCerts.get(serialNumber));
                             mRevokedCerts.remove(serialNumber);
                         }
@@ -2979,11 +2812,13 @@ public class CRLIssuingPoint implements Runnable {
                     if (!clonedExpiredCerts.isEmpty()) {
                         for (Enumeration<BigInteger> e = clonedExpiredCerts.keys(); e.hasMoreElements();) {
                             BigInteger serialNumber = e.nextElement();
+                            CertId certID = new CertId(serialNumber);
 
                             if ((!mIncludeExpiredCertsOneExtraTime) ||
                                     (mLastFullUpdate != null &&
                                     mLastFullUpdate.after((mExpiredCerts.get(serialNumber)).getRevocationDate())) ||
                                     mLastFullUpdate == null) {
+                                logger.info("CRLIssuingPoint: Removing expired cert " + certID.toHexString() + " from cache");
                                 if (mCRLCerts.containsKey(serialNumber)) {
                                     mCRLCerts.remove(serialNumber);
                                 }
@@ -2997,6 +2832,8 @@ public class CRLIssuingPoint implements Runnable {
             mSplits[5] += System.currentTimeMillis();
         }
 
+        logger.debug("CRLIssuingPoint: - CRL certs: " + mCRLCerts.size());
+
         clonedRevokedCerts.clear();
         clonedUnrevokedCerts.clear();
         clonedExpiredCerts.clear();
@@ -3005,7 +2842,6 @@ public class CRLIssuingPoint implements Runnable {
         clonedExpiredCerts = null;
 
         if ((!isDeltaCRLEnabled()) || mSchemaCounter == 0) {
-
             generateFullCRL(signingAlgorithm, thisUpdate, nextUpdate);
         }
 
@@ -3050,7 +2886,13 @@ public class CRLIssuingPoint implements Runnable {
             Date thisUpdate,
             Date nextDeltaUpdate) {
 
+        logger.info("CRLIssuingPoint: Generating delta CRL");
+
         mSplits[1] -= System.currentTimeMillis();
+
+        CAEngine engine = CAEngine.getInstance();
+        CertificateAuthority ca = engine.getCA();
+        Auditor auditor = engine.getAuditor();
 
         @SuppressWarnings("unchecked")
         Hashtable<BigInteger, RevokedCertificate> deltaCRLCerts =
@@ -3086,21 +2928,24 @@ public class CRLIssuingPoint implements Runnable {
             // #56123 - dont generate CRL if no revoked certificates
             if (mConfigStore.getNoCRLIfNoRevokedCert()) {
                 if (deltaCRLCerts.size() == 0) {
-                    logger.debug("CRLIssuingPoint: No Revoked Certificates Found And noCRLIfNoRevokedCert is set to true - No Delta CRL Generated");
+                    logger.info("CRLIssuingPoint: Not generating delta CRL since there are no revoked certificates");
                     mDeltaCRLSize = -1;
-                    signedAuditLogger.log(DeltaCRLGenerationEvent.createSuccessEvent(
+                    auditor.log(DeltaCRLGenerationEvent.createSuccessEvent(
                             getAuditSubjectID(),
                             "No Revoked Certificates"));
                     return;
                 }
             }
 
-            X509CRLImpl crl = new X509CRLImpl(mCA.getCRLX500Name(),
+            logger.info("CRLIssuingPoint: Generating delta CRL with " + deltaCRLCerts.size() + " cert(s)");
+            X509CRLImpl crl = new X509CRLImpl(ca.getCRLX500Name(),
                     AlgorithmId.get(signingAlgorithm),
                     thisUpdate, nextDeltaUpdate, deltaCRLCerts, ext);
 
-            newX509DeltaCRL = mCA.sign(crl, signingAlgorithm);
+            logger.info("CRLIssuingPoint: Signing delta CRL with " + signingAlgorithm);
+            newX509DeltaCRL = engine.sign(ca, crl, signingAlgorithm);
 
+            logger.info("CRLIssuingPoint: Encoding delta CRL");
             byte[] newDeltaCRL = newX509DeltaCRL.getEncoded();
 
             mSplits[2] += System.currentTimeMillis();
@@ -3129,40 +2974,44 @@ public class CRLIssuingPoint implements Runnable {
             logger.debug("CRLIssuingPoint: - delta CRL size: " + mDeltaCRLSize);
             logger.debug("CRLIssuingPoint: - total time: " + totalTime + splitTimes);
 
-            signedAuditLogger.log(DeltaCRLGenerationEvent.createSuccessEvent(
+            auditor.log(DeltaCRLGenerationEvent.createSuccessEvent(
                     getAuditSubjectID(),
                     mCRLNumber));
+
+            logger.info("CRLIssuingPoint: Done generating delta CRL");
 
         } catch (EBaseException e) {
             String message = CMS.getLogMessage("CMSCORE_CA_ISSUING_SIGN_OR_STORE_DELTA", e.toString());
             logger.error(message, e);
             mDeltaCRLSize = -1;
-            signedAuditLogger.log(DeltaCRLGenerationEvent.createFailureEvent(
+            auditor.log(DeltaCRLGenerationEvent.createFailureEvent(
                     getAuditSubjectID(),
                     e.getMessage()));
             return;
 
-        } catch (Throwable e) {
+        } catch (Exception e) {
             String message = CMS.getLogMessage("CMSCORE_CA_ISSUING_SIGN_DELTA", e.toString());
             logger.error(message, e);
             mDeltaCRLSize = -1;
-            signedAuditLogger.log(DeltaCRLGenerationEvent.createFailureEvent(
+            auditor.log(DeltaCRLGenerationEvent.createFailureEvent(
                     getAuditSubjectID(),
                     e.getMessage()));
             return;
         }
+
+        logger.info("CRLIssuingPoint: Publishing delta CRL");
 
         try {
             mSplits[4] -= System.currentTimeMillis();
             publishCRL(newX509DeltaCRL, true);
             mSplits[4] += System.currentTimeMillis();
 
-            signedAuditLogger.log(new DeltaCRLPublishingEvent(getAuditSubjectID(), mCRLNumber));
+            auditor.log(new DeltaCRLPublishingEvent(getAuditSubjectID(), mCRLNumber));
 
-        } catch (Throwable e) {
+        } catch (Exception e) {
             String message = CMS.getLogMessage("CMSCORE_CA_ISSUING_PUBLISH_DELTA", mCRLNumber.toString(), e.toString());
             logger.error(message, e);
-            signedAuditLogger.log(new DeltaCRLPublishingEvent(getAuditSubjectID(), mCRLNumber, e.getMessage()));
+            auditor.log(new DeltaCRLPublishingEvent(getAuditSubjectID(), mCRLNumber, e.getMessage()));
         }
     }
 
@@ -3171,9 +3020,16 @@ public class CRLIssuingPoint implements Runnable {
             Date thisUpdate,
             Date nextUpdate) throws EBaseException {
 
-        logger.debug("generateFullCRL: thisUpdate: " + thisUpdate + " nextUpdate: " + nextUpdate);
+        logger.info("CRLIssuingPoint: Generating full CRL");
+        logger.debug("CRLIssuingPoint: - thisUpdate: " + thisUpdate);
+        logger.debug("CRLIssuingPoint: - nextUpdate: " + nextUpdate);
 
         mSplits[6] -= System.currentTimeMillis();
+
+        CAEngine engine = CAEngine.getInstance();
+        CertificateAuthority ca = engine.getCA();
+        Auditor auditor = engine.getAuditor();
+
         if (mNextDeltaCRLNumber.compareTo(mNextCRLNumber) > 0) {
             mNextCRLNumber = mNextDeltaCRLNumber;
         }
@@ -3189,31 +3045,33 @@ public class CRLIssuingPoint implements Runnable {
         X509CRLImpl newX509CRL = null;
 
         try {
-            logger.debug("Making CRL with algorithm " +
-                    signingAlgorithm + " " + AlgorithmId.get(signingAlgorithm));
+            logger.debug("CRLIssuingPoint: - signing algorithm: " + signingAlgorithm);
 
             mSplits[7] -= System.currentTimeMillis();
 
+            logger.debug("CRLIssuingPoint: - CRL certs: " + mCRLCerts.size());
+
             // #56123 - dont generate CRL if no revoked certificates
             if (mConfigStore.getNoCRLIfNoRevokedCert()) {
+
                 if (mCRLCerts.size() == 0) {
-                    logger.debug("CRLIssuingPoint: No Revoked Certificates Found And noCRLIfNoRevokedCert is set to true - No CRL Generated");
-                    signedAuditLogger.log(FullCRLGenerationEvent.createSuccessEvent(
+                    logger.info("CRLIssuingPoint: Not generating full CRL since there are no revoked certificates");
+                    auditor.log(FullCRLGenerationEvent.createSuccessEvent(
                             getAuditSubjectID(),
                             "No Revoked Certificates"));
                     return;
                 }
             }
 
-            logger.debug("CRLIssuingPoint: creating CRL object");
-            X509CRLImpl crl = new X509CRLImpl(mCA.getCRLX500Name(),
+            logger.info("CRLIssuingPoint: Generating full CRL with " + mCRLCerts.size() + " cert(s)");
+            X509CRLImpl crl = new X509CRLImpl(ca.getCRLX500Name(),
                     AlgorithmId.get(signingAlgorithm),
                     thisUpdate, nextUpdate, mCRLCerts, ext);
 
-            logger.debug("CRLIssuingPoint: signing CRL");
-            newX509CRL = mCA.sign(crl, signingAlgorithm);
+            logger.info("CRLIssuingPoint: Signing full CRL with " + signingAlgorithm);
+            newX509CRL = engine.sign(ca, crl, signingAlgorithm);
 
-            logger.debug("CRLIssuingPoint: encoding CRL");
+            logger.info("CRLIssuingPoint: Encoding full CRL");
             byte[] newCRL = newX509CRL.getEncoded();
 
             mSplits[7] += System.currentTimeMillis();
@@ -3227,6 +3085,7 @@ public class CRLIssuingPoint implements Runnable {
                 nextUpdateDate = mNextDeltaUpdate;
             }
 
+            logger.info("CRLIssuingPoint: Storing full CRL");
             if (mSaveMemory) {
                 mCRLRepository.updateCRLIssuingPointRecord(
                         mId, newCRL, thisUpdate, nextUpdateDate,
@@ -3249,7 +3108,6 @@ public class CRLIssuingPoint implements Runnable {
             mNextCRLNumber = mCRLNumber.add(BigInteger.ONE);
             mNextDeltaCRLNumber = mNextCRLNumber;
 
-            logger.debug("CRLIssuingPoint: Logging CRL Update to transaction log");
             long totalTime = 0;
             long crlTime = 0;
             long deltaTime = 0;
@@ -3275,30 +3133,32 @@ public class CRLIssuingPoint implements Runnable {
             logger.debug("CRLIssuingPoint: - CRL time: " + crlTime);
             logger.debug("CRLIssuingPoint: - delta CRL time: " + deltaTime + splitTimes);
 
-            logger.debug("CRLIssuingPoint: Finished Logging CRL Update to transaction log");
-
-            signedAuditLogger.log(FullCRLGenerationEvent.createSuccessEvent(
+            auditor.log(FullCRLGenerationEvent.createSuccessEvent(
                     getAuditSubjectID(),
                     mCRLNumber));
+
+            logger.info("CRLIssuingPoint: Done generating full CRL");
 
         } catch (EBaseException e) {
             mUpdatingCRL = CRL_UPDATE_DONE;
             String message = CMS.getLogMessage("CMSCORE_CA_ISSUING_SIGN_OR_STORE_CRL", e.toString());
             logger.error(message, e);
-            signedAuditLogger.log(FullCRLGenerationEvent.createFailureEvent(
+            auditor.log(FullCRLGenerationEvent.createFailureEvent(
                     getAuditSubjectID(),
                     e.getMessage()));
             throw new ECAException(CMS.getUserMessage("CMS_CA_FAILED_CONSTRUCTING_CRL", e.toString()), e);
 
-        } catch (Throwable e) {
+        } catch (Exception e) {
             mUpdatingCRL = CRL_UPDATE_DONE;
             String message = CMS.getLogMessage("CMSCORE_CA_ISSUING_SIGN_CRL", e.toString());
             logger.error(message, e);
-            signedAuditLogger.log(FullCRLGenerationEvent.createFailureEvent(
+            auditor.log(FullCRLGenerationEvent.createFailureEvent(
                     getAuditSubjectID(),
                     e.getMessage()));
             throw new ECAException(CMS.getUserMessage("CMS_CA_FAILED_CONSTRUCTING_CRL", e.toString()), e);
         }
+
+        logger.info("CRLIssuingPoint: Publishing full CRL");
 
         try {
             mSplits[9] -= System.currentTimeMillis();
@@ -3306,13 +3166,13 @@ public class CRLIssuingPoint implements Runnable {
             publishCRL(newX509CRL);
             mSplits[9] += System.currentTimeMillis();
 
-            signedAuditLogger.log(new FullCRLPublishingEvent(getAuditSubjectID(), mCRLNumber));
+            auditor.log(new FullCRLPublishingEvent(getAuditSubjectID(), mCRLNumber));
 
-        } catch (Throwable e) {
+        } catch (Exception e) {
             mUpdatingCRL = CRL_UPDATE_DONE;
             String message = CMS.getLogMessage("CMSCORE_CA_ISSUING_PUBLISH_CRL", mCRLNumber.toString(), e.toString());
             logger.error(message, e);
-            signedAuditLogger.log(new FullCRLPublishingEvent(getAuditSubjectID(), mCRLNumber, e.getMessage()));
+            auditor.log(new FullCRLPublishingEvent(getAuditSubjectID(), mCRLNumber, e.getMessage()));
             throw new ECAException(message, e);
         }
     }
@@ -3342,7 +3202,7 @@ public class CRLIssuingPoint implements Runnable {
         SessionContext sc = SessionContext.getContext();
 
         CAEngine engine = CAEngine.getInstance();
-        IStatsSubsystem statsSub = (IStatsSubsystem) engine.getSubsystem(IStatsSubsystem.ID);
+        StatsSubsystem statsSub = (StatsSubsystem) engine.getSubsystem(StatsSubsystem.ID);
         if (statsSub != null) {
             statsSub.startTiming("crl_publishing");
         }
@@ -3362,7 +3222,7 @@ public class CRLIssuingPoint implements Runnable {
 
         CRLIssuingPointRecord crlRecord = null;
 
-        logger.debug("Publish CRL");
+        logger.info("CRLIssuingPoint: Publishing " + mId);
         try {
             if (x509crl == null) {
                 crlRecord = mCRLRepository.readCRLIssuingPointRecord(mId);
@@ -3378,20 +3238,19 @@ public class CRLIssuingPoint implements Runnable {
                     mPublisherProcessor != null && mPublisherProcessor.isCRLPublishingEnabled()) {
                 Enumeration<LdapRule> rules = mPublisherProcessor.getRules(CAPublisherProcessor.PROP_LOCAL_CRL);
                 if (rules == null || !rules.hasMoreElements()) {
-                    logger.debug("CRL publishing is not enabled.");
+                    logger.debug("CRLIssuingPoint: CRL publishing is not enabled");
                 } else {
                     if (mPublishDN != null) {
                         mPublisherProcessor.publishCRL(mPublishDN, x509crl);
-                        logger.debug("CRL published to " + mPublishDN);
+                        logger.debug("CRLIssuingPoint: CRL published to " + mPublishDN);
                     } else {
                         mPublisherProcessor.publishCRL(x509crl, getId());
-                        logger.debug("CRL published.");
+                        logger.debug("CRLIssuingPoint: CRL published");
                     }
                 }
             }
         } catch (Exception e) {
-            logger.error("Could not publish CRL: " + e, e);
-            logger.error("Could not publish CRL. ID " + mId);
+            logger.error("CRLIssuingPoint: Could not publish " + mId + ": " + e.getMessage(), e);
             throw new EErrorPublishCRL(
                     CMS.getUserMessage("CMS_CA_ERROR_PUBLISH_CRL", mId, e.toString()));
         } finally {
@@ -3416,12 +3275,7 @@ public class CRLIssuingPoint implements Runnable {
         String subjectID = (String)context.get(SessionContext.USER_ID);
 
         if (subjectID == null) {
-            if (Thread.currentThread() == mUpdateThread) {
-                return ILogger.SYSTEM_UID;
-
-            } else {
-                return ILogger.NONROLEUSER;
-            }
+            return Thread.currentThread() == mUpdateThread ? ILogger.SYSTEM_UID : ILogger.NONROLEUSER;
         }
 
         return subjectID.trim();

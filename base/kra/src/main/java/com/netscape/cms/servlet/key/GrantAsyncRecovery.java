@@ -23,15 +23,17 @@ import java.util.Locale;
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
 import javax.servlet.ServletOutputStream;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
 import org.dogtagpki.server.authentication.AuthToken;
 import org.dogtagpki.server.authorization.AuthzToken;
+import org.dogtagpki.server.kra.KRAEngine;
 
 import com.netscape.certsrv.authorization.EAuthzAccessDenied;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
 import com.netscape.certsrv.logging.ILogger;
 import com.netscape.certsrv.logging.event.SecurityDataRecoveryStateChangeEvent;
 import com.netscape.certsrv.request.RequestId;
@@ -41,13 +43,28 @@ import com.netscape.cms.servlet.common.CMSTemplate;
 import com.netscape.cms.servlet.common.CMSTemplateParams;
 import com.netscape.cms.servlet.common.ECMSGWException;
 import com.netscape.cmscore.apps.CMS;
+import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.base.ArgBlock;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.kra.KeyRecoveryAuthority;
 
 /**
  * Approve an asynchronous key recovery request
  *
  */
+@WebServlet(
+        name = "kraKRAGrantAsyncRecovery",
+        urlPatterns = "/agent/kra/grantAsyncRecovery",
+        initParams = {
+                @WebInitParam(name="GetClientCert", value="true"),
+                @WebInitParam(name="AuthzMgr",      value="BasicAclAuthz"),
+                @WebInitParam(name="authority",     value="kra"),
+                @WebInitParam(name="templatePath",  value="/agent/kra/grantAsyncRecovery.template"),
+                @WebInitParam(name="ID",            value="kraKRAGrantAsyncRecovery"),
+                @WebInitParam(name="AuthMgr",       value="certUserDBAuthMgr"),
+                @WebInitParam(name="resourceID",    value="certServer.kra.key")
+        }
+)
 public class GrantAsyncRecovery extends CMSServlet {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(GrantAsyncRecovery.class);
@@ -78,8 +95,9 @@ public class GrantAsyncRecovery extends CMSServlet {
     @Override
     public void init(ServletConfig sc) throws ServletException {
         super.init(sc);
-        mFormPath = "/" + mAuthority.getId() + "/" + TPL_FILE;
-        mService = (KeyRecoveryAuthority) mAuthority;
+        mFormPath = "/kra/" + TPL_FILE;
+        KRAEngine engine = KRAEngine.getInstance();
+        mService = engine.getKRA();
 
         mTemplates.remove(CMSRequest.SUCCESS);
 
@@ -187,10 +205,13 @@ public class GrantAsyncRecovery extends CMSServlet {
      * @param locale the system locale
      */
     private void process(CMSTemplateParams argSet,
-            IArgBlock header, String reqID,
+            ArgBlock header, String reqID,
             String agentID,
             HttpServletRequest req, HttpServletResponse resp,
             Locale locale) {
+
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
         String auditSubjectID = auditSubjectID();
 
         try {
@@ -206,7 +227,7 @@ public class GrantAsyncRecovery extends CMSServlet {
             header.addStringValue("agentID", agentID);
 
 
-            audit(new SecurityDataRecoveryStateChangeEvent(
+            auditor.log(new SecurityDataRecoveryStateChangeEvent(
                         auditSubjectID,
                         ILogger.SUCCESS,
                         new RequestId(reqID),
@@ -215,7 +236,7 @@ public class GrantAsyncRecovery extends CMSServlet {
         } catch (Exception e) {
             header.addStringValue(OUT_ERROR, e.toString());
 
-            audit(new SecurityDataRecoveryStateChangeEvent(
+            auditor.log(new SecurityDataRecoveryStateChangeEvent(
                     auditSubjectID,
                     ILogger.FAILURE,
                     new RequestId(reqID),

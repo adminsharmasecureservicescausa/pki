@@ -20,17 +20,19 @@ package com.netscape.cmstools.tps.token;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
-import org.dogtagpki.cli.CommandCLI;
 
+import com.netscape.certsrv.client.PKIClient;
+import com.netscape.certsrv.client.SubsystemClient;
 import com.netscape.certsrv.tps.token.TokenClient;
 import com.netscape.certsrv.tps.token.TokenData;
 import com.netscape.certsrv.tps.token.TokenStatus;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
 /**
  * @author Endi S. Dewata
  */
-public class TokenModifyCLI extends CommandCLI {
+public class TokenModifyCLI extends SubsystemCommandCLI {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(TokenModifyCLI.class);
 
@@ -48,6 +50,9 @@ public class TokenModifyCLI extends CommandCLI {
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
+
         Option option = new Option(null, "user", true, "User ID");
         option.setArgName("User ID");
         options.addOption(option);
@@ -91,7 +96,9 @@ public class TokenModifyCLI extends CommandCLI {
         MainCLI mainCLI = (MainCLI) getRoot();
         mainCLI.init();
 
-        TokenClient tokenClient = tokenCLI.getTokenClient();
+        PKIClient client = getPKIClient();
+        SubsystemClient subsystemClient = getSubsystemClient(client);
+        TokenClient tokenClient = new TokenClient(subsystemClient);
 
         if (modify) {
             tokenData = tokenClient.modifyToken(tokenID, tokenData);

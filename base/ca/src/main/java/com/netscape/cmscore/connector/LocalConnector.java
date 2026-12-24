@@ -24,11 +24,11 @@ import org.dogtagpki.server.ca.CAEngine;
 import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.authority.IAuthority;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.ISubsystem;
 import com.netscape.certsrv.base.SessionContext;
+import com.netscape.certsrv.base.Subsystem;
 import com.netscape.certsrv.connector.Connector;
-import com.netscape.certsrv.request.IRequestListener;
 import com.netscape.certsrv.request.RequestId;
+import com.netscape.certsrv.request.RequestListener;
 import com.netscape.certsrv.request.RequestStatus;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.request.CertRequestRepository;
@@ -40,19 +40,16 @@ public class LocalConnector extends Connector {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(LocalConnector.class);
 
-    CertificateAuthority mSource;
     IAuthority mDest = null;
     Hashtable<String, Request> mSourceReqs = new Hashtable<>();
 
-    public LocalConnector(CertificateAuthority source, IAuthority dest) {
-        mSource = source;
+    public LocalConnector(IAuthority dest) {
         // logger.debug("Local connector setup for source " + mSource.getId());
         mDest = dest;
 
         logger.debug("Local connector setup for dest " + mDest.getId());
 
         // register for events.
-        CAEngine engine = CAEngine.getInstance();
         engine.registerRequestListener(new LocalConnListener());
 
         logger.debug("Connector inited");
@@ -67,17 +64,17 @@ public class LocalConnector extends Connector {
         logger.debug("send request type " + r.getRequestType() + " status=" + r.getRequestStatus());
         logger.debug("to " + mDest.getId() + " id=" + r.getRequestId());
 
-        CAEngine engine = CAEngine.getInstance();
-        CertRequestRepository requestRepository = engine.getCertRequestRepository();
+        CAEngine caEngine = (CAEngine) engine;
+        CertRequestRepository requestRepository = caEngine.getCertRequestRepository();
         Request destreq = requestRepository.createRequest(r.getRequestType());
+        CertificateAuthority ca = caEngine.getCA();
 
         logger.debug("local connector dest req " +
                 destreq.getRequestId() + " created for source rId " + r.getRequestId());
         //  logger.debug("setting connector dest " + mDest.getId() + " source id to " + r.getRequestId());
 
         // XXX set context to the real identity later.
-        destreq.setSourceId(
-                mSource.getX500Name().toString() + ":" + r.getRequestId().toString());
+        destreq.setSourceId(ca.getX500Name() + ":" + r.getRequestId());
         //destreq.copyContents(r);  // copy meta attributes in request.
         transferRequest(r, destreq);
         // XXX requestor type is not transferred on return.
@@ -94,7 +91,7 @@ public class LocalConnector extends Connector {
         if (s.get(SessionContext.USER_ID) == null) {
             // use $local$ to represent it is not a user who
             // submit the request, but it is a local subsystem
-            s.put(SessionContext.USER_ID, "$local$" + mSource.getId());
+            s.put(SessionContext.USER_ID, "$local$" + ca.getId());
         }
 
         // Locally cache the source request so that we
@@ -119,9 +116,8 @@ public class LocalConnector extends Connector {
             // no need to transfer contents if request wasn't complete.
             transferRequest(destreq, r);
             return true;
-        } else {
-            return false;
         }
+        return false;
     }
 
     @Override
@@ -130,10 +126,10 @@ public class LocalConnector extends Connector {
         return null;
     }
 
-    public class LocalConnListener implements IRequestListener {
+    public class LocalConnListener extends RequestListener {
 
         @Override
-        public void init(ISubsystem sys, ConfigStore config)
+        public void init(Subsystem sys, ConfigStore config)
                 throws EBaseException {
         }
 
@@ -156,11 +152,13 @@ public class LocalConnector extends Connector {
 
             CAEngine engine = CAEngine.getInstance();
             RequestQueue sourceQ = engine.getRequestQueue();
+            CertificateAuthority ca = engine.getCA();
+
             // accept requests that only belong to us.
             // XXX review death scenarios here. - If system dies anywhere
             // here need to check all requests at next server startup.
             String sourceNameAndId = destreq.getSourceId();
-            String sourceName = mSource.getX500Name().toString();
+            String sourceName = ca.getX500Name().toString();
 
             if (sourceNameAndId == null ||
                     !sourceNameAndId.toString().regionMatches(0,

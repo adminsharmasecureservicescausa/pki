@@ -17,21 +17,25 @@
 // --- END COPYRIGHT BLOCK ---
 package com.netscape.cmscore.dbs;
 
+import java.util.Arrays;
 import java.util.Enumeration;
 
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.dbs.EDBException;
-import com.netscape.certsrv.dbs.EDBNotAvailException;
-import com.netscape.certsrv.dbs.EDBRecordNotFoundException;
+import com.netscape.certsrv.dbs.DBException;
+import com.netscape.certsrv.dbs.DBNotAvailableException;
+import com.netscape.certsrv.dbs.DBPagedSearch;
+import com.netscape.certsrv.dbs.DBRecordNotFoundException;
+import com.netscape.certsrv.dbs.DBVirtualList;
 import com.netscape.certsrv.dbs.IDBObj;
-import com.netscape.certsrv.dbs.IDBVirtualList;
 import com.netscape.certsrv.dbs.Modification;
 import com.netscape.certsrv.dbs.ModificationSet;
+import com.netscape.certsrv.ldap.LDAPExceptionConverter;
 import com.netscape.cmscore.apps.CMS;
 
 import netscape.ldap.LDAPAttribute;
 import netscape.ldap.LDAPAttributeSet;
 import netscape.ldap.LDAPConnection;
+import netscape.ldap.LDAPControl;
 import netscape.ldap.LDAPEntry;
 import netscape.ldap.LDAPException;
 import netscape.ldap.LDAPModification;
@@ -40,6 +44,7 @@ import netscape.ldap.LDAPSearchConstraints;
 import netscape.ldap.LDAPSearchResults;
 import netscape.ldap.LDAPSortKey;
 import netscape.ldap.LDAPv3;
+import netscape.ldap.controls.LDAPPagedResultsControl;
 import netscape.ldap.controls.LDAPPersistSearchControl;
 import netscape.ldap.controls.LDAPSortControl;
 
@@ -55,7 +60,9 @@ import netscape.ldap.controls.LDAPSortControl;
  */
 public class LDAPSession extends DBSSession {
 
-    public final static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(LDAPSession.class);
+    public static final org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(LDAPSession.class);
+
+    public static final int MAX_PAGED_SEARCH_SIZE = 500;
 
     private DBSubsystem dbSubsystem;
     private LDAPConnection mConn = null;
@@ -66,14 +73,14 @@ public class LDAPSession extends DBSSession {
      * @param dbSubsystem the database subsytem
      * @param c the ldap connection
      */
-    public LDAPSession(DBSubsystem dbSubsystem, LDAPConnection c) throws EDBException {
+    public LDAPSession(DBSubsystem dbSubsystem, LDAPConnection c) throws DBException {
         this.dbSubsystem = dbSubsystem;
         mConn = c;
         try {
             // no limit
             mConn.setOption(LDAPv3.SIZELIMIT, Integer.valueOf(0));
         } catch (LDAPException e) {
-            throw new EDBException("Unable to create LDAP session: " + e.getMessage(), e);
+            throw new DBException("Unable to create LDAP session: " + e.getMessage(), e);
         }
     }
 
@@ -85,7 +92,7 @@ public class LDAPSession extends DBSSession {
      * Closes this session.
      */
     @Override
-    public void close() throws EDBException {
+    public void close() throws DBException {
         // return ldap connection.
         dbSubsystem.returnConn(mConn);
     }
@@ -126,10 +133,7 @@ public class LDAPSession extends DBSSession {
             mConn.add(e);
 
         } catch (LDAPException e) {
-            if (e.getLDAPResultCode() == LDAPException.UNAVAILABLE) {
-                throw new EDBNotAvailException(CMS.getUserMessage("CMS_DBS_INTERNAL_DIR_UNAVAILABLE"), e);
-            }
-            throw new EDBException("Unable to add LDAP entry: " + e.getMessage(), e);
+            throw LDAPExceptionConverter.toDBException(e);
         }
     }
 
@@ -173,7 +177,10 @@ public class LDAPSession extends DBSSession {
             LDAPSearchResults res = mConn.search(name,
                     LDAPv3.SCOPE_BASE, "(objectclass=*)",
                     ldapattrs, false);
-            LDAPEntry entry = (LDAPEntry) res.nextElement();
+            LDAPEntry entry = res.next();
+            if (entry == null) {
+                throw new DBRecordNotFoundException(CMS.getUserMessage("CMS_DBS_RECORD_NOT_FOUND"));
+            }
             LDAPAttributeSet attrSet = entry.getAttributeSet();
 
             for (Enumeration<LDAPAttribute> e = attrSet.getAttributes(); e.hasMoreElements(); ) {
@@ -186,16 +193,7 @@ public class LDAPSession extends DBSSession {
             return dbSubsystem.getRegistry().createObject(attrSet);
 
         } catch (LDAPException e) {
-
-            if (e.getLDAPResultCode() == LDAPException.UNAVAILABLE) {
-                throw new EDBNotAvailException(CMS.getUserMessage("CMS_DBS_INTERNAL_DIR_UNAVAILABLE"), e);
-            }
-
-            if (e.getLDAPResultCode() == LDAPException.NO_SUCH_OBJECT) {
-                throw new EDBRecordNotFoundException(CMS.getUserMessage("CMS_DBS_RECORD_NOT_FOUND"), e);
-            }
-
-            throw new EDBException("Unable to read LDAP record: " + e.getMessage(), e);
+            throw LDAPExceptionConverter.toDBException(e);
         }
     }
 
@@ -211,9 +209,9 @@ public class LDAPSession extends DBSSession {
             mConn.delete(name);
         } catch (LDAPException e) {
             if (e.getLDAPResultCode() == LDAPException.UNAVAILABLE)
-                throw new EDBNotAvailException(
+                throw new DBNotAvailableException(
                         CMS.getUserMessage("CMS_DBS_INTERNAL_DIR_UNAVAILABLE"));
-            throw new EDBException("Unable to delete LDAP record: " + e.getMessage(), e);
+            throw new DBException("Unable to delete LDAP record: " + e.getMessage(), e);
         }
     }
 
@@ -266,14 +264,14 @@ public class LDAPSession extends DBSSession {
         } catch (LDAPException e) {
 
             if (e.getLDAPResultCode() == LDAPException.UNAVAILABLE) {
-                throw new EDBNotAvailException(CMS.getUserMessage("CMS_DBS_INTERNAL_DIR_UNAVAILABLE"));
+                throw new DBNotAvailableException(CMS.getUserMessage("CMS_DBS_INTERNAL_DIR_UNAVAILABLE"));
             }
 
             if (e.getLDAPResultCode() == LDAPException.NO_SUCH_OBJECT) {
-                throw new EDBRecordNotFoundException(CMS.getUserMessage("CMS_DBS_RECORD_NOT_FOUND"));
+                throw new DBRecordNotFoundException(CMS.getUserMessage("CMS_DBS_RECORD_NOT_FOUND"));
             }
 
-            throw new EDBException("Unable to modify LDAP record: " + e.getMessage(), e);
+            throw new DBException("Unable to modify LDAP record: " + e.getMessage(), e);
         }
     }
 
@@ -306,12 +304,11 @@ public class LDAPSession extends DBSSession {
     public DBSearchResults search(String base, String filter, int maxSize)
             throws EBaseException {
 
-        logger.info("LDAPSession: Searching " + base + " for " + filter);
-
         try {
+            String ldapfilter = dbSubsystem.getRegistry().getFilter(filter);
+            logger.info("LDAPSession: Searching " + base + " for " + ldapfilter);
+
             String ldapattrs[] = null;
-            String ldapfilter =
-                    dbSubsystem.getRegistry().getFilter(filter);
 
             LDAPSearchConstraints cons = new LDAPSearchConstraints();
 
@@ -324,11 +321,11 @@ public class LDAPSession extends DBSSession {
                     res);
         } catch (LDAPException e) {
             if (e.getLDAPResultCode() == LDAPException.UNAVAILABLE)
-                throw new EDBNotAvailException(
+                throw new DBNotAvailableException(
                         CMS.getUserMessage("CMS_DBS_INTERNAL_DIR_UNAVAILABLE"));
             // XXX error handling, should not raise exception if
             // entry not found
-            throw new EDBException("Unable to search LDAP record: " + e.getMessage(), e);
+            throw new DBException("Unable to search LDAP record: " + e.getMessage(), e);
         }
     }
 
@@ -336,12 +333,11 @@ public class LDAPSession extends DBSSession {
     public DBSearchResults search(String base, String filter, int maxSize,String sortAttribute)
             throws EBaseException {
 
-        logger.info("LDAPSession: Searching " + base + " for " + filter);
-
         try {
+            String ldapfilter = dbSubsystem.getRegistry().getFilter(filter);
+            logger.info("LDAPSession: Searching " + base + " for " + ldapfilter);
+
             String ldapattrs[] = null;
-            String ldapfilter =
-                    dbSubsystem.getRegistry().getFilter(filter);
 
             LDAPSearchConstraints cons = new LDAPSearchConstraints();
 
@@ -360,11 +356,11 @@ public class LDAPSession extends DBSSession {
                     res);
         } catch (LDAPException e) {
             if (e.getLDAPResultCode() == LDAPException.UNAVAILABLE)
-                throw new EDBNotAvailException(
+                throw new DBNotAvailableException(
                         CMS.getUserMessage("CMS_DBS_INTERNAL_DIR_UNAVAILABLE"));
             // XXX error handling, should not raise exception if
             // entry not found
-            throw new EDBException("Unable to search LDAP record: " + e.getMessage(), e);
+            throw new DBException("Unable to search LDAP record: " + e.getMessage(), e);
         }
     }
 
@@ -372,12 +368,11 @@ public class LDAPSession extends DBSSession {
     public DBSearchResults search(String base, String filter, int maxSize, int timeLimit)
             throws EBaseException {
 
-        logger.info("LDAPSession: Searching " + base + " for " + filter);
-
         try {
+            String ldapfilter = dbSubsystem.getRegistry().getFilter(filter);
+            logger.info("LDAPSession: Searching " + base + " for " + ldapfilter);
+
             String ldapattrs[] = null;
-            String ldapfilter =
-                    dbSubsystem.getRegistry().getFilter(filter);
 
             LDAPSearchConstraints cons = new LDAPSearchConstraints();
 
@@ -391,11 +386,11 @@ public class LDAPSession extends DBSSession {
                     res);
         } catch (LDAPException e) {
             if (e.getLDAPResultCode() == LDAPException.UNAVAILABLE)
-                throw new EDBNotAvailException(
+                throw new DBNotAvailableException(
                         CMS.getUserMessage("CMS_DBS_INTERNAL_DIR_UNAVAILABLE"));
             // XXX error handling, should not raise exception if
             // entry not found
-            throw new EDBException("Unable to search LDAP record: " + e.getMessage(), e);
+            throw new DBException("Unable to search LDAP record: " + e.getMessage(), e);
         }
     }
 
@@ -403,12 +398,11 @@ public class LDAPSession extends DBSSession {
     public DBSearchResults search(String base, String filter, int maxSize,
             int timeLimit, String sortAttribute) throws EBaseException {
 
-        logger.info("LDAPSession: Searching " + base + " for " + filter);
-
         try {
+            String ldapfilter = dbSubsystem.getRegistry().getFilter(filter);
+            logger.info("LDAPSession: Searching " + base + " for " + ldapfilter);
+
             String ldapattrs[] = null;
-            String ldapfilter =
-                    dbSubsystem.getRegistry().getFilter(filter);
 
             LDAPSearchConstraints cons = new LDAPSearchConstraints();
 
@@ -428,11 +422,11 @@ public class LDAPSession extends DBSSession {
                     res);
         } catch (LDAPException e) {
             if (e.getLDAPResultCode() == LDAPException.UNAVAILABLE)
-                throw new EDBNotAvailException(
+                throw new DBNotAvailableException(
                         CMS.getUserMessage("CMS_DBS_INTERNAL_DIR_UNAVAILABLE"));
             // XXX error handling, should not raise exception if
             // entry not found
-            throw new EDBException("Unable to search LDAP record: " + e.getMessage(), e);
+            throw new DBException("Unable to search LDAP record: " + e.getMessage(), e);
         }
 
     }
@@ -445,17 +439,14 @@ public class LDAPSession extends DBSSession {
     public DBSearchResults search(String base, String filter,
             String attrs[]) throws EBaseException {
 
-        logger.info("LDAPSession: Searching " + base + " for " + filter);
-
         try {
-            String ldapattrs[] = null;
+            String ldapfilter = dbSubsystem.getRegistry().getFilter(filter);
+            logger.info("LDAPSession: Searching " + base + " for " + ldapfilter);
 
+            String[] ldapattrs = null;
             if (attrs != null) {
-                ldapattrs = dbSubsystem.getRegistry(
-                        ).getLDAPAttributes(attrs);
+                ldapattrs = dbSubsystem.getRegistry().getLDAPAttributes(attrs);
             }
-            String ldapfilter =
-                    dbSubsystem.getRegistry().getFilter(filter);
 
             /*LogDoc
              *
@@ -473,11 +464,123 @@ public class LDAPSession extends DBSSession {
                     res);
         } catch (LDAPException e) {
             if (e.getLDAPResultCode() == LDAPException.UNAVAILABLE)
-                throw new EDBNotAvailException(
+                throw new DBNotAvailableException(
                         CMS.getUserMessage("CMS_DBS_INTERNAL_DIR_UNAVAILABLE"));
             // XXX error handling, should not raise exception if
             // entry not found
-            throw new EDBException("Unable to search LDAP record: " + e.getMessage(), e);
+            throw new DBException("Unable to search LDAP record: " + e.getMessage(), e);
+        }
+    }
+
+    @Override
+    public DBSearchResults pagedSearch(String base, String filter, String[] sortKeys, int start, int size, int timeLimit)
+            throws EBaseException {
+        try {
+            String ldapfilter = dbSubsystem.getRegistry().getFilter(filter);
+            logger.info("LDAPSession.pagedSearch(): Searching {} for {}", base, ldapfilter);
+
+            LDAPSearchConstraints cons = new LDAPSearchConstraints();
+            if (timeLimit > 0) {
+                cons.setServerTimeLimit(timeLimit);
+            }
+            LDAPPagedResultsControl pagecon;
+            LDAPSortControl sortCtrl = generateSortControl(sortKeys);
+            LDAPSearchResults res;
+            int skipped = 0;
+            int pageSize = start > 0 ? Math.min(start, MAX_PAGED_SEARCH_SIZE) : Math.min(size, MAX_PAGED_SEARCH_SIZE);
+            byte[] cookie = null;
+
+            pagecon = new LDAPPagedResultsControl(false, pageSize);
+            while (start > 0 && skipped < start) {
+                if (sortCtrl != null) {
+                    LDAPControl[] controls = {sortCtrl, pagecon};
+                    cons.setServerControls(controls);
+                } else {
+                    cons.setServerControls(pagecon);
+                }
+                res = mConn.search(base,
+                        LDAPv3.SCOPE_ONE, ldapfilter, null, false, cons);
+                while(res.hasMoreElements())
+                        res.next();
+                skipped += pageSize;
+                for (LDAPControl c: res.getResponseControls()){
+                    if(c instanceof LDAPPagedResultsControl resC){
+                        cookie = resC.getCookie();
+                        if(cookie!=null){
+                            pageSize = start - skipped > 0 ? Math.min((start - skipped) , 500) : Math.min(size, MAX_PAGED_SEARCH_SIZE);
+                            pagecon = new LDAPPagedResultsControl(false, pageSize, cookie);
+                        } else {
+                            res =  new LDAPSearchResults();
+                            return new DBSearchResults(dbSubsystem.getRegistry(),
+                                    res);
+                        }
+                    }
+                }
+            }
+            if (sortCtrl != null) {
+                LDAPControl[] controls = {sortCtrl, pagecon};
+                cons.setServerControls(controls);
+            } else {
+                cons.setServerControls(pagecon);
+            }
+            res = mConn.search(base,
+                    LDAPv3.SCOPE_ONE, ldapfilter, null, false, cons);
+            return new DBSearchResults(dbSubsystem.getRegistry(),
+                    res);
+
+        } catch (LDAPException e) {
+            if (e.getLDAPResultCode() == LDAPException.UNAVAILABLE)
+                throw new DBNotAvailableException(
+                        CMS.getUserMessage("CMS_DBS_INTERNAL_DIR_UNAVAILABLE"));
+            // XXX error handling, should not raise exception if
+            // entry not found
+            throw new DBException("Unable to search LDAP record: " + e.getMessage(), e);
+        }
+    }
+
+    @Override
+    public <T extends IDBObj> int countEntries(Class<T> classResults, String base, String filter, int timeLimit)
+            throws EBaseException {
+        try {
+            String ldapfilter = dbSubsystem.getRegistry().getFilter(filter);
+            logger.info("LDAPSession.countEntries(): Searching {} for {}", base, ldapfilter);
+
+            LDAPSearchConstraints cons = new LDAPSearchConstraints();
+            if (timeLimit > 0) {
+                cons.setServerTimeLimit(timeLimit);
+            }
+
+            String[] attrs = {"objectclass"};
+            LDAPPagedResultsControl pagecon = new LDAPPagedResultsControl(false, MAX_PAGED_SEARCH_SIZE);
+            int count = 0;
+            byte[] cookie;
+
+            do {
+                cons.setServerControls(pagecon);
+                LDAPSearchResults res = mConn.search(base,
+                        LDAPv3.SCOPE_ONE, ldapfilter, attrs, false, cons);
+                while (res.hasMoreElements()) {
+                    res.next();
+                    count++;
+                }
+                cookie = null;
+                for (LDAPControl c : res.getResponseControls()) {
+                    if (c instanceof LDAPPagedResultsControl resC) {
+                        cookie = resC.getCookie();
+                    }
+                }
+                if (cookie != null) {
+                    pagecon = new LDAPPagedResultsControl(false, MAX_PAGED_SEARCH_SIZE, cookie);
+                }
+            } while (cookie != null);
+
+            return count;
+
+        } catch (LDAPException e) {
+            if (e.getLDAPResultCode() == LDAPException.UNAVAILABLE)
+                throw new DBNotAvailableException(
+                        CMS.getUserMessage("CMS_DBS_INTERNAL_DIR_UNAVAILABLE"));
+            throw new DBException("Unable to search LDAP record: " + e.getMessage(), e);
         }
     }
 
@@ -485,16 +588,15 @@ public class LDAPSession extends DBSSession {
     public LDAPSearchResults persistentSearch(String base, String filter, String attrs[])
             throws EBaseException {
 
-        logger.info("LDAPSession: Searching " + base + " for " + filter);
-
         try {
+            String ldapfilter = dbSubsystem.getRegistry().getFilter(filter);
+            logger.info("LDAPSession: Searching " + base + " for " + ldapfilter);
+
             String ldapattrs[] = null;
             if (attrs != null) {
                 ldapattrs = dbSubsystem.getRegistry(
                         ).getLDAPAttributes(attrs);
             }
-            String ldapfilter =
-                    dbSubsystem.getRegistry().getFilter(filter);
 
             Integer version = (Integer) (mConn.getOption(LDAPv3.PROTOCOL_VERSION));
 
@@ -521,11 +623,11 @@ public class LDAPSession extends DBSSession {
             return res;
         } catch (LDAPException e) {
             if (e.getLDAPResultCode() == LDAPException.UNAVAILABLE)
-                throw new EDBNotAvailException(
+                throw new DBNotAvailableException(
                         CMS.getUserMessage("CMS_DBS_INTERNAL_DIR_UNAVAILABLE"));
             // XXX error handling, should not raise exception if
             // entry not found
-            throw new EDBException("Unable to search LDAP record: " + e.getMessage(), e);
+            throw new DBException("Unable to search LDAP record: " + e.getMessage(), e);
         }
     }
 
@@ -539,11 +641,11 @@ public class LDAPSession extends DBSSession {
 
         } catch (LDAPException e) {
             if (e.getLDAPResultCode() == LDAPException.UNAVAILABLE)
-                throw new EDBNotAvailException(
+                throw new DBNotAvailableException(
                         CMS.getUserMessage("CMS_DBS_INTERNAL_DIR_UNAVAILABLE"));
             // XXX error handling, should not raise exception if
             // entry not found
-            throw new EDBException("Unable to abandon LDAP search result: " + e.getMessage(), e);
+            throw new DBException("Unable to abandon LDAP search result: " + e.getMessage(), e);
         }
     }
 
@@ -551,7 +653,7 @@ public class LDAPSession extends DBSSession {
      * Retrieves a list of objects.
      */
     @Override
-    public <T extends IDBObj> IDBVirtualList<T> createVirtualList(String base, String filter,
+    public <T extends IDBObj> DBVirtualList<T> createVirtualList(String base, String filter,
             String attrs[]) throws EBaseException {
 
         logger.debug("LDAPSession: createVirtualList(" + base + ", " + filter + ")");
@@ -563,7 +665,7 @@ public class LDAPSession extends DBSSession {
     /**
      * Retrieves a list of objects.
      */
-    public <T extends IDBObj> IDBVirtualList<T> createVirtualList(String base, String filter,
+    public <T extends IDBObj> DBVirtualList<T> createVirtualList(String base, String filter,
             String attrs[], String sortKey[]) throws EBaseException {
 
         logger.debug("LDAPSession: createVirtualList(" + base + ", " + filter + ")");
@@ -575,7 +677,7 @@ public class LDAPSession extends DBSSession {
     /**
      * Retrieves a list of objects.
      */
-    public <T extends IDBObj> IDBVirtualList<T> createVirtualList(String base, String filter,
+    public <T extends IDBObj> DBVirtualList<T> createVirtualList(String base, String filter,
             String attrs[], String sortKey) throws EBaseException {
 
         logger.debug("LDAPSession: createVirtualList(" + base + ", " + filter + ")");
@@ -588,7 +690,7 @@ public class LDAPSession extends DBSSession {
      * Retrieves a list of objects.
      */
     @Override
-    public <T extends IDBObj> IDBVirtualList<T> createVirtualList(String base, String filter,
+    public <T extends IDBObj> DBVirtualList<T> createVirtualList(String base, String filter,
             String attrs[], String sortKey[], int pageSize) throws EBaseException {
 
         logger.debug("LDAPSession: createVirtualList(" + base + ", " + filter + ")");
@@ -601,7 +703,7 @@ public class LDAPSession extends DBSSession {
      * Retrieves a list of objects.
      */
     @Override
-    public  <T extends IDBObj> IDBVirtualList<T> createVirtualList(String base, String filter,
+    public  <T extends IDBObj> DBVirtualList<T> createVirtualList(String base, String filter,
             String attrs[], String sortKey, int pageSize) throws EBaseException {
 
         logger.debug("LDAPSession: createVirtualList(" + base + ", " + filter + ")");
@@ -611,7 +713,7 @@ public class LDAPSession extends DBSSession {
     }
 
     @Override
-    public <T extends IDBObj> IDBVirtualList<T> createVirtualList(String base, String filter,
+    public <T extends IDBObj> DBVirtualList<T> createVirtualList(String base, String filter,
             String attrs[], String startFrom, String sortKey, int pageSize) throws EBaseException {
 
         logger.debug("LDAPSession: createVirtualList(" + base + ", " + filter + ")");
@@ -619,6 +721,24 @@ public class LDAPSession extends DBSSession {
         return new LDAPVirtualList<>(dbSubsystem.getRegistry(), mConn, base,
                 filter, attrs, startFrom, sortKey, pageSize);
 
+    }
+
+    @Override
+    public <T extends IDBObj> DBPagedSearch<T> createPagedSearch(Class<T> classResults, String base, String filter,
+            String[] attrs, String sortKey) throws EBaseException {
+        logger.debug("LDAPSession: createPagedSearch({}, {})", base, filter);
+
+        return new LDAPPagedSearch<>(classResults, dbSubsystem.getRegistry(),mConn, base,
+                filter, attrs, sortKey);
+    }
+
+    @Override
+    public <T extends IDBObj> DBPagedSearch<T> createPagedSearch(Class<T> classResults, String base, String filter,
+            String[] attrs, String[] sortKeys) throws EBaseException {
+        logger.debug("LDAPSession: createPagedSearch({}, {})", base, filter);
+
+        return new LDAPPagedSearch<>(classResults, dbSubsystem.getRegistry(),mConn, base,
+                filter, attrs, sortKeys);
     }
 
     /**
@@ -629,4 +749,23 @@ public class LDAPSession extends DBSSession {
         // not implemented
     }
 
+    private LDAPSortControl generateSortControl(String[] sortKeys) throws EBaseException {
+
+        if (sortKeys == null || sortKeys.length == 0)
+            return null;
+
+        LDAPSortKey[] mKeys = new LDAPSortKey[sortKeys.length];
+        String[] la = null;
+        synchronized (this) {
+            la = dbSubsystem.getRegistry().getLDAPAttributes(sortKeys);
+        }
+        if (la == null) {
+            logger.debug("LDAPPagedSearch.generateSortControl: cannot convert search keys {}", Arrays.toString(sortKeys));
+            throw new EBaseException("sort keys cannot be null");
+        }
+        for (int i = 0; i < la.length; i++) {
+            mKeys[i] = new LDAPSortKey(la[i]);
+        }
+        return new LDAPSortControl(mKeys, true);
+    }
 }

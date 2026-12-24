@@ -18,6 +18,9 @@
 package com.netscape.cms.servlet.csadmin;
 
 import java.io.IOException;
+import java.nio.file.FileSystems;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Enumeration;
 import java.util.Locale;
 import java.util.StringTokenizer;
@@ -27,19 +30,20 @@ import javax.servlet.http.HttpServletResponse;
 
 import org.dogtagpki.server.authentication.AuthToken;
 import org.dogtagpki.server.authorization.AuthzToken;
+import org.dogtagpki.util.cert.CertUtil;
 import org.w3c.dom.Node;
 
 import com.netscape.certsrv.authorization.EAuthzAccessDenied;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
 import com.netscape.cms.servlet.base.CMSServlet;
 import com.netscape.cms.servlet.base.UserInfo;
 import com.netscape.cms.servlet.common.CMSRequest;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.apps.EngineConfig;
+import com.netscape.cmscore.base.ArgBlock;
 import com.netscape.cmscore.base.ConfigStore;
-import com.netscape.cmsutil.password.IPasswordStore;
+import com.netscape.cmsutil.password.PasswordStore;
 import com.netscape.cmsutil.xml.XMLObject;
 
 public class GetConfigEntries extends CMSServlet {
@@ -64,7 +68,7 @@ public class GetConfigEntries extends CMSServlet {
 
         HttpServletResponse httpResp = cmsReq.getHttpResp();
 
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
         AuthToken authToken = null;
 
         logger.info("GetConfigEntries: Authenticating request");
@@ -78,7 +82,7 @@ public class GetConfigEntries extends CMSServlet {
             return;
         }
 
-        IArgBlock args = cmsReq.getHttpParams();
+        ArgBlock args = cmsReq.getHttpParams();
         String op = args.getValueAsString("op", null);
         logger.info("GetConfigEntries: Operation: " + op);
 
@@ -159,6 +163,8 @@ public class GetConfigEntries extends CMSServlet {
                 } else if (name.equals("internaldb.replication.password")) {
                     value = getReplicationPassword();
 
+                } else if (name.endsWith(".certreq")) {
+                    value = getCSR(name);
                 } else {
                     value = config.getString(name, null);
                     if ("localhost".equals(value))
@@ -207,15 +213,39 @@ public class GetConfigEntries extends CMSServlet {
     }
 
     private String getLDAPPassword() throws EBaseException {
-        CMSEngine engine = CMS.getCMSEngine();
-        IPasswordStore pwdStore = engine.getPasswordStore();
+        CMSEngine engine = getCMSEngine();
+        PasswordStore pwdStore = engine.getPasswordStore();
         return pwdStore.getPassword("internaldb", 0);
     }
 
     private String getReplicationPassword() throws EBaseException {
-        CMSEngine engine = CMS.getCMSEngine();
-        IPasswordStore pwdStore = engine.getPasswordStore();
+        CMSEngine engine = getCMSEngine();
+        PasswordStore pwdStore = engine.getPasswordStore();
         return pwdStore.getPassword("replicationdb", 0);
     }
 
+    /**
+     * @author Marco Fargetta
+     * @deprecated <subsystem_name>.<cert_id>,certreq configuration properties will be removed in future versions..
+     */
+    @Deprecated (since = "11.5.0")
+    private String getCSR(String param) throws EBaseException {
+        String csr = null;
+        String[] paramParts = param.split("\\.");
+        String csrFileName;
+
+        if(paramParts[1].equals("sslserver") || paramParts[1].equals("subsystem")) {
+            csrFileName = paramParts[1] + ".csr";
+        } else {
+            csrFileName = paramParts[0] + "_" + paramParts[1] + ".csr";
+        }
+        Path csrConfCertsPath = FileSystems.getDefault().getPath(CMS.getInstanceDir(), "conf", "certs", csrFileName);
+        try {
+            csr = Files.readString(csrConfCertsPath);
+        } catch (IOException e) {
+            logger.warn("GetConfigEntries: impossible to access the csr file" + csrConfCertsPath, e);
+            return null;
+        }
+        return CertUtil.unwrapCSR(csr, true);
+    }
 }

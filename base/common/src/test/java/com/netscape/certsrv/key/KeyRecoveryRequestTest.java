@@ -1,9 +1,11 @@
 package com.netscape.certsrv.key;
 
-import static org.junit.Assert.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.netscape.certsrv.dbs.keydb.KeyId;
 import com.netscape.certsrv.request.RequestId;
@@ -11,10 +13,12 @@ import com.netscape.certsrv.util.JSONSerializer;
 
 public class KeyRecoveryRequestTest {
 
+    public static Logger logger = LoggerFactory.getLogger(KeyRecoveryRequestTest.class);
+
     private static KeyRecoveryRequest before = new KeyRecoveryRequest();
 
-    @Before
-    public void setUpBefore() {
+    @BeforeAll
+    public static void setUpBefore() {
         before.setClassName(KeyRecoveryRequest.class.getName());
         before.setKeyId(new KeyId("0x123456"));
         before.setNonceData("nonce-XXX12345");
@@ -29,10 +33,10 @@ public class KeyRecoveryRequestTest {
     public void testJSON() throws Exception {
         // Act
         String json = before.toJSON();
-        System.out.println("JSON (before): " + json);
+        logger.debug("JSON (before): " + json);
 
         KeyRecoveryRequest afterJSON = JSONSerializer.fromJSON(json, KeyRecoveryRequest.class);
-        System.out.println("JSON (after): " + afterJSON.toJSON());
+        logger.debug("JSON (after): " + afterJSON.toJSON());
 
         // Assert
         assertEquals(before, afterJSON);

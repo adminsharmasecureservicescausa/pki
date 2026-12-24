@@ -47,10 +47,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
 import java.util.Enumeration;
-import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.StringTokenizer;
 import java.util.Vector;
+import java.util.stream.Stream;
 
 import javax.crypto.BadPaddingException;
 import javax.crypto.SecretKeyFactory;
@@ -77,7 +78,6 @@ import org.mozilla.jss.asn1.NULL;
 import org.mozilla.jss.asn1.OBJECT_IDENTIFIER;
 import org.mozilla.jss.asn1.OCTET_STRING;
 import org.mozilla.jss.asn1.PrintableString;
-import org.mozilla.jss.asn1.SEQUENCE;
 import org.mozilla.jss.asn1.SET;
 import org.mozilla.jss.asn1.TeletexString;
 import org.mozilla.jss.asn1.UTF8String;
@@ -91,8 +91,6 @@ import org.mozilla.jss.crypto.EncryptionAlgorithm;
 import org.mozilla.jss.crypto.HMACAlgorithm;
 import org.mozilla.jss.crypto.IVParameterSpec;
 import org.mozilla.jss.crypto.IllegalBlockSizeException;
-import org.mozilla.jss.crypto.InternalCertificate;
-import org.mozilla.jss.crypto.InvalidKeyFormatException;
 import org.mozilla.jss.crypto.KeyGenAlgorithm;
 import org.mozilla.jss.crypto.KeyGenerator;
 import org.mozilla.jss.crypto.KeyPairAlgorithm;
@@ -108,7 +106,6 @@ import org.mozilla.jss.crypto.PrivateKey;
 import org.mozilla.jss.crypto.Signature;
 import org.mozilla.jss.crypto.SignatureAlgorithm;
 import org.mozilla.jss.crypto.SymmetricKey;
-import org.mozilla.jss.crypto.TokenCertificate;
 import org.mozilla.jss.crypto.TokenException;
 import org.mozilla.jss.crypto.X509Certificate;
 import org.mozilla.jss.netscape.security.pkcs.PKCS10;
@@ -121,7 +118,6 @@ import org.mozilla.jss.netscape.security.util.BigInt;
 import org.mozilla.jss.netscape.security.util.Cert;
 import org.mozilla.jss.netscape.security.util.DerOutputStream;
 import org.mozilla.jss.netscape.security.util.DerValue;
-import org.mozilla.jss.netscape.security.util.ObjectIdentifier;
 import org.mozilla.jss.netscape.security.util.Utils;
 import org.mozilla.jss.netscape.security.util.WrappingParams;
 import org.mozilla.jss.netscape.security.x509.AlgorithmId;
@@ -153,16 +149,12 @@ import org.mozilla.jss.pkcs7.RecipientInfo;
 import org.mozilla.jss.pkix.cms.ContentInfo;
 import org.mozilla.jss.pkix.cms.EncryptedContentInfo;
 import org.mozilla.jss.pkix.cms.EnvelopedData;
-import org.mozilla.jss.pkix.crmf.CertReqMsg;
-import org.mozilla.jss.pkix.crmf.CertRequest;
-import org.mozilla.jss.pkix.crmf.CertTemplate;
 import org.mozilla.jss.pkix.crmf.EncryptedKey;
 import org.mozilla.jss.pkix.crmf.EncryptedValue;
 import org.mozilla.jss.pkix.crmf.PKIArchiveOptions;
 import org.mozilla.jss.pkix.primitive.AVA;
 import org.mozilla.jss.pkix.primitive.AlgorithmIdentifier;
 import org.mozilla.jss.pkix.primitive.Name;
-import org.mozilla.jss.pkix.primitive.SubjectPublicKeyInfo;
 import org.mozilla.jss.ssl.SSLCipher;
 import org.mozilla.jss.ssl.SSLSocket;
 import org.mozilla.jss.util.Base64OutputStream;
@@ -173,16 +165,23 @@ import org.slf4j.LoggerFactory;
 @SuppressWarnings("serial")
 public class CryptoUtil {
 
+    private CryptoUtil () {/* Prevent instantiation */}
+
     private static Logger logger = LoggerFactory.getLogger(CryptoUtil.class);
 
-    public final static int KEY_ID_LENGTH = 20;
+    public static final int KEY_ID_LENGTH = 20;
 
-    public final static String INTERNAL_TOKEN_NAME = "internal";
-    public final static String INTERNAL_TOKEN_FULL_NAME = "Internal Key Storage Token";
+    public static final String INTERNAL_TOKEN_NAME = "internal";
+    public static final String INTERNAL_TOKEN_FULL_NAME = "Internal Key Storage Token";
 
     public static final int LINE_COUNT = 76;
 
-    private static SymmetricKey.Usage sess_key_usages[] = {
+    //ML-KEM Constants
+    public static final String ML_KEM_ALGORITHM = "ML-KEM";
+    public static final String ML_KEM_ALGORITHM_ALT = "MLKEM";
+
+
+    private static SymmetricKey.Usage[] sess_key_usages = {
             SymmetricKey.Usage.WRAP,
             SymmetricKey.Usage.UNWRAP,
             SymmetricKey.Usage.ENCRYPT,
@@ -190,18 +189,18 @@ public class CryptoUtil {
     };
 
     // ECDHE needs SIGN but no DERIVE
-    public final static KeyPairGeneratorSpi.Usage[] ECDHE_USAGES_MASK = {
+    public static final KeyPairGeneratorSpi.Usage[] ECDHE_USAGES_MASK = {
             KeyPairGeneratorSpi.Usage.DERIVE
     };
 
     // ECDH needs DERIVE but no any kind of SIGN
-    public final static KeyPairGeneratorSpi.Usage[] ECDH_USAGES_MASK = {
+    public static final KeyPairGeneratorSpi.Usage[] ECDH_USAGES_MASK = {
             KeyPairGeneratorSpi.Usage.SIGN,
             KeyPairGeneratorSpi.Usage.SIGN_RECOVER,
     };
 
     // nCipher (v. 12.60+) wrapping/unwrapping keys requirements
-    public final static org.mozilla.jss.crypto.KeyPairGeneratorSpi.Usage RSA_KEYPAIR_USAGES[] = {
+    public static final org.mozilla.jss.crypto.KeyPairGeneratorSpi.Usage[] RSA_KEYPAIR_USAGES = {
             org.mozilla.jss.crypto.KeyPairGeneratorSpi.Usage.ENCRYPT,
             org.mozilla.jss.crypto.KeyPairGeneratorSpi.Usage.DECRYPT,
             org.mozilla.jss.crypto.KeyPairGeneratorSpi.Usage.WRAP,
@@ -210,7 +209,7 @@ public class CryptoUtil {
             org.mozilla.jss.crypto.KeyPairGeneratorSpi.Usage.SIGN_RECOVER
         };
 
-    public final static org.mozilla.jss.crypto.KeyPairGeneratorSpi.Usage RSA_KEYPAIR_USAGES_MASK[] = {
+    public static final org.mozilla.jss.crypto.KeyPairGeneratorSpi.Usage[] RSA_KEYPAIR_USAGES_MASK = {
             org.mozilla.jss.crypto.KeyPairGeneratorSpi.Usage.ENCRYPT,
             org.mozilla.jss.crypto.KeyPairGeneratorSpi.Usage.DECRYPT,
             org.mozilla.jss.crypto.KeyPairGeneratorSpi.Usage.WRAP,
@@ -219,7 +218,7 @@ public class CryptoUtil {
             org.mozilla.jss.crypto.KeyPairGeneratorSpi.Usage.SIGN_RECOVER
         };
 
-    static public final Integer[] clientECCiphers = {
+    public static final Integer[] clientECCiphers = {
             // SSLSocket.TLS_ECDH_RSA_WITH_AES_128_CBC_SHA,
             // SSLSocket.TLS_ECDH_RSA_WITH_AES_256_CBC_SHA,
             SSLSocket.TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA,
@@ -235,7 +234,7 @@ public class CryptoUtil {
             // SSLSocket.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
             // SSLSocket.TLS_DHE_RSA_WITH_CHACHA20_POLY1305_SHA256
     };
-    static public List<Integer> clientECCipherList = new ArrayList<>(Arrays.asList(clientECCiphers));
+    public static List<Integer> clientECCipherList = new ArrayList<>(Arrays.asList(clientECCiphers));
 
     private static final String[] ecCurves = {
             "nistp256", "nistp384", "nistp521", "sect163k1", "nistk163", "sect163r1", "sect163r2",
@@ -254,290 +253,99 @@ public class CryptoUtil {
             "sect131r1", "sect131r2"
     };
 
-    private final static HashMap<String, Vector<String>> ecOIDs = new HashMap<>();
-    static {
-        ecOIDs.put("1.2.840.10045.3.1.7", new Vector<String>() {
-            {
-                add("nistp256");
-                add("secp256r1");
-            }
-        });
-        ecOIDs.put("1.3.132.0.34", new Vector<String>() {
-            {
-                add("nistp384");
-                add("secp384r1");
-            }
-        });
-        ecOIDs.put("1.3.132.0.35", new Vector<String>() {
-            {
-                add("nistp521");
-                add("secp521r1");
-            }
-        });
-        ecOIDs.put("1.3.132.0.1", new Vector<String>() {
-            {
-                add("sect163k1");
-                add("nistk163");
-            }
-        });
-        ecOIDs.put("1.3.132.0.2", new Vector<String>() {
-            {
-                add("sect163r1");
-            }
-        });
-        ecOIDs.put("1.3.132.0.15", new Vector<String>() {
-            {
-                add("sect163r2");
-                add("nistb163");
-            }
-        });
-        ecOIDs.put("1.3.132.0.24", new Vector<String>() {
-            {
-                add("sect193r1");
-            }
-        });
-        ecOIDs.put("1.3.132.0.25", new Vector<String>() {
-            {
-                add("sect193r2");
-            }
-        });
-        ecOIDs.put("1.3.132.0.26", new Vector<String>() {
-            {
-                add("sect233k1");
-                add("nistk233");
-            }
-        });
-        ecOIDs.put("1.3.132.0.27", new Vector<String>() {
-            {
-                add("sect233r1");
-                add("nistb233");
-            }
-        });
-        ecOIDs.put("1.3.132.0.3", new Vector<String>() {
-            {
-                add("sect239k1");
-            }
-        });
-        ecOIDs.put("1.3.132.0.16", new Vector<String>() {
-            {
-                add("sect283k1");
-                add("nistk283");
-            }
-        });
-        ecOIDs.put("1.3.132.0.17", new Vector<String>() {
-            {
-                add("sect283r1");
-                add("nistb283");
-            }
-        });
-        ecOIDs.put("1.3.132.0.36", new Vector<String>() {
-            {
-                add("sect409k1");
-                add("nistk409");
-            }
-        });
-        ecOIDs.put("1.3.132.0.37", new Vector<String>() {
-            {
-                add("sect409r1");
-                add("nistb409");
-            }
-        });
-        ecOIDs.put("1.3.132.0.38", new Vector<String>() {
-            {
-                add("sect571k1");
-                add("nistk571");
-            }
-        });
-        ecOIDs.put("1.3.132.0.39", new Vector<String>() {
-            {
-                add("sect571r1");
-                add("nistb571");
-            }
-        });
-        ecOIDs.put("1.3.132.0.9", new Vector<String>() {
-            {
-                add("secp160k1");
-            }
-        });
-        ecOIDs.put("1.3.132.0.8", new Vector<String>() {
-            {
-                add("secp160r1");
-            }
-        });
-        ecOIDs.put("1.3.132.0.30", new Vector<String>() {
-            {
-                add("secp160r2");
-            }
-        });
-        ecOIDs.put("1.3.132.0.31", new Vector<String>() {
-            {
-                add("secp192k1");
-            }
-        });
-        ecOIDs.put("1.2.840.10045.3.1.1", new Vector<String>() {
-            {
-                add("secp192r1");
-                add("nistp192");
-                add("prime192v1");
-            }
-        });
-        ecOIDs.put("1.3.132.0.32", new Vector<String>() {
-            {
-                add("secp224k1");
-            }
-        });
-        ecOIDs.put("1.3.132.0.33", new Vector<String>() {
-            {
-                add("secp224r1");
-                add("nistp224");
-            }
-        });
-        ecOIDs.put("1.3.132.0.10", new Vector<String>() {
-            {
-                add("secp256k1");
-            }
-        });
-        ecOIDs.put("1.2.840.10045.3.1.2", new Vector<String>() {
-            {
-                add("prime192v2");
-            }
-        });
-        ecOIDs.put("1.2.840.10045.3.1.3", new Vector<String>() {
-            {
-                add("prime192v3");
-            }
-        });
-        ecOIDs.put("1.2.840.10045.3.1.4", new Vector<String>() {
-            {
-                add("prime239v1");
-            }
-        });
-        ecOIDs.put("1.2.840.10045.3.1.5", new Vector<String>() {
-            {
-                add("prime239v2");
-            }
-        });
-        ecOIDs.put("1.2.840.10045.3.1.6", new Vector<String>() {
-            {
-                add("prime239v3");
-            }
-        });
-        ecOIDs.put("1.2.840.10045.3.0.1", new Vector<String>() {
-            {
-                add("c2pnb163v1");
-            }
-        });
-        ecOIDs.put("1.2.840.10045.3.0.2", new Vector<String>() {
-            {
-                add("c2pnb163v2");
-            }
-        });
-        ecOIDs.put("1.2.840.10045.3.0.3", new Vector<String>() {
-            {
-                add("c2pnb163v3");
-            }
-        });
-        ecOIDs.put("1.2.840.10045.3.0.4", new Vector<String>() {
-            {
-                add("c2pnb176v1");
-            }
-        });
-        ecOIDs.put("1.2.840.10045.3.0.5", new Vector<String>() {
-            {
-                add("c2tnb191v1");
-            }
-        });
-        ecOIDs.put("1.2.840.10045.3.0.6", new Vector<String>() {
-            {
-                add("c2tnb191v2");
-            }
-        });
-        ecOIDs.put("1.2.840.10045.3.0.7", new Vector<String>() {
-            {
-                add("c2tnb191v3");
-            }
-        });
-        ecOIDs.put("1.2.840.10045.3.0.10", new Vector<String>() {
-            {
-                add("c2pnb208w1");
-            }
-        });
-        ecOIDs.put("1.2.840.10045.3.0.11", new Vector<String>() {
-            {
-                add("c2tnb239v1");
-            }
-        });
-        ecOIDs.put("1.2.840.10045.3.0.12", new Vector<String>() {
-            {
-                add("c2tnb239v2");
-            }
-        });
-        ecOIDs.put("1.2.840.10045.3.0.13", new Vector<String>() {
-            {
-                add("c2tnb239v3");
-            }
-        });
-        ecOIDs.put("1.2.840.10045.3.0.16", new Vector<String>() {
-            {
-                add("c2pnb272w1");
-            }
-        });
-        ecOIDs.put("1.2.840.10045.3.0.17", new Vector<String>() {
-            {
-                add("c2pnb304w1");
-            }
-        });
-        ecOIDs.put("1.2.840.10045.3.0.19", new Vector<String>() {
-            {
-                add("c2pnb368w1");
-            }
-        });
-        ecOIDs.put("1.2.840.10045.3.0.20", new Vector<String>() {
-            {
-                add("c2tnb431r1");
-            }
-        });
-        ecOIDs.put("1.3.132.0.6", new Vector<String>() {
-            {
-                add("secp112r1");
-            }
-        });
-        ecOIDs.put("1.3.132.0.7", new Vector<String>() {
-            {
-                add("secp112r2");
-            }
-        });
-        ecOIDs.put("1.3.132.0.28", new Vector<String>() {
-            {
-                add("secp128r1");
-            }
-        });
-        ecOIDs.put("1.3.132.0.29", new Vector<String>() {
-            {
-                add("secp128r2");
-            }
-        });
-        ecOIDs.put("1.3.132.0.4", new Vector<String>() {
-            {
-                add("sect113r1");
-            }
-        });
-        ecOIDs.put("1.3.132.0.5", new Vector<String>() {
-            {
-                add("sect113r2");
-            }
-        });
-        ecOIDs.put("1.3.132.0.22", new Vector<String>() {
-            {
-                add("sect131r1");
-            }
-        });
-        ecOIDs.put("1.3.132.0.23", new Vector<String>() {
-            {
-                add("sect131r2");
-            }
-        });
-    }
+    /* DES KEY Parity conversion table. Takes each byte >> 1 as an index, returns
+     * that byte with the proper parity bit set*/
+    private static final int parityTable[] =
+    {
+            /* Even...0x00,0x02,0x04,0x06,0x08,0x0a,0x0c,0x0e */
+            /* E */0x01, 0x02, 0x04, 0x07, 0x08, 0x0b, 0x0d, 0x0e,
+            /* Odd....0x10,0x12,0x14,0x16,0x18,0x1a,0x1c,0x1e */
+            /* O */0x10, 0x13, 0x15, 0x16, 0x19, 0x1a, 0x1c, 0x1f,
+            /* Odd....0x20,0x22,0x24,0x26,0x28,0x2a,0x2c,0x2e */
+            /* O */0x20, 0x23, 0x25, 0x26, 0x29, 0x2a, 0x2c, 0x2f,
+            /* Even...0x30,0x32,0x34,0x36,0x38,0x3a,0x3c,0x3e */
+            /* E */0x31, 0x32, 0x34, 0x37, 0x38, 0x3b, 0x3d, 0x3e,
+            /* Odd....0x40,0x42,0x44,0x46,0x48,0x4a,0x4c,0x4e */
+            /* O */0x40, 0x43, 0x45, 0x46, 0x49, 0x4a, 0x4c, 0x4f,
+            /* Even...0x50,0x52,0x54,0x56,0x58,0x5a,0x5c,0x5e */
+            /* E */0x51, 0x52, 0x54, 0x57, 0x58, 0x5b, 0x5d, 0x5e,
+            /* Even...0x60,0x62,0x64,0x66,0x68,0x6a,0x6c,0x6e */
+            /* E */0x61, 0x62, 0x64, 0x67, 0x68, 0x6b, 0x6d, 0x6e,
+            /* Odd....0x70,0x72,0x74,0x76,0x78,0x7a,0x7c,0x7e */
+            /* O */0x70, 0x73, 0x75, 0x76, 0x79, 0x7a, 0x7c, 0x7f,
+            /* Odd....0x80,0x82,0x84,0x86,0x88,0x8a,0x8c,0x8e */
+            /* O */0x80, 0x83, 0x85, 0x86, 0x89, 0x8a, 0x8c, 0x8f,
+            /* Even...0x90,0x92,0x94,0x96,0x98,0x9a,0x9c,0x9e */
+            /* E */0x91, 0x92, 0x94, 0x97, 0x98, 0x9b, 0x9d, 0x9e,
+            /* Even...0xa0,0xa2,0xa4,0xa6,0xa8,0xaa,0xac,0xae */
+            /* E */0xa1, 0xa2, 0xa4, 0xa7, 0xa8, 0xab, 0xad, 0xae,
+            /* Odd....0xb0,0xb2,0xb4,0xb6,0xb8,0xba,0xbc,0xbe */
+            /* O */0xb0, 0xb3, 0xb5, 0xb6, 0xb9, 0xba, 0xbc, 0xbf,
+            /* Even...0xc0,0xc2,0xc4,0xc6,0xc8,0xca,0xcc,0xce */
+            /* E */0xc1, 0xc2, 0xc4, 0xc7, 0xc8, 0xcb, 0xcd, 0xce,
+            /* Odd....0xd0,0xd2,0xd4,0xd6,0xd8,0xda,0xdc,0xde */
+            /* O */0xd0, 0xd3, 0xd5, 0xd6, 0xd9, 0xda, 0xdc, 0xdf,
+            /* Odd....0xe0,0xe2,0xe4,0xe6,0xe8,0xea,0xec,0xee */
+            /* O */0xe0, 0xe3, 0xe5, 0xe6, 0xe9, 0xea, 0xec, 0xef,
+            /* Even...0xf0,0xf2,0xf4,0xf6,0xf8,0xfa,0xfc,0xfe */
+            /* E */0xf1, 0xf2, 0xf4, 0xf7, 0xf8, 0xfb, 0xfd, 0xfe,
+    };
+
+    public static final Map<String, Vector<String>> ecOIDs = Map.ofEntries(
+            Map.entry("1.2.840.10045.3.1.7", new Vector<>(List.of("nistp256", "secp256r1"))),
+            Map.entry("1.3.132.0.34", new Vector<>(List.of("nistp384", "secp384r1"))),
+            Map.entry("1.3.132.0.35", new Vector<>(List.of("nistp521", "secp521r1"))),
+            Map.entry("1.3.132.0.1", new Vector<>(List.of("sect163k1", "nistk163"))),
+            Map.entry("1.3.132.0.2", new Vector<>(List.of("sect163r1"))),
+            Map.entry("1.3.132.0.15", new Vector<>(List.of("sect163r2", "nistb163"))),
+            Map.entry("1.3.132.0.24", new Vector<>(List.of("sect193r1"))),
+            Map.entry("1.3.132.0.25", new Vector<>(List.of("sect193r2"))),
+            Map.entry("1.3.132.0.26", new Vector<>(List.of("sect233k1", "nistk233"))),
+            Map.entry("1.3.132.0.27", new Vector<>(List.of("sect233r1", "nistb233"))),
+            Map.entry("1.3.132.0.3", new Vector<>(List.of("sect239k1"))),
+            Map.entry("1.3.132.0.16", new Vector<>(List.of("sect283k1", "nistk283"))),
+            Map.entry("1.3.132.0.17", new Vector<>(List.of("sect283r1", "nistb283"))),
+            Map.entry("1.3.132.0.36", new Vector<>(List.of("sect409k1", "nistk409"))),
+            Map.entry("1.3.132.0.37", new Vector<>(List.of("sect409r1", "nistb409"))),
+            Map.entry("1.3.132.0.38", new Vector<>(List.of("sect571k1", "nistk571"))),
+            Map.entry("1.3.132.0.39", new Vector<>(List.of("sect571r1", "nistb571"))),
+            Map.entry("1.3.132.0.9", new Vector<>(List.of("secp160k1"))),
+            Map.entry("1.3.132.0.8", new Vector<>(List.of("secp160r1"))),
+            Map.entry("1.3.132.0.30", new Vector<>(List.of("secp160r2"))),
+            Map.entry("1.3.132.0.31", new Vector<>(List.of("secp192k1"))),
+            Map.entry("1.2.840.10045.3.1.1", new Vector<>(List.of("secp192r1", "nistp192", "prime192v1"))),
+            Map.entry("1.3.132.0.32", new Vector<>(List.of("secp224k1"))),
+            Map.entry("1.3.132.0.33", new Vector<>(List.of("secp224r1", "nistp224"))),
+            Map.entry("1.3.132.0.10", new Vector<>(List.of("secp256k1"))),
+            Map.entry("1.2.840.10045.3.1.2", new Vector<>(List.of("prime192v2"))),
+            Map.entry("1.2.840.10045.3.1.3", new Vector<>(List.of("prime192v3"))),
+            Map.entry("1.2.840.10045.3.1.4", new Vector<>(List.of("prime239v1"))),
+            Map.entry("1.2.840.10045.3.1.5", new Vector<>(List.of("prime239v2"))),
+            Map.entry("1.2.840.10045.3.1.6", new Vector<>(List.of("prime239v3"))),
+            Map.entry("1.2.840.10045.3.0.1", new Vector<>(List.of("c2pnb163v1"))),
+            Map.entry("1.2.840.10045.3.0.2", new Vector<>(List.of("c2pnb163v2"))),
+            Map.entry("1.2.840.10045.3.0.3", new Vector<>(List.of("c2pnb163v3"))),
+            Map.entry("1.2.840.10045.3.0.4", new Vector<>(List.of("c2pnb176v1"))),
+            Map.entry("1.2.840.10045.3.0.5", new Vector<>(List.of("c2tnb191v1"))),
+            Map.entry("1.2.840.10045.3.0.6", new Vector<>(List.of("c2tnb191v2"))),
+            Map.entry("1.2.840.10045.3.0.7", new Vector<>(List.of("c2tnb191v3"))),
+            Map.entry("1.2.840.10045.3.0.10", new Vector<>(List.of("c2pnb208w1"))),
+            Map.entry("1.2.840.10045.3.0.11", new Vector<>(List.of("c2tnb239v1"))),
+            Map.entry("1.2.840.10045.3.0.12", new Vector<>(List.of("c2tnb239v2"))),
+            Map.entry("1.2.840.10045.3.0.13", new Vector<>(List.of("c2tnb239v3"))),
+            Map.entry("1.2.840.10045.3.0.16", new Vector<>(List.of("c2pnb272w1"))),
+            Map.entry("1.2.840.10045.3.0.17", new Vector<>(List.of("c2pnb304w1"))),
+            Map.entry("1.2.840.10045.3.0.19", new Vector<>(List.of("c2pnb368w1"))),
+            Map.entry("1.2.840.10045.3.0.20", new Vector<>(List.of("c2tnb431r1"))),
+            Map.entry("1.3.132.0.6", new Vector<>(List.of("secp112r1"))),
+            Map.entry("1.3.132.0.7", new Vector<>(List.of("secp112r2"))),
+            Map.entry("1.3.132.0.28", new Vector<>(List.of("secp128r1"))),
+            Map.entry("1.3.132.0.29", new Vector<>(List.of("secp128r2"))),
+            Map.entry("1.3.132.0.4", new Vector<>(List.of("sect113r1"))),
+            Map.entry("1.3.132.0.5", new Vector<>(List.of("sect113r2"))),
+            Map.entry("1.3.132.0.22", new Vector<>(List.of("sect131r1"))),
+            Map.entry("1.3.132.0.23", new Vector<>(List.of("sect131r2")))
+        );
 
     public static boolean arraysEqual(byte[] bytes, byte[] ints) {
         if (bytes == null || ints == null) {
@@ -554,6 +362,18 @@ public class CryptoUtil {
             }
         }
         return true;
+    }
+
+    /**
+     * Checks if the given algorithm name is an ML-KEM variant.
+     *
+     * @param algorithm Algorithm name to check
+     * @return true if the algorithm is ML-KEM
+     */
+    public static boolean isAlgorithmMLKEM(String algorithm) {
+        if (algorithm == null) return false;
+        String upper = algorithm.toUpperCase();
+        return upper.startsWith(ML_KEM_ALGORITHM) || upper.equals(ML_KEM_ALGORITHM_ALT);
     }
 
     public static boolean isInternalToken(String name) {
@@ -592,6 +412,17 @@ public class CryptoUtil {
         return cm.getTokenByName(name);
     }
 
+    /**
+     * Retrieves handle to a key store token.
+     */
+    public static Enumeration<CryptoToken> getExternalTokens()
+            throws NotInitializedException, NoSuchTokenException {
+
+        CryptoManager cm = CryptoManager.getInstance();
+
+        return cm.getExternalTokens();
+    }
+
     public static KeyPair generateRSAKeyPair(
             CryptoToken token,
             int keySize) throws Exception {
@@ -612,9 +443,9 @@ public class CryptoUtil {
         return generateRSAKeyPair(
                 token,
                 keySize,
-                false,
-                false,
-                false,
+                null,
+                null,
+                null,
                 usages,
                 usagesMask);
     }
@@ -625,9 +456,9 @@ public class CryptoUtil {
     public static KeyPair generateRSAKeyPair(
             CryptoToken token,
             int keySize,
-            boolean temporary,
-            boolean sensitive,
-            boolean extractable,
+            Boolean temporary,
+            Boolean sensitive,
+            Boolean extractable,
             Usage[] usages,
             Usage[] usagesMask) throws Exception {
 
@@ -635,29 +466,344 @@ public class CryptoUtil {
 
         KeyPairGenerator keygen = token.getKeyPairGenerator(KeyPairAlgorithm.RSA);
 
-        if (usages != null) {
-            keygen.setKeyPairUsages(usages, usagesMask);
-        }
-
-        logger.debug("CryptoUtil: - extractable: " + extractable);
-        if (extractable) {
-            keygen.extractablePairs(true);
+        logger.debug("CryptoUtil: - temporary: " + temporary);
+        if (temporary != null) {
+            keygen.temporaryPairs(temporary);
         }
 
         logger.debug("CryptoUtil: - sensitive: " + sensitive);
-        if (sensitive) {
-            keygen.sensitivePairs(true);
+        if (sensitive != null) {
+            keygen.sensitivePairs(sensitive);
         }
 
-        logger.debug("CryptoUtil: - temporary: " + temporary);
-        if (temporary) {
-            keygen.temporaryPairs(true);
+        logger.debug("CryptoUtil: - extractable: " + extractable);
+        if (extractable != null) {
+            keygen.extractablePairs(extractable);
         }
+
+        String usageList = usages != null ? String.join(",", Stream.of(usages).map(org.mozilla.jss.crypto.KeyPairGeneratorSpi.Usage::name).toArray(String[]::new)) : "";
+        logger.debug("CryptoUtil: generateRSAKeyPair with key usage {}", usageList);
+        String usageMaskList = usagesMask != null ? String.join(",", Stream.of(usagesMask).map(org.mozilla.jss.crypto.KeyPairGeneratorSpi.Usage::name).toArray(String[]::new)) : "";
+        logger.debug("CryptoUtil: generateRSAKeyPair with key usage mask {}", usageMaskList);
+        keygen.setKeyPairUsages(usages, usagesMask);
 
         logger.debug("CryptoUtil: - key size: " + keySize);
         keygen.initialize(keySize);
 
         return keygen.genKeyPair();
+    }
+
+    /**
+     * Generates an MLDSA key pair.
+     */
+    public static KeyPair generateMLDSAKeyPair(
+            CryptoToken token,
+            int keySize,
+            Boolean temporary,
+            Boolean sensitive,
+            Boolean extractable,
+            Usage[] usages,
+            Usage[] usagesMask) throws Exception {
+
+        logger.debug("CryptoUtil: Generating MLDSA key pair");
+
+        KeyPairGenerator keygen = token.getKeyPairGenerator(KeyPairAlgorithm.MLDSA);
+
+        logger.debug("CryptoUtil: - temporary: " + temporary);
+        if (temporary != null) {
+            keygen.temporaryPairs(temporary);
+        }
+
+        logger.debug("CryptoUtil: - sensitive: " + sensitive);
+        if (sensitive != null) {
+            keygen.sensitivePairs(sensitive);
+        }
+
+        logger.debug("CryptoUtil: - extractable: " + extractable);
+        if (extractable != null) {
+            keygen.extractablePairs(extractable);
+        }
+
+        String usageList = usages != null ? String.join(",", Stream.of(usages).map(org.mozilla.jss.crypto.KeyPairGeneratorSpi.Usage::name).toArray(String[]::new)) : "";
+        logger.debug("CryptoUtil: generateMLDSAKeyPair with key usage {}", usageList);
+        String usageMaskList = usagesMask != null ? String.join(",", Stream.of(usagesMask).map(org.mozilla.jss.crypto.KeyPairGeneratorSpi.Usage::name).toArray(String[]::new)) : "";
+        logger.debug("CryptoUtil: generateMLDSAKeyPair with key usage mask {}", usageMaskList);
+        keygen.setKeyPairUsages(usages, usagesMask);
+        logger.debug("CryptoUtil: - key size: " + keySize);
+        keygen.initialize(keySize);
+
+        return keygen.genKeyPair();
+    }
+
+    /**
+     * Generates an ML-KEM key pair.
+     */
+    public static KeyPair generateMLKEMKeyPair(
+            CryptoToken token,
+            int strength,
+            Boolean temporary,
+            Boolean sensitive,
+            Boolean extractable,
+            Usage[] usages,
+            Usage[] usagesMask) throws Exception {
+
+        logger.debug("CryptoUtil: Generating ML-KEM key pair");
+
+        KeyPairGenerator keygen = token.getKeyPairGenerator(KeyPairAlgorithm.MLKEM);
+
+        logger.debug("CryptoUtil: - temporary: " + temporary);
+        if (temporary != null) {
+            keygen.temporaryPairs(temporary);
+        }
+
+        logger.debug("CryptoUtil: - sensitive: " + sensitive);
+        if (sensitive != null) {
+            keygen.sensitivePairs(sensitive);
+        }
+
+        logger.debug("CryptoUtil: - extractable: " + extractable);
+        if (extractable != null) {
+            keygen.extractablePairs(extractable);
+        }
+
+        String usageList = usages != null ? String.join(",", Stream.of(usages).map(KeyPairGeneratorSpi.Usage::name).toArray(String[]::new)) : "";
+        logger.debug("CryptoUtil: - key usage: {}", usageList);
+
+        String usageMaskList = usagesMask != null ? String.join(",", Stream.of(usagesMask).map(KeyPairGeneratorSpi.Usage::name).toArray(String[]::new)) : "";
+        logger.debug("CryptoUtil: - key usage mask: {}", usageMaskList);
+
+        keygen.setKeyPairUsages(usages, usagesMask);
+
+        logger.debug("CryptoUtil: - key strength: " + strength);
+        keygen.initialize(strength);
+
+        return keygen.genKeyPair();
+    }
+
+    /**
+     * Maps ML-DSA algorithm name to key strength parameter.
+     *
+     * @param algorithm Algorithm name (case-insensitive): "ml-dsa-44", "ml-dsa-65", or "ml-dsa-87"
+     * @return Key strength parameter (44, 65, or 87)
+     * @throws NoSuchAlgorithmException if algorithm is not supported
+     */
+    public static int getMLDSAStrength(String algorithm) throws NoSuchAlgorithmException {
+        String method = "CryptoUtil.getMLDSAStrength: ";
+        if (algorithm == null) {
+            throw new NoSuchAlgorithmException(method + "algorithm is null");
+        }
+
+        switch (algorithm.toLowerCase()) {
+            case "ml-dsa-44":
+                return 44;
+            case "ml-dsa-65":
+                return 65;
+            case "ml-dsa-87":
+                return 87;
+            default:
+                throw new NoSuchAlgorithmException(method + "Unsupported ML-DSA algorithm: " + algorithm);
+        }
+    }
+
+    /**
+     * Maps ML-DSA algorithm name to SignatureAlgorithm.
+     *
+     * @param algorithm Algorithm name (case-insensitive): "ml-dsa-44", "ml-dsa-65", or "ml-dsa-87"
+     * @return Corresponding SignatureAlgorithm
+     * @throws NoSuchAlgorithmException if algorithm is not supported
+     */
+    public static SignatureAlgorithm getMLDSASignatureAlgorithm(String algorithm) throws NoSuchAlgorithmException {
+        String method = "CryptoUtil.getMLDSASignatureAlgorithm: ";
+        if (algorithm == null) {
+            throw new NoSuchAlgorithmException(method + "algorithm is null");
+        }
+
+        switch (algorithm.toLowerCase()) {
+            case "ml-dsa-44":
+                return SignatureAlgorithm.MLDSA44;
+            case "ml-dsa-65":
+                return SignatureAlgorithm.MLDSA65;
+            case "ml-dsa-87":
+                return SignatureAlgorithm.MLDSA87;
+            default:
+                throw new NoSuchAlgorithmException(method + "Unsupported ML-DSA algorithm: " + algorithm);
+        }
+    }
+
+    /**
+     * Maps ML-KEM algorithm name to key strength parameter.
+     *
+     * @param algorithm Algorithm name (case-insensitive): "ml-kem-512", "ml-kem-768", or "ml-kem-1024"
+     * @return Key strength parameter (512, 768, or 1024)
+     * @throws NoSuchAlgorithmException if algorithm is not supported
+     */
+    public static int getMLKEMStrength(String algorithm) throws NoSuchAlgorithmException {
+        String method = "CryptoUtil.getMLKEMStrength: ";
+        if (algorithm == null) {
+            throw new NoSuchAlgorithmException(method + "algorithm is null");
+        }
+
+        switch (algorithm.toLowerCase()) {
+            case "ml-kem-512":
+                return 512;
+            case "ml-kem-768":
+                return 768;
+            case "ml-kem-1024":
+                return 1024;
+            default:
+                throw new NoSuchAlgorithmException(method + "Unsupported ML-KEM algorithm: " + algorithm);
+        }
+    }
+
+    /**
+     * Result of ML-KEM encapsulation containing shared secret and ciphertext.
+     *
+     * This structure holds intermediate values for PQC key wrapping. The final
+     * LDAP storage format remains compatible with non-PQC structure:
+     *
+     * <pre>
+     * SEQUENCE {
+     *     kemCiphertext OCTET STRING,     // ML-KEM ciphertext (analogous to wrapped session key)
+     *     wrappedPrivate OCTET STRING     // AES-KWP wrapped private key
+     * }
+     * </pre>
+     *
+     * Both PQC and non-PQC use the same privateKeyData attribute in KeyRecord LDAP entries.
+     */
+    public static class KEMEncapsulation {
+        public final SymmetricKey sharedSecret;
+        public final byte[] ciphertext;
+
+        public KEMEncapsulation(SymmetricKey sharedSecret, byte[] ciphertext) {
+            this.sharedSecret = sharedSecret;
+            this.ciphertext = ciphertext;
+        }
+    }
+
+    /**
+     * Performs ML-KEM encapsulation to generate a shared secret.
+     *
+     * @param publicKey ML-KEM public key
+     * @param keySize Derived key size in bits (e.g., 128 or 256 for AES)
+     * @return KEMEncapsulation containing shared secret and ciphertext
+     * @throws Exception if encapsulation fails
+     */
+    public static KEMEncapsulation encapsulateMLKEM(PublicKey publicKey, int keySize) throws Exception {
+        if (publicKey == null) {
+            throw new IllegalArgumentException("publicKey is null");
+        }
+        // Max 512 bits for future-proofing (current max usage is AES-256)
+        if (keySize <= 0 || keySize > 512) {
+            throw new IllegalArgumentException("keySize must be between 1 and 512 bits");
+        }
+        if (keySize % 8 != 0) {
+            throw new IllegalArgumentException("keySize must be a multiple of 8");
+        }
+
+        logger.debug("CryptoUtil: ML-KEM encapsulation");
+        logger.debug("CryptoUtil: - Key size: " + keySize + " bits");
+
+        int keySizeBytes = keySize / 8;
+        javax.crypto.KEM kem = javax.crypto.KEM.getInstance("ML-KEM", "Mozilla-JSS");
+        javax.crypto.KEM.Encapsulator encapsulator = kem.newEncapsulator(publicKey);
+        javax.crypto.KEM.Encapsulated encapsulated = encapsulator.encapsulate(
+            0,              // offset
+            keySizeBytes,   // derived key size in bytes
+            "AES-ECB"       // algorithm for derived key
+        );
+
+        SymmetricKey sharedSecret = (SymmetricKey) encapsulated.key();
+        byte[] ciphertext = encapsulated.encapsulation();
+
+        logger.debug("CryptoUtil: - Shared secret size: " + keySizeBytes + " bytes");
+        logger.debug("CryptoUtil: - Ciphertext size: " + ciphertext.length + " bytes");
+
+        return new KEMEncapsulation(sharedSecret, ciphertext);
+    }
+
+    /**
+     * Performs ML-KEM decapsulation to recover a shared secret.
+     *
+     * @param privateKey ML-KEM private key
+     * @param ciphertext KEM ciphertext from encapsulation
+     * @param keySize Derived key size in bits (must match encapsulation, e.g., 128 or 256)
+     * @return Recovered shared secret (symmetric key)
+     * @throws Exception if decapsulation fails
+     */
+    public static SymmetricKey decapsulateMLKEM(
+            PrivateKey privateKey,
+            byte[] ciphertext,
+            int keySize) throws Exception {
+
+        if (privateKey == null) {
+            throw new IllegalArgumentException("privateKey is null");
+        }
+        if (ciphertext == null) {
+            throw new IllegalArgumentException("ciphertext is null");
+        }
+        // Max 512 bits for future-proofing (current max usage is AES-256)
+        if (keySize <= 0 || keySize > 512) {
+            throw new IllegalArgumentException("keySize must be between 1 and 512 bits");
+        }
+        if (keySize % 8 != 0) {
+            throw new IllegalArgumentException("keySize must be a multiple of 8");
+        }
+
+        logger.debug("CryptoUtil: ML-KEM decapsulation");
+        logger.debug("CryptoUtil: - Key size: " + keySize + " bits");
+        logger.debug("CryptoUtil: - Ciphertext size: " + ciphertext.length + " bytes");
+
+        int keySizeBytes = keySize / 8;
+        javax.crypto.KEM kem = javax.crypto.KEM.getInstance("ML-KEM", "Mozilla-JSS");
+        javax.crypto.KEM.Decapsulator decapsulator = kem.newDecapsulator(privateKey);
+        SymmetricKey sharedSecret = (SymmetricKey) decapsulator.decapsulate(
+            ciphertext,
+            0,              // offset
+            keySizeBytes,   // derived key size in bytes
+            "AES-ECB"       // algorithm for derived key
+        );
+
+        logger.debug("CryptoUtil: - Shared secret recovered");
+
+        return sharedSecret;
+    }
+
+    /**
+     * Performs ML-KEM encapsulation using an EncryptionAlgorithm to
+     * determine the derived key size.
+     *
+     * @param publicKey ML-KEM public key
+     * @param encAlg Encryption algorithm (e.g. AES_256_CBC_PAD)
+     * @return KEMEncapsulation containing shared secret and ciphertext
+     * @throws Exception if encapsulation fails
+    */
+    public static KEMEncapsulation encapsulateMLKEM(
+            PublicKey publicKey,
+            EncryptionAlgorithm encAlg) throws Exception {
+        if (encAlg == null) {
+            throw new IllegalArgumentException("encAlg is null");
+        }
+        return encapsulateMLKEM(publicKey, encAlg.getKeyStrength());
+    }
+
+    /**
+     * Performs ML-KEM decapsulation using an EncryptionAlgorithm to
+     * determine the derived key size.
+     *
+     * @param privateKey ML-KEM private key
+     * @param ciphertext KEM ciphertext from encapsulation
+     * @param encAlg Encryption algorithm (e.g. AES_256_CBC_PAD)
+     * @return Recovered shared secret (symmetric key)
+     * @throws Exception if decapsulation fails
+    */
+    public static SymmetricKey decapsulateMLKEM(
+            PrivateKey privateKey,
+            byte[] ciphertext,
+            EncryptionAlgorithm encAlg) throws Exception {
+        if (encAlg == null) {
+            throw new IllegalArgumentException("encAlg is null");
+        }
+        return decapsulateMLKEM(privateKey, ciphertext, encAlg.getKeyStrength());
     }
 
     public static boolean isECCKey(X509Key key) {
@@ -689,9 +835,9 @@ public class CryptoUtil {
         return generateECCKeyPair(
                 token,
                 curveName,
-                false,
-                -1,
-                -1,
+                null,
+                null,
+                null,
                 usages,
                 usagesMask);
     }
@@ -705,9 +851,9 @@ public class CryptoUtil {
     public static KeyPair generateECCKeyPair(
             CryptoToken token,
             String curveName,
-            boolean temporary,
-            int sensitive,
-            int extractable,
+            Boolean temporary,
+            Boolean sensitive,
+            Boolean extractable,
             Usage[] usages,
             Usage[] usagesMask) throws Exception {
 
@@ -715,27 +861,29 @@ public class CryptoUtil {
 
         KeyPairGenerator keygen = token.getKeyPairGenerator(KeyPairAlgorithm.EC);
 
-        keygen.setKeyPairUsages(usages, usagesMask);
+        logger.debug("CryptoUtil: - curve: " + curveName);
+        int curveCode = keygen.getCurveCodeByName(curveName);
 
         logger.debug("CryptoUtil: - temporary: " + temporary);
-        keygen.temporaryPairs(temporary);
+        if (temporary != null) {
+            keygen.temporaryPairs(temporary);
+        }
 
         logger.debug("CryptoUtil: - sensitive: " + sensitive);
-        if (sensitive == 1) {
-            keygen.sensitivePairs(true);
-        } else if (sensitive == 0) {
-            keygen.sensitivePairs(false);
+        if (sensitive != null) {
+            keygen.sensitivePairs(sensitive);
         }
 
         logger.debug("CryptoUtil: - extractable: " + extractable);
-        if (extractable == 1) {
-            keygen.extractablePairs(true);
-        } else if (extractable == 0) {
-            keygen.extractablePairs(false);
+        if (extractable != null) {
+            keygen.extractablePairs(extractable);
         }
 
-        logger.debug("CryptoUtil: - curve: " + curveName);
-        int curveCode = keygen.getCurveCodeByName(curveName);
+        String usageList = usages != null ? String.join(",", Stream.of(usages).map(org.mozilla.jss.crypto.KeyPairGeneratorSpi.Usage::name).toArray(String[]::new)) : "";
+        logger.debug("CryptoUtil: generateRSAKeyPair with key usage {}", usageList);
+        String usageMaskList = usagesMask != null ? String.join(",", Stream.of(usagesMask).map(org.mozilla.jss.crypto.KeyPairGeneratorSpi.Usage::name).toArray(String[]::new)) : "";
+        logger.debug("CryptoUtil: generateRSAKeyPair with key usage mask {}", usageMaskList);
+        keygen.setKeyPairUsages(usages, usagesMask);
 
         keygen.initialize(curveCode);
 
@@ -766,7 +914,7 @@ public class CryptoUtil {
         }
 
         logger.debug(method + "cipher list in call; processing...");
-        String ciphers[] = list.split(",");
+        String[] ciphers = list.split(",");
         if (ciphers.length == 0)
             return;
 
@@ -839,7 +987,7 @@ public class CryptoUtil {
 
     public static void setDefaultSSLCiphers() throws SocketException {
         logger.debug("CryptoUtil.setDefaultSSLCiphers");
-        int ciphers[] = SSLSocket.getImplementedCipherSuites();
+        int[] ciphers = SSLSocket.getImplementedCipherSuites();
         if (ciphers == null)
             return;
 
@@ -876,7 +1024,7 @@ public class CryptoUtil {
      */
     public static void unsetSSLCiphers() throws SocketException {
         logger.debug("CryptoUtil.unsetSSLCiphers");
-        int cipherIDs[] = SSLSocket.getImplementedCipherSuites();
+        int[] cipherIDs = SSLSocket.getImplementedCipherSuites();
         if (cipherIDs == null)
             return;
 
@@ -887,7 +1035,7 @@ public class CryptoUtil {
     }
     public static void unsetSSLCiphers(SSLSocket soc) throws SocketException {
         logger.debug("CryptoUtil.unsetSSLCiphers on soc");
-        int cipherIDs[] = soc.getImplementedCipherSuites();
+        int[] cipherIDs = SSLSocket.getImplementedCipherSuites();
         if (cipherIDs == null) return;
 
         for (int cipherID : cipherIDs) {
@@ -925,11 +1073,7 @@ public class CryptoUtil {
     }
 
     public static byte[] base64Decode(String s) {
-        // BASE64Decoder base64 = new BASE64Decoder();
-        // byte[] d = base64.decodeBuffer(s);
-        byte[] d = Utils.base64decode(s);
-
-        return d;
+        return Utils.base64decode(s);
     }
 
     /*
@@ -1096,41 +1240,6 @@ public class CryptoUtil {
         }
     }
 
-    public static SEQUENCE parseCRMFMsgs(byte cert_request[])
-            throws IOException, InvalidBERException {
-        if (cert_request == null) {
-            throw new IOException("invalid certificate requests: cert_request null");
-        }
-        ByteArrayInputStream crmfBlobIn = new ByteArrayInputStream(cert_request);
-        SEQUENCE crmfMsgs = (SEQUENCE) new SEQUENCE.OF_Template(new CertReqMsg.Template()).decode(
-                crmfBlobIn);
-        return crmfMsgs;
-    }
-
-    public static X509Key getX509KeyFromCRMFMsgs(SEQUENCE crmfMsgs)
-            throws IOException, NoSuchAlgorithmException,
-            InvalidKeyException, InvalidKeyFormatException {
-        if (crmfMsgs == null) {
-            throw new IOException("invalid certificate requests: crmfMsgs null");
-        }
-        int nummsgs = crmfMsgs.size();
-        if (nummsgs <= 0) {
-            throw new IOException("invalid certificate requests");
-        }
-        CertReqMsg msg = (CertReqMsg) crmfMsgs.elementAt(0);
-        return getX509KeyFromCRMFMsg(msg);
-    }
-
-    public static X509Key getX509KeyFromCRMFMsg(CertReqMsg crmfMsg)
-            throws NoSuchAlgorithmException, InvalidKeyException, InvalidKeyFormatException {
-        CertRequest certreq = crmfMsg.getCertReq();
-        CertTemplate certTemplate = certreq.getCertTemplate();
-        SubjectPublicKeyInfo spkinfo = certTemplate.getPublicKey();
-        PublicKey pkey = spkinfo.toPublicKey();
-        X509Key x509key = createX509Key(pkey);
-        return x509key;
-    }
-
     public static X509Key createX509Key(PublicKey publicKey) throws InvalidKeyException {
 
         if (publicKey instanceof RSAPublicKey) {
@@ -1139,16 +1248,6 @@ public class CryptoUtil {
             return new org.mozilla.jss.netscape.security.provider.RSAPublicKey(
                     new BigInt(rsaPublicKey.getModulus()),
                     new BigInt(rsaPublicKey.getPublicExponent()));
-
-        } else if (publicKey instanceof ECPublicKey) {
-
-            ECPublicKey ecPublicKey = (ECPublicKey) publicKey;
-            try {
-                DerValue derValue = new DerValue(ecPublicKey.getEncoded());
-                return X509Key.parse(derValue);
-            } catch (IOException e) {
-                throw new InvalidKeyException(e);
-            }
 
         } else if (publicKey instanceof DSAPublicKey) {
 
@@ -1160,28 +1259,25 @@ public class CryptoUtil {
                     params.getQ(),
                     params.getG());
 
+        } else if (publicKey instanceof ECPublicKey) {
+
+            ECPublicKey ecPublicKey = (ECPublicKey) publicKey;
+            try {
+                DerValue derValue = new DerValue(ecPublicKey.getEncoded());
+                return X509Key.parse(derValue);
+            } catch (IOException e) {
+                throw new InvalidKeyException(e);
+            }
+
         } else {
-            String message = "Unsupported public key: " + publicKey.getClass().getName();
-            logger.error(message);
-            throw new InvalidKeyException(message);
+            // Generic handler for other keys (including ML-DSA)
+            try {
+                DerValue derValue = new DerValue(publicKey.getEncoded());
+                return X509Key.parse(derValue);
+            } catch (IOException e) {
+                throw new InvalidKeyException(e);
+            }
         }
-    }
-
-    public static X500Name getSubjectName(SEQUENCE crmfMsgs)
-            throws IOException {
-        int nummsgs = crmfMsgs.size();
-        if (nummsgs <= 0) {
-            throw new IOException("invalid certificate requests");
-        }
-        CertReqMsg msg = (CertReqMsg) crmfMsgs.elementAt(0);
-        CertRequest certreq = msg.getCertReq();
-        CertTemplate certTemplate = certreq.getCertTemplate();
-        Name n = certTemplate.getSubject();
-        ByteArrayOutputStream subjectEncStream = new ByteArrayOutputStream();
-        n.encode(subjectEncStream);
-
-        byte[] b = subjectEncStream.toByteArray();
-        return new X500Name(b);
     }
 
     /**
@@ -1280,57 +1376,24 @@ public class CryptoUtil {
     /**
      * Creates a PKCS #10 request.
      */
-    public static PKCS10 createCertificationRequest(
-            String subjectName,
-            KeyPair keyPair,
-            Extensions exts) throws Exception {
-        return createCertificationRequest(subjectName, false, keyPair, exts);
-    }
-    // encodeSubj works with PKCS10Client "-k" option
-    public static PKCS10 createCertificationRequest(
+    public static PKCS10 createPKCS10Request(
             String subjectName,
             boolean encodeSubj,
             KeyPair keyPair,
-            Extensions exts) throws Exception {
-
-        PublicKey publicKey = keyPair.getPublic();
-        X509Key key = createX509Key(publicKey);
-
-        String alg;
-        if (publicKey instanceof RSAPublicKey) {
-            alg = "SHA256withRSA";
-        } else if (isECCKey(key)) {
-            alg = "SHA256withEC";
-        } else if (publicKey instanceof DSAPublicKey) {
-            alg = "DSA";
-        } else {
-            throw new NoSuchAlgorithmException("Unsupported algorithm: " + publicKey.getAlgorithm());
-        }
-
-        return createCertificationRequest(subjectName, encodeSubj, keyPair, alg, exts);
-    }
-
-    public static PKCS10 createCertificationRequest(
-            String subjectName,
-            KeyPair keyPair,
-            String alg,
-            Extensions exts) throws Exception {
-        return createCertificationRequest(subjectName, false, keyPair, alg, exts);
-    }
-    // encodeSubj works with PKCS10Client "-k" option
-    public static PKCS10 createCertificationRequest(
-            String subjectName,
-            boolean encodeSubj,
-            KeyPair keyPair,
-            String alg,
+            String signatureAlgorithm,
             Extensions exts) throws Exception {
 
         logger.debug("CryptoUtil: Creating PKCS #10 request");
         X509Key key = createX509Key(keyPair.getPublic());
 
-        logger.debug("CryptoUtil: - algorithm: " + alg);
-        java.security.Signature sig = java.security.Signature.getInstance(alg, "Mozilla-JSS");
-        sig.initSign(keyPair.getPrivate());
+        logger.debug("CryptoUtil: - signature algorithm: " + signatureAlgorithm);
+
+        if (signatureAlgorithm == null) {
+            throw new Exception("Missing signature algorithm");
+        }
+
+        java.security.Signature signature = java.security.Signature.getInstance(signatureAlgorithm, "Mozilla-JSS");
+        signature.initSign(keyPair.getPrivate());
 
         logger.debug("CryptoUtil: - subject: " + subjectName);
 
@@ -1338,13 +1401,13 @@ public class CryptoUtil {
         if (!encodeSubj)
             name = new X500Name(subjectName);
         else {
-            Name n = getJssName(encodeSubj, subjectName);
+            Name n = createName(subjectName, encodeSubj);
             ByteArrayOutputStream subjectEncStream = new ByteArrayOutputStream();
             n.encode(subjectEncStream);
             byte[] b = subjectEncStream.toByteArray();
             name = new X500Name(b);
         }
-        X500Signer signer = new X500Signer(sig, name);
+        X500Signer signer = new X500Signer(signature, name);
 
         logger.debug("CryptoUtil: - attributes:");
         PKCS10Attributes attrs = new PKCS10Attributes();
@@ -1361,170 +1424,130 @@ public class CryptoUtil {
         return pkcs10;
     }
 
-    static boolean isEncoded (String elementValue) {
-        boolean encoded = false;
+    public static Signature createSigner(
+            CryptoToken token,
+            SignatureAlgorithm signatureAlgorithm,
+            KeyPair keyPair) throws Exception {
 
-        //System.out.println("CryptoUtil: isEncoded: elementValue =" +
-        //    elementValue);
-        if (elementValue != null && ((elementValue.startsWith("UTF8String:")) ||
-                                     (elementValue.startsWith("PrintableString:")) ||
-                                     (elementValue.startsWith("BMPString:")) ||
-                                     (elementValue.startsWith("TeletexString:")) ||
-                                     (elementValue.startsWith("UniversalString:")))) {
-            encoded = true;
-        }
-        return encoded;
+        Signature signer = token.getSignatureContext(signatureAlgorithm);
+        signer.initSign((org.mozilla.jss.crypto.PrivateKey) keyPair.getPrivate());
+
+        return signer;
     }
 
-    static Name addNameElement (Name name, OBJECT_IDENTIFIER oid, int n, String elementValue) {
-        // System.out.println("CryptoUtil: addNameElement: elementValue =" +
-        //     elementValue);
-        try {
-            String encodingType = (n > 0)? elementValue.substring(0, n): null;
-            // System.out.println("CryptoUtil: addNameElement: encodingType =" +
-            //     encodingType);
-            String nameValue = (n > 0)? elementValue.substring(n+1): null;
-            // System.out.println("CryptoUtil: addNameElement: nameValue =" +
-            //     nameValue);
-            if (encodingType != null && encodingType.length() > 0 &&
-                nameValue != null && nameValue.length() > 0) {
-                if (encodingType.equals("UTF8String")) {
-                // System.out.println("CryptoUtil: addNameElement: UTF8String");
-                    name.addElement( new AVA(oid, new UTF8String(nameValue)));
-                } else if (encodingType.equals("PrintableString")) {
-                // System.out.println("CryptoUtil: addNameElement: PrintableString");
-                    name.addElement( new AVA(oid, new PrintableString(nameValue)));
-                } else if (encodingType.equals("BMPString")) {
-                // System.out.println("CryptoUtil: addNameElement: BMPString");
-                    name.addElement( new AVA(oid, new BMPString(nameValue)));
-                } else if (encodingType.equals("TeletexString")) {
-                // System.out.println("CryptoUtil: addNameElement: TeletexString");
-                    name.addElement( new AVA(oid, new TeletexString(nameValue)));
-                } else if (encodingType.equals("UniversalString")) {
-                // System.out.println("CryptoUtil: addNameElement: UniversalString");
-                    name.addElement( new AVA(oid, new UniversalString(nameValue)));
-                }
+    public static boolean isEncoded(String elementValue) {
+
+        if (elementValue == null) return false;
+
+        return elementValue.startsWith("UTF8String:")
+                || elementValue.startsWith("PrintableString:")
+                || elementValue.startsWith("BMPString:")
+                || elementValue.startsWith("TeletexString:")
+                || elementValue.startsWith("UniversalString:");
+    }
+
+    public static AVA createAVA(OBJECT_IDENTIFIER oid, int n, String elementValue) throws Exception {
+
+        String encodingType = n > 0 ? elementValue.substring(0, n) : null;
+        String nameValue = n > 0 ? elementValue.substring(n+1) : null;
+
+        if (encodingType != null && encodingType.length() > 0
+                && nameValue != null && nameValue.length() > 0) {
+
+            if (encodingType.equals("UTF8String")) {
+                return new AVA(oid, new UTF8String(nameValue));
+
+            } else if (encodingType.equals("PrintableString")) {
+                return new AVA(oid, new PrintableString(nameValue));
+
+            } else if (encodingType.equals("BMPString")) {
+                return new AVA(oid, new BMPString(nameValue));
+
+            } else if (encodingType.equals("TeletexString")) {
+                return new AVA(oid, new TeletexString(nameValue));
+
+            } else if (encodingType.equals("UniversalString")) {
+                return new AVA(oid, new UniversalString(nameValue));
+
+            } else {
+                throw new Exception("Unsupported encoding: " + encodingType);
             }
-        }  catch (Exception e)  {
-            System.out.println("CryptoUtil: Error adding name element: " + elementValue + " Error: "  + e.toString());
         }
-        return name;
+
+        return null;
     }
 
-    static Name getJssName(boolean enable_encoding, String dn) {
+    public static Name createName(String dn, boolean encodingEnabled) throws Exception {
 
-        X500Name x5Name = null;
+        X500Name x500Name = new X500Name(dn);
+        Name jssName = new Name();
 
-        //System.out.println("CryptoUtil: getJssName: dn= " + dn);
-        try {
-            x5Name = new X500Name(dn);
-        } catch (IOException e) {
+        for (org.mozilla.jss.netscape.security.x509.RDN rdn : x500Name.getNames()) {
 
-            System.out.println("CryptoUtil: Illegal Subject Name:  " + dn + " Error: " + e.toString());
-            System.out.println("CryptoUtil: Filling in default Subject Name......");
-            return null;
-        }
+            String rdnStr = rdn.toString();
+            logger.info("CryptoUtil: RDN: " + rdnStr);
 
-        Name ret = new Name();
-        org.mozilla.jss.netscape.security.x509.RDN[] names = null;
-        names = x5Name.getNames();
-        int nameLen = x5Name.getNamesLength();
-
-        org.mozilla.jss.netscape.security.x509.RDN cur = null;
-
-        for (int i = 0; i < nameLen; i++) {
-            cur = names[i];
-            String rdnStr = cur.toString();
             String[] split = rdnStr.split("=");
-
-            if (split.length != 2)
+            if (split.length != 2) {
                 continue;
-            // System.out.println("  getJssName: split[0] =" + split[0]);
-            // System.out.println("  getJssName: split[1] =" + split[1]);
-            int n = split[1].indexOf(':');
+            }
 
-            try {
-                if (split[0].equals("UID")) {
-                    if (enable_encoding && isEncoded(split[1])) {
-                        // System.out.println("    getJssName: encoded UID");
-                        ret = addNameElement(ret, new OBJECT_IDENTIFIER("0.9.2342.19200300.100.1.1"),
-                                             n, split[1]);
-                    } else {
-                        // System.out.println("    getJssName: not encoded UID");
-                        ret.addElement(new AVA(new OBJECT_IDENTIFIER("0.9.2342.19200300.100.1.1"),
-                                               new PrintableString(split[1])));
-                    }
-                    //                 System.out.println("UID found : " + split[1]);
+            String attribute = split[0];
+            String value = split[1];
+
+            int n = value.indexOf(':');
+
+            if (attribute.equalsIgnoreCase("UID")) {
+                if (encodingEnabled && isEncoded(value)) {
+                    jssName.addElement(createAVA(new OBJECT_IDENTIFIER("0.9.2342.19200300.100.1.1"), n, value));
+                } else {
+                    jssName.addElement(new AVA(new OBJECT_IDENTIFIER("0.9.2342.19200300.100.1.1"), new PrintableString(value)));
                 }
 
-                if (split[0].equals("C")) {
-                    ret.addCountryName(split[1]);
-                    //                   System.out.println("C found : " + split[1]);
-                    continue;
+            } else if (attribute.equalsIgnoreCase("C")) {
+                jssName.addCountryName(value);
+
+            } else if (attribute.equalsIgnoreCase("CN")) {
+                if (encodingEnabled && isEncoded(value)) {
+                    jssName.addElement(createAVA(Name.commonName, n, value));
+                } else {
+                    jssName.addCommonName(value);
                 }
 
-                if (split[0].equals("CN")) {
-                    if (enable_encoding && isEncoded(split[1])) {
-                        // System.out.println("    getJssName: encoded CN");
-                        ret = addNameElement (ret, Name.commonName, n, split[1]);
-                    } else {
-                        // System.out.println("    getJssName: not encoded CN");
-                        ret.addCommonName(split[1]);
-                    }
-                    //                  System.out.println("CN found : " + split[1]);
-                    continue;
+            } else if (attribute.equalsIgnoreCase("L")) {
+                if (encodingEnabled && isEncoded(value)) {
+                    jssName.addElement(createAVA(Name.localityName, n, value));
+                } else {
+                    jssName.addLocalityName(value);
                 }
 
-                if (split[0].equals("L")) {
-                    if (enable_encoding && isEncoded(split[1])) {
-                        ret = addNameElement (ret, Name.localityName, n, split[1]);
-                    } else {
-                        ret.addLocalityName(split[1]);
-                    }
-                    //                 System.out.println("L found : " + split[1]);
-                    continue;
+            } else if (attribute.equalsIgnoreCase("O")) {
+                if (encodingEnabled && isEncoded(value)) {
+                    jssName.addElement(createAVA(Name.organizationName, n, value));
+                } else {
+                    jssName.addOrganizationName(value);
                 }
 
-                if (split[0].equals("O")) {
-                    if (enable_encoding && isEncoded(split[1])) {
-                        // System.out.println("    getJssName: encoded O");
-                        ret = addNameElement (ret, Name.organizationName, n, split[1]);
-                    } else {
-                        // System.out.println("    getJssName: not encoded O");
-                        ret.addOrganizationName(split[1]);
-                    }
-                    //                System.out.println("O found : " + split[1]);
-                    continue;
+            } else if (attribute.equalsIgnoreCase("ST")) {
+                if (encodingEnabled && isEncoded(value)) {
+                    jssName.addElement(createAVA(Name.stateOrProvinceName, n, value));
+                } else {
+                    jssName.addStateOrProvinceName(value);
                 }
 
-                if (split[0].equals("ST")) {
-                    if (enable_encoding && isEncoded(split[1])) {
-                        ret = addNameElement (ret, Name.stateOrProvinceName, n, split[1]);
-                    } else {
-                        ret.addStateOrProvinceName(split[1]);
-                    }
-                    //               System.out.println("ST found : " + split[1]);
-                    continue;
+            } else if (attribute.equalsIgnoreCase("OU")) {
+                if (encodingEnabled && isEncoded(value)) {
+                    jssName.addElement(createAVA(Name.organizationalUnitName, n, value));
+                } else {
+                    jssName.addOrganizationalUnitName(value);
                 }
 
-                if (split[0].equals("OU")) {
-                    if (enable_encoding && isEncoded(split[1])) {
-                        // System.out.println("    getJssName: encoded OU");
-                        ret = addNameElement (ret, Name.organizationalUnitName, n, split[1]);
-                    } else {
-                        // System.out.println("    getJssName: not encoded OU");
-                        ret.addOrganizationalUnitName(split[1]);
-                    }
-                    //              System.out.println("OU found : " + split[1]);
-                    continue;
-                }
-            } catch (Exception e) {
-                System.out.println("CryptoUtil: Error constructing RDN: " + rdnStr + " Error: " + e.toString());
-                continue;
+            } else {
+                throw new Exception("Unsupported attribute: " + attribute);
             }
         }
 
-        return ret;
+        return jssName;
     }
     public static KeyIdentifier createKeyIdentifier(KeyPair keypair) throws InvalidKeyException {
         String method = "CryptoUtil: createKeyIdentifier: ";
@@ -1556,12 +1579,7 @@ public class CryptoUtil {
             MessageDigest md = MessageDigest.getInstance(alg);
 
             md.update(rawKey);
-            byte[] hash = md.digest();
-
-            return hash;
-        } catch (NoSuchAlgorithmException e) {
-            msg = method + e;
-            logger.warn(msg, e);
+            return md.digest();
         } catch (Exception e) {
             msg = method + e;
             logger.warn(msg, e);
@@ -1595,7 +1613,7 @@ public class CryptoUtil {
     }
 
     /*
-     * get extention from  PKCS10 request
+     * get extension from  PKCS10 request
      */
     public static org.mozilla.jss.netscape.security.x509.Extension getExtensionFromPKCS10(PKCS10 pkcs10,
             String extnName)
@@ -1637,53 +1655,7 @@ public class CryptoUtil {
         return extn;
     }
 
-    /*
-     * get extension from CRMF cert request (CertTemplate)
-     */
-    public static org.mozilla.jss.netscape.security.x509.Extension getExtensionFromCertTemplate(
-            CertTemplate certTemplate, ObjectIdentifier csOID) {
-        //ObjectIdentifier csOID = PKIXExtensions.SubjectKey_Id;
-        OBJECT_IDENTIFIER jssOID = new OBJECT_IDENTIFIER(csOID.toString());
-        String method = "CryptoUtil: getSKIExtensionFromCertTemplate: ";
-        Extension extn = null;
-
-        /*
-        * there seems to be an issue with constructor in Extension
-        * when feeding SubjectKeyIdentifierExtension;
-        * Special-case it
-        */
-        OBJECT_IDENTIFIER SKIoid = new OBJECT_IDENTIFIER(PKIXExtensions.SubjectKey_Id.toString());
-
-        if (certTemplate.hasExtensions()) {
-            int numexts = certTemplate.numExtensions();
-            for (int j = 0; j < numexts; j++) {
-                org.mozilla.jss.pkix.cert.Extension jssext = certTemplate.extensionAt(j);
-                org.mozilla.jss.asn1.OBJECT_IDENTIFIER extnoid = jssext.getExtnId();
-                logger.debug(method + "checking extension in request:" + extnoid);
-                if (extnoid.equals(jssOID)) {
-                    logger.debug(method + "extension found");
-                    try {
-                        if (jssOID.equals(SKIoid)) {
-                            System.out.println(method + "SKIoid == jssOID");
-                            extn = new SubjectKeyIdentifierExtension(false, jssext.getExtnValue().toByteArray());
-                        } else {
-                            System.out.println(method + "SKIoid != jssOID");
-                            extn = new org.mozilla.jss.netscape.security.x509.Extension(csOID, false,
-                                    jssext.getExtnValue().toByteArray());
-                        }
-                    } catch (IOException e) {
-                        logger.warn(method + e, e);
-                    }
-                }
-            }
-        } else {
-            logger.debug(method + "no extension found");
-        }
-
-        return extn;
-    }
-
-    public static void unTrustCert(InternalCertificate cert) {
+    public static void unTrustCert(PK11Cert cert) {
         // remove TRUSTED_CA
         int flag = cert.getSSLTrust();
 
@@ -1698,20 +1670,20 @@ public class CryptoUtil {
             throws NotInitializedException,
             TokenException {
         CryptoManager cm = CryptoManager.getInstance();
-        X509Certificate certs[] = cm.findCertsByNickname(nickname);
+        X509Certificate[] certs = cm.findCertsByNickname(nickname);
 
         if (certs == null) {
             return;
         }
         for (int i = 0; i < certs.length; i++) {
-            trustCert((InternalCertificate) certs[i]);
+            trustCert((PK11Cert) certs[i]);
         }
     }
 
     /**
      * Trusts a certificate.
      */
-    public static void trustCert(InternalCertificate cert) {
+    public static void trustCert(PK11Cert cert) {
         int flag = PK11Cert.VALID_CA | PK11Cert.TRUSTED_CA
                 | PK11Cert.USER
                 | PK11Cert.TRUSTED_CLIENT_CA;
@@ -1727,7 +1699,7 @@ public class CryptoUtil {
         if (flags.length < 3)
             throw new Exception("Invalid trust flags: " + trustFlags);
 
-        InternalCertificate internalCert = (InternalCertificate) cert;
+        PK11Cert internalCert = (PK11Cert) cert;
         internalCert.setSSLTrust(PK11Cert.decodeTrustFlags(flags[0]));
         internalCert.setEmailTrust(PK11Cert.decodeTrustFlags(flags[1]));
         internalCert.setObjectSigningTrust(PK11Cert.decodeTrustFlags(flags[2]));
@@ -1736,7 +1708,7 @@ public class CryptoUtil {
     public static void trustCACert(X509Certificate cert) {
 
         // set trust flags to CT,C,C
-        InternalCertificate ic = (InternalCertificate) cert;
+        PK11Cert ic = (PK11Cert) cert;
 
         ic.setSSLTrust(PK11Cert.TRUSTED_CA
                 | PK11Cert.TRUSTED_CLIENT_CA
@@ -1752,7 +1724,7 @@ public class CryptoUtil {
     public static void trustAuditSigningCert(X509Certificate cert) {
 
         // set trust flags to u,u,Pu
-        InternalCertificate ic = (InternalCertificate) cert;
+        PK11Cert ic = (PK11Cert) cert;
 
         ic.setSSLTrust(PK11Cert.USER);
 
@@ -1767,7 +1739,7 @@ public class CryptoUtil {
      * To certificate server point of view, SSL trust is
      * what we referring.
      */
-    public static boolean isCertTrusted(InternalCertificate cert) {
+    public static boolean isCertTrusted(PK11Cert cert) {
         return isTrust(cert.getSSLTrust())
                 && isTrust(cert.getObjectSigningTrust())
                 && isTrust(cert.getEmailTrust());
@@ -1780,27 +1752,36 @@ public class CryptoUtil {
                 && ((flag & PK11Cert.TRUSTED_CLIENT_CA) > 0);
     }
 
-    public static SymmetricKey generateKey(CryptoToken token, KeyGenAlgorithm alg, int keySize,
-            SymmetricKey.Usage[] usages, boolean temporary) throws Exception {
-        KeyGenerator kg = token.getKeyGenerator(alg);
-        if (usages != null)
-            kg.setKeyUsages(usages);
-        kg.temporaryKeys(temporary);
-        if (alg == KeyGenAlgorithm.AES || alg == KeyGenAlgorithm.RC4
-                || alg == KeyGenAlgorithm.RC2) {
-            kg.initialize(keySize);
-        }
+    public static SymmetricKey generateKey(
+            CryptoToken token,
+            KeyGenAlgorithm alg,
+            int keySize,
+            SymmetricKey.Usage[] usages,
+            boolean temporary) throws Exception {
 
-        return kg.generate();
+        return generateKey(token, alg, keySize, usages, temporary, null);
     }
 
-    public static SymmetricKey generateKey(CryptoToken token, KeyGenAlgorithm alg, int keySize,
-            SymmetricKey.Usage[] usages, boolean temporary, boolean sensitive) throws Exception {
+    public static SymmetricKey generateKey(
+            CryptoToken token,
+            KeyGenAlgorithm alg,
+            int keySize,
+            SymmetricKey.Usage[] usages,
+            boolean temporary,
+            Boolean sensitive) throws Exception {
+
         KeyGenerator kg = token.getKeyGenerator(alg);
-        if (usages != null)
+
+        if (usages != null) {
             kg.setKeyUsages(usages);
-        kg.sensitiveKeys(sensitive);
+        }
+
+        if (sensitive != null) {
+            kg.sensitiveKeys(sensitive);
+        }
+
         kg.temporaryKeys(temporary);
+
         if (alg == KeyGenAlgorithm.AES || alg == KeyGenAlgorithm.RC4
                 || alg == KeyGenAlgorithm.RC2) {
             kg.initialize(keySize);
@@ -1812,7 +1793,7 @@ public class CryptoUtil {
     /**
      * Compares 2 byte arrays to see if they are the same.
      */
-    public static boolean compare(byte src[], byte dest[]) {
+    public static boolean compare(byte[] src, byte[] dest) {
         if (src != null && dest != null) {
             if (src.length == dest.length) {
                 boolean matched = true;
@@ -1834,7 +1815,7 @@ public class CryptoUtil {
      * Converts any length byte array into a signed, variable-length
      * hexadecimal number.
      */
-    public static String byte2string(byte id[]) {
+    public static String byte2string(byte[] id) {
         return new BigInteger(id).toString(16);
     }
 
@@ -2038,7 +2019,7 @@ public class CryptoUtil {
             CryptoToken token = enums.nextElement();
 
             CryptoStore store = token.getCryptoStore();
-            org.mozilla.jss.crypto.X509Certificate list[] = store.getCertificates();
+            org.mozilla.jss.crypto.X509Certificate[] list = store.getCertificates();
 
             for (int i = 0; i < list.length; i++) {
                 try {
@@ -2060,23 +2041,33 @@ public class CryptoUtil {
         if (certs.isEmpty()) {
             return null;
         }
-        X509CertImpl c[] = new X509CertImpl[certs.size()];
+        X509CertImpl[] c = new X509CertImpl[certs.size()];
         certs.copyInto(c);
         return c;
     }
 
     /**
-     * Deletes a private key.
+     * Deletes a key pair.
      */
-    public static void deletePrivateKey(PrivateKey prikey) throws TokenException {
+    public static void deleteKeyPair(KeyPair keyPair) throws TokenException, NoSuchItemOnTokenException {
+
+        PrivateKey privateKey = (PrivateKey) keyPair.getPrivate();
+        PublicKey publicKey = keyPair.getPublic();
+        String keyID = "0x" + Utils.HexEncode(privateKey.getUniqueID());
+
+        CryptoToken token = privateKey.getOwningToken();
+        CryptoStore store = token.getCryptoStore();
 
         try {
-            CryptoToken token = prikey.getOwningToken();
-            CryptoStore store = token.getCryptoStore();
+            logger.debug("CryptoUtil: Deleting public key " + keyID);
+            store.deletePublicKey(publicKey);
 
-            store.deletePrivateKey(prikey);
         } catch (NoSuchItemOnTokenException e) {
+            logger.debug("CryptoUtil: Public key not found " + keyID);
         }
+
+        logger.debug("CryptoUtil: Deleting Private key " + keyID);
+        store.deletePrivateKey(privateKey);
     }
 
     /**
@@ -2086,7 +2077,16 @@ public class CryptoUtil {
             throws TokenException, ObjectNotFoundException,
             NoSuchItemOnTokenException, NotInitializedException {
 
+        deleteCertificates(nickname, true);
+    }
+
+    public static void deleteCertificates(String nickname, boolean removeKey)
+            throws TokenException, ObjectNotFoundException,
+            NoSuchItemOnTokenException, NotInitializedException {
+
         CryptoManager manager = CryptoManager.getInstance();
+
+        logger.info("Finding cert " + nickname);
         X509Certificate[] certs = manager.findCertsByNickname(nickname);
 
         if (certs == null || certs.length == 0) {
@@ -2096,8 +2096,7 @@ public class CryptoUtil {
         for (X509Certificate cert : certs) {
 
             CryptoToken token;
-            if (cert instanceof TokenCertificate) {
-                TokenCertificate tokenCert = (TokenCertificate) cert;
+            if (cert instanceof PK11Cert tokenCert) {
                 token = tokenCert.getOwningToken();
 
             } else {
@@ -2105,7 +2104,15 @@ public class CryptoUtil {
             }
 
             CryptoStore store = token.getCryptoStore();
-            store.deleteCert(cert);
+
+            if (removeKey) {
+                logger.info("Removing cert " + nickname + " and the key");
+                store.deleteCert(cert);
+
+            } else {
+                logger.info("Removing cert " + nickname);
+                store.deleteCertOnly(cert);
+            }
         }
     }
 
@@ -2116,7 +2123,7 @@ public class CryptoUtil {
             throws NotInitializedException, TokenException {
 
         CryptoManager cm = CryptoManager.getInstance();
-        X509Certificate certs[] = cm.findCertsByNickname(nickname);
+        X509Certificate[] certs = cm.findCertsByNickname(nickname);
 
         if (certs == null) {
             return;
@@ -2130,8 +2137,7 @@ public class CryptoUtil {
                 CryptoStore store = token.getCryptoStore();
 
                 store.deleteCert(cert);
-            } catch (NoSuchItemOnTokenException e) {
-            } catch (ObjectNotFoundException e) {
+            } catch (NoSuchItemOnTokenException | ObjectNotFoundException e) {
             }
         }
     }
@@ -2175,9 +2181,7 @@ public class CryptoUtil {
         CertificateChain certchain = new CertificateChain();
 
         certchain.decode(bis);
-        java.security.cert.X509Certificate[] certs = certchain.getChain();
-
-        return certs;
+        return certchain.getChain();
     }
 
     /**
@@ -2195,10 +2199,7 @@ public class CryptoUtil {
     }
 
     public static SecureRandom getRandomNumberGenerator() throws GeneralSecurityException {
-        SecureRandom rnd = SecureRandom.getInstance("pkcs11prng", "Mozilla-JSS");
-
-        return rnd;
-
+        return SecureRandom.getInstance("pkcs11prng", "Mozilla-JSS");
     }
 
     public static void obscureChars(char[] memory) {
@@ -2242,10 +2243,9 @@ public class CryptoUtil {
         PBEAlgorithm pbeAlg = PBEAlgorithm.PBE_SHA1_DES3_CBC;
 
         Password pass = new Password(recoveryPassphrase.toCharArray());
-        try {
+        try (ByteArrayInputStream inStream = new ByteArrayInputStream(wrappedRecoveredKey);){
             PasswordConverter passConverter = new PasswordConverter();
 
-            ByteArrayInputStream inStream = new ByteArrayInputStream(wrappedRecoveredKey);
             cInfo = (EncryptedContentInfo) new EncryptedContentInfo.Template().decode(inStream);
 
             return cInfo.decrypt(pass, passConverter);
@@ -2273,6 +2273,19 @@ public class CryptoUtil {
             CryptoToken token,
             PublicKey wrappingKey,
             SymmetricKey sk) throws Exception {
+
+        String wrappingAlg = wrappingKey.getAlgorithm();
+
+        if (wrappingAlg == null) {
+            throw new Exception("Unable to determine transport key algorithm");
+        }
+
+        if (isAlgorithmMLKEM(wrappingAlg)) {
+            throw new Exception("ML-KEM cannot wrap existing symmetric keys. " +
+                    "Use encapsulateMLKEM() instead - ML-KEM encapsulation generates a new shared secret.");
+        }
+
+        // RSA/EC: Use traditional key wrapping
         return wrapUsingPublicKey(token, wrappingKey, sk, KeyWrapAlgorithm.RSA);
     }
 
@@ -2342,13 +2355,47 @@ public class CryptoUtil {
 
         CryptoManager cm = CryptoManager.getInstance();
 
-        SymmetricKey sessionKey = CryptoUtil.generateKey(
+        // Add a bit of insurance
+        if (wrappingKey == null) {
+              throw new IllegalArgumentException("wrappingKey is null");
+        }
+
+        String wrappingAlg = wrappingKey.getAlgorithm();
+        SymmetricKey sessionKey = null;
+        byte[] kemCipherText = null;
+
+        if (wrappingAlg == null) {
+            throw new NoSuchAlgorithmException("Unable to determine transport key algorithm");
+        }
+
+        if (CryptoUtil.isAlgorithmMLKEM(wrappingAlg)) {
+
+             // ML-KEM requires the public key to be imported as a
+             // PKCS#11 object on the token for PK11_Encapsulate
+
+             token.importPublicKey(wrappingKey, false);
+
+            // Do ML-KEM encapsulate to derive shared secret + ciphertext
+            logger.debug("CryptoUtil: Using ML-KEM encapsulation for key archival");
+            KEMEncapsulation keyResult = encapsulateMLKEM(wrappingKey,  params.getPayloadEncryptionAlgorithm());
+
+            sessionKey = keyResult.sharedSecret;
+            kemCipherText = keyResult.ciphertext;
+
+        }  else {
+            // RSA/EC: generate session key and wrap with transport key
+            sessionKey = CryptoUtil.generateKey(
                 token,
                 params.getSkKeyGenAlgorithm(),
                 params.getSkLength(),
                 sess_key_usages,
                 false, cm.FIPSEnabled() /* sensitive */);
+        }
+
         byte[] key_data;
+
+        // Wrap the actual key/data with session key (or KEM shared secret)
+        // Same for both ML-KEM and RSA/EC
 
         if (passphraseData != null) {
 
@@ -2382,11 +2429,18 @@ public class CryptoUtil {
             throw new IOException("No data to package in PKIArchiveOptions!");
         }
 
-        byte[] session_data = wrapUsingPublicKey(
+        byte[] session_data;
+
+        // ML-KEM use cipher text, otherwise wrap up session key
+        if (isAlgorithmMLKEM(wrappingAlg)) {
+            session_data = kemCipherText;
+        } else {
+            session_data = wrapUsingPublicKey(
                 token,
                 wrappingKey,
                 sessionKey,
                 params.getSkWrapAlgorithm());
+        }
 
         return createPKIArchiveOptions(session_data, key_data, aid);
     }
@@ -2438,12 +2492,12 @@ public class CryptoUtil {
 
         ASN1Value v = algId.getParameters();
         v = ((ANY) v).decodeWith(new OCTET_STRING.Template());
-        byte iv[] = ((OCTET_STRING) v).toByteArray();
+        byte[] iv = ((OCTET_STRING) v).toByteArray();
         IVParameterSpec ivps = new IVParameterSpec(iv);
 
         KeyWrapAlgorithm wrapAlg = KeyWrapAlgorithm.RSA;
 
-        if (useOAEPKeyWrap == true) {
+        if (useOAEPKeyWrap) {
             wrapAlg = KeyWrapAlgorithm.RSA_OAEP;
         }
         // des-ede3-cbc
@@ -2486,6 +2540,22 @@ public class CryptoUtil {
         km.generateUniqueNamedKey(nickname);
     }
 
+     public static void createSharedSecret(String nickname, KeyGenAlgorithm alg, int keySize)
+        throws NotInitializedException, TokenException, Exception {
+
+        CryptoManager cm = CryptoManager.getInstance();
+        CryptoToken token = cm.getInternalKeyStorageToken();
+
+        SymmetricKey sharedSecretKey = CryptoUtil.generateKey(
+                token,
+                alg,
+                keySize,
+                sess_key_usages,
+                false, cm.FIPSEnabled() /* sensitive */);
+
+        sharedSecretKey.setNickName(nickname);
+    }
+
     public static void deleteSharedSecret(String nickname) throws NotInitializedException, TokenException,
             InvalidKeyException {
         CryptoManager cm = CryptoManager.getInstance();
@@ -2510,6 +2580,26 @@ public class CryptoUtil {
         kg.temporaryKeys(true);
 
         return kg.generate();
+    }
+
+    public static SymmetricKey createAESSessionKeyOnInternal(int keySize) throws Exception {
+
+        String method = "CryptoUtil.createAESSessionKeyOnInternal ";
+        logger.debug(method + "Entering... keySize: " + keySize);
+
+        CryptoManager cm = CryptoManager.getInstance();
+        CryptoToken token = cm.getInternalKeyStorageToken();
+        KeyGenerator kg = token.getKeyGenerator(KeyGenAlgorithm.AES);
+
+        SymmetricKey sessionKey = CryptoUtil.generateKey(
+                token,
+                KeyGenAlgorithm.AES,
+                keySize,
+                sess_key_usages,
+                true, cm.FIPSEnabled() /* sensitive */);
+
+
+        return sessionKey;
     }
 
     // Return a list of two wrapped keys:
@@ -2558,17 +2648,111 @@ public class CryptoUtil {
         return listWrappedKeys;
     }
 
-    public static void importSharedSecret(byte[] wrappedSessionKey, byte[] wrappedSharedSecret,
-            String subsystemCertNickname, String sharedSecretNickname)
-            throws Exception, NotInitializedException, TokenException,
+    // Return a list of two wrapped keys:
+    // first element: temp AES key wrapped by cert ,
+    // second element: shared secret wrapped by temp AES key
+
+    public static List<byte[]> exportSharedSecret(String nickname, java.security.cert.X509Certificate wrappingCert,
+            SymmetricKey wrappingKey, boolean useOAEPKeyWrap) throws Exception {
+
+        CryptoManager cm = CryptoManager.getInstance();
+        CryptoToken token = cm.getInternalKeyStorageToken();
+        String method = "CrytoUtil.exportSharedSecret";
+        List<byte[]> listWrappedKeys = new ArrayList<byte[]>();
+
+        logger.debug(method + " nickname: " + nickname);
+
+        SymmetricKey sharedSecretKey = null;
+
+        try {
+            sharedSecretKey = getSymKeyByName(token, nickname);
+        } catch (Exception e) {
+            logger.debug(method + " can't find shared secret: " + nickname);
+            throw new IOException("Shared secret " + nickname + " does not exist");
+        }
+
+        PublicKey pub = wrappingCert.getPublicKey();
+        PK11PubKey pubK = PK11PubKey.fromSPKI(pub.getEncoded());
+
+        //Wrap the temp AES key with the cert
+        byte[] wrappedKey = wrapUsingPublicKey(token, pubK, wrappingKey, useOAEPKeyWrap ? KeyWrapAlgorithm.RSA_OAEP: KeyWrapAlgorithm.RSA);
+
+        listWrappedKeys.add(wrappedKey);
+        //Use the AES key to wrap the shared secret
+
+        KeyWrapAlgorithm  wrapAlg = KeyWrapAlgorithm.AES_CBC_PAD;
+        int ivLen = wrapAlg.getBlockSize();
+        byte[] iv = new byte[ivLen];
+
+        IVParameterSpec ivsp = new IVParameterSpec(iv);
+
+        byte[] wrappedSharedSecret = wrapUsingSymmetricKey(token, wrappingKey, sharedSecretKey, ivsp, wrapAlg);
+
+        listWrappedKeys.add(wrappedSharedSecret);
+
+        if (listWrappedKeys.size() != 2) {
+            throw new IOException("Can't write out shared secret data to export for nickname: " + nickname);
+        }
+
+        return listWrappedKeys;
+    }
+
+     public static List<byte[]> exportSharedSecretWithAES(String nickname, java.security.cert.X509Certificate wrappingCert,
+            SymmetricKey wrappingKey,boolean useOAEPKeyWrap) throws Exception {
+
+        CryptoManager cm = CryptoManager.getInstance();
+        CryptoToken token = cm.getInternalKeyStorageToken();
+        String method = "CrytoUtil.exportSharedSecret";
+        List<byte[]> listWrappedKeys = new ArrayList<byte[]>();
+
+        logger.debug(method + " nickname: " + nickname);
+
+        SymmetricKey sharedSecretKey = null;
+
+        try {
+            sharedSecretKey = getSymKeyByName(token, nickname);
+        } catch (Exception e) {
+            logger.debug(method + " can't find shared secret: " + nickname);
+            throw new IOException("Shared secret " + nickname + " does not exist");
+        }
+
+        PublicKey pub = wrappingCert.getPublicKey();
+        PK11PubKey pubK = PK11PubKey.fromSPKI(pub.getEncoded());
+
+        //Wrap the temp AES key with the cert
+        byte[] wrappedKey = wrapUsingPublicKey(token, pubK, wrappingKey, useOAEPKeyWrap ? KeyWrapAlgorithm.RSA_OAEP: KeyWrapAlgorithm.RSA);
+
+        listWrappedKeys.add(wrappedKey);
+        //Use the AES key to wrap the shared secret
+
+        KeyWrapAlgorithm  wrapAlg = KeyWrapAlgorithm.AES_CBC_PAD;
+        int ivLen = wrapAlg.getBlockSize();
+        byte[] iv = new byte[ivLen];
+
+        IVParameterSpec ivsp = new IVParameterSpec(iv);
+
+        byte[] wrappedSharedSecret = wrapUsingSymmetricKey(token, wrappingKey, sharedSecretKey, ivsp, wrapAlg);
+
+        listWrappedKeys.add(wrappedSharedSecret);
+
+        if (listWrappedKeys.size() != 2) {
+            throw new IOException("Can't write out shared secret data to export for nickname: " + nickname);
+        }
+
+        return listWrappedKeys;
+    }
+
+    public static void importSharedSecret(byte[] wrappedSessionKey,byte[] wrappedSharedSecret,String subsystemCertNickname,String sharedSecretNickname) throws Exception, NotInitializedException, TokenException,
             NoSuchAlgorithmException, ObjectNotFoundException, InvalidKeyException, InvalidAlgorithmParameterException,
             IOException {
 
         CryptoManager cm = CryptoManager.getInstance();
         CryptoToken token = cm.getInternalKeyStorageToken();
 
-        KeyManager km = new KeyManager(token);
+        String method = "CryptoUtil.importSharedSecret ";
+        logger.debug(method + " nickname: " + sharedSecretNickname);
 
+        KeyManager km = new KeyManager(token);
         if (km.uniqueNamedKeyExists(sharedSecretNickname)) {
             throw new IOException("Shared secret " + sharedSecretNickname + " already exists");
         }
@@ -2576,21 +2760,42 @@ public class CryptoUtil {
         //Unwrap session key
 
         KeyWrapper keyWrap = token.getKeyWrapper(KeyWrapAlgorithm.RSA);
+        KeyWrapper keyWrapOAEP = token.getKeyWrapper(KeyWrapAlgorithm.RSA_OAEP);
+        logger.debug(method + " subsytemCertNickname: " + subsystemCertNickname);
+        System.out.println(method + " subsytemCertNickname: " + subsystemCertNickname);
+
         X509Certificate cert = cm.findCertByNickname(subsystemCertNickname);
+        logger.debug(method + " subsystemCert: " + cert);
         PrivateKey subsystemPrivateKey = cm.findPrivKeyByCert(cert);
         keyWrap.initUnwrap(subsystemPrivateKey, null);
 
-        SymmetricKey unwrappedSessionKey = keyWrap.unwrapSymmetric(wrappedSessionKey, SymmetricKey.DES3,
+        SymmetricKey unwrappedSessionKey = null;
+        //Since we don't know if aes was used to wrap the key, try with and without.
+        try {
+            unwrappedSessionKey =  keyWrap.unwrapSymmetric(wrappedSessionKey, SymmetricKey.AES,
                 0);
-
-        SymmetricKey unwrappedSharedSecret = null;
+        } catch(Exception e) {
+            System.out.println(method + " exception found, trying RSA-OAEP: " + e);
+           //Since the first attempt is with RSA, try it with RSA-OAEP, to possibly appease our hsm
+            OAEPParameterSpec config = new OAEPParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA256,
+                    PSource.PSpecified.DEFAULT);
+            keyWrapOAEP.initUnwrap(subsystemPrivateKey,config);
+            System.out.println("About to unwrap session key with private key, using OAEP");
+            unwrappedSessionKey = keyWrapOAEP.unwrapSymmetric(wrappedSessionKey, SymmetricKey.AES,
+            SymmetricKey.Usage.UNWRAP, 0);
+        }
 
         //Unwrap shared secret permanently with session key
+        EncryptionAlgorithm encAlg = EncryptionAlgorithm.AES_CBC_PAD;
+        int ivLen = encAlg.getIVLength();
+        byte[] iv = new byte[ivLen];
 
-        KeyWrapper sharedSecretWrap = token.getKeyWrapper(KeyWrapAlgorithm.DES3_ECB);
-        sharedSecretWrap.initUnwrap(unwrappedSessionKey, null);
-        unwrappedSharedSecret = sharedSecretWrap.unwrapSymmetricPerm(wrappedSharedSecret, SymmetricKey.DES3, 0);
-        unwrappedSharedSecret.setNickName(sharedSecretNickname);
+        IVParameterSpec ivsp = new IVParameterSpec(iv);
+
+        byte[] unwrappedSharedSecret = decryptUsingSymmetricKey(token, ivsp, wrappedSharedSecret,
+            unwrappedSessionKey, encAlg);
+        SymmetricKey importedSharedSecret =  unwrapAESSKeyFromBytes(token, unwrappedSharedSecret, true);
+        importedSharedSecret.setNickName(sharedSecretNickname);
     }
 
     public static SymmetricKey getSymKeyByName(CryptoToken token, String name) throws Exception {
@@ -2641,9 +2846,7 @@ public class CryptoUtil {
         }
 
         //logger.debug("CryptoUtil: getECKeyCurve: EC key OID ="+ params);
-        Vector<String> vect = ecOIDs.get(params);
-
-        return vect;
+        return ecOIDs.get(params);
     }
 
     //////////////////////////////////////////////////////////////////////////////////////////////
@@ -2665,6 +2868,79 @@ public class CryptoUtil {
         return cipher.doFinal(data);
     }
 
+    public static WrappingParams getWrappingParams(
+            KeyWrapAlgorithm kwAlg,
+            byte[] iv,
+            boolean useOAEP) throws Exception {
+
+        IVParameterSpec ivps = iv != null ? new IVParameterSpec(iv) : null;
+        KeyWrapAlgorithm rsaKeyWrapAlg = KeyWrapAlgorithm.RSA;
+
+        if (useOAEP) {
+            rsaKeyWrapAlg = KeyWrapAlgorithm.RSA_OAEP;
+        }
+
+        if (kwAlg == KeyWrapAlgorithm.AES_KEY_WRAP_PAD ||
+            kwAlg == KeyWrapAlgorithm.AES_CBC_PAD) {
+            return new WrappingParams(
+                SymmetricKey.AES, KeyGenAlgorithm.AES,128 ,
+                rsaKeyWrapAlg, EncryptionAlgorithm.AES_128_CBC_PAD,
+                kwAlg, ivps, ivps);
+        }
+
+        if (kwAlg == KeyWrapAlgorithm.AES_KEY_WRAP) {
+            return new WrappingParams(
+                SymmetricKey.AES, KeyGenAlgorithm.AES, 128,
+                rsaKeyWrapAlg, EncryptionAlgorithm.AES_128_CBC,
+                kwAlg, ivps, ivps);
+        }
+
+        if (kwAlg == KeyWrapAlgorithm.DES3_CBC_PAD) {
+            return new WrappingParams(
+                    SymmetricKey.DES3, KeyGenAlgorithm.DES3, 168,
+                    rsaKeyWrapAlg, EncryptionAlgorithm.DES3_CBC_PAD,
+                    KeyWrapAlgorithm.DES3_CBC_PAD,
+                    ivps, ivps);
+        }
+
+        if (kwAlg == KeyWrapAlgorithm.AES_KEY_WRAP_PAD_KWP) {
+            return new WrappingParams(
+                SymmetricKey.AES, KeyGenAlgorithm.AES, 128,
+                rsaKeyWrapAlg, EncryptionAlgorithm.AES_128_KEY_WRAP_KWP,
+                kwAlg, ivps, ivps);
+        }
+
+        throw new Exception("Invalid encryption algorithm: " + kwAlg);
+    }
+
+    /**
+     * Returns wrapping parameters for post-quantum (ML-KEM) transport algorithms.
+     *
+     * <p>For ML-KEM, returns AES-256-CBC-PAD for payload encryption and
+     * AES-KWP for key wrapping since KEM encapsulation replaces the
+     * traditional session key wrapping step.
+     *
+     * @param transportAlg transport key algorithm name (e.g. "ML-KEM-768")
+     * @return WrappingParams configured for the given PQC algorithm
+     * @throws NoSuchAlgorithmException if the algorithm is not a supported PQC type
+     */
+    public static WrappingParams getWrappingParams(String transportAlg)
+            throws NoSuchAlgorithmException {
+        if (isAlgorithmMLKEM(transportAlg)) {
+            return new WrappingParams(
+                SymmetricKey.AES,
+                KeyGenAlgorithm.AES,
+                256,
+                null,
+                EncryptionAlgorithm.AES_256_CBC_PAD,
+                KeyWrapAlgorithm.AES_KEY_WRAP_PAD_KWP,
+                null,
+                null
+            );
+        }
+        throw new NoSuchAlgorithmException("Unsupported PQC transport algorithm: " + transportAlg);
+    }
+
     public static byte[] wrapUsingSymmetricKey(CryptoToken token, SymmetricKey wrappingKey, SymmetricKey data,
             IVParameterSpec ivspec, KeyWrapAlgorithm alg) throws Exception {
         KeyWrapper wrapper = token.getKeyWrapper(alg);
@@ -2682,6 +2958,19 @@ public class CryptoUtil {
     public static byte[] wrapUsingPublicKey(CryptoToken token, PublicKey wrappingKey, SymmetricKey data,
             KeyWrapAlgorithm alg) throws Exception {
         String method = "CryptoUtil.wrapUsingPublicKey ";
+
+        String wrappingAlg = wrappingKey.getAlgorithm();
+
+        if (wrappingAlg == null) {
+            throw new Exception("Unable to determine wrapping key algorithm");
+        }
+
+        if (isAlgorithmMLKEM(wrappingAlg)) {
+            throw new Exception("ML-KEM cannot wrap existing symmetric keys. " +
+                    "Use encapsulateMLKEM() instead - ML-KEM encapsulation generates a new shared secret.");
+        }
+
+        // RSA/EC: Use traditional key wrapping
         KeyWrapper rsaWrap = token.getKeyWrapper(alg);
         logger.debug(method + " KeyWrapAlg: " + alg);
         if (alg.equals(KeyWrapAlgorithm.RSA_OAEP)) {
@@ -2730,12 +3019,16 @@ public class CryptoUtil {
 
         // Get the key type for unwrapping the private key.
         PrivateKey.Type keyType = null;
-        if (pubKey.getAlgorithm().equalsIgnoreCase("RSA")) {
+        String algName = pubKey.getAlgorithm();
+        if (algName.equalsIgnoreCase("RSA")) {
             keyType = PrivateKey.RSA;
-        } else if (pubKey.getAlgorithm().equalsIgnoreCase("DSA")) {
+        } else if (algName.equalsIgnoreCase("DSA")) {
             keyType = PrivateKey.DSA;
-        } else if (pubKey.getAlgorithm().equalsIgnoreCase("EC")) {
+        } else if (algName.equalsIgnoreCase("EC")) {
             keyType = PrivateKey.EC;
+        } else if (algName.toUpperCase().startsWith("ML-KEM") || algName.equalsIgnoreCase("MLKEM")) {
+            // ML-KEM keys: use generic MLKEM type (JSS will determine specific variant)
+            keyType = PrivateKey.MLKEM;
         }
 
         PrivateKey pk = null;
@@ -2747,6 +3040,105 @@ public class CryptoUtil {
                     keyType, pubKey);
         }
         return pk;
+    }
+
+     public static SymmetricKey unwrapAESSKeyFromBytes(CryptoToken token, byte[] inputKeyArray,
+            boolean isPerm)
+            throws Exception {
+
+        byte[] finalInputKeyArray = inputKeyArray;
+        String method = "CryptoUtil.unwrapAESKeyFromBytes: ";
+
+        logger.debug(method + "begins:  isPerm: " + isPerm);
+	//support 128 or 256 bits aes
+        if(inputKeyArray.length > 32) {
+            throw new Exception(method + "invalid input data size.");
+        }
+
+        KeyGenerator kg;
+        SymmetricKey finalAESKey;
+        try {
+            kg = token.getKeyGenerator(KeyGenAlgorithm.AES);
+
+            kg.setKeyUsages(sess_key_usages);
+            kg.temporaryKeys(true);
+            kg.initialize(128);
+            SymmetricKey tempKey = kg.generate();
+
+            Cipher encryptor = token.getCipherContext(EncryptionAlgorithm.AES_128_CBC);
+
+            int ivLength = EncryptionAlgorithm.AES_128_CBC.getIVLength();
+            byte[] iv = null;
+
+            if (ivLength > 0) {
+                iv = new byte[ivLength];
+            }
+
+            encryptor.initEncrypt(tempKey, new IVParameterSpec(iv));
+            byte[] wrappedKey = encryptor.doFinal(finalInputKeyArray);
+
+            KeyWrapper keyWrap = token.getKeyWrapper(KeyWrapAlgorithm.AES_CBC);
+            keyWrap.initUnwrap(tempKey, new IVParameterSpec(iv));
+
+            if(isPerm)
+                finalAESKey = keyWrap.unwrapSymmetricPerm(wrappedKey, SymmetricKey.AES, 16);
+            else
+                finalAESKey = keyWrap.unwrapSymmetric(wrappedKey, SymmetricKey.AES, 16);
+
+        } catch (Exception e) {
+            throw new Exception(method + " Can't unwrap key onto token!");
+        }
+
+        return finalAESKey;
+    }
+
+    // Testing only for use in dev / debugging if needed./
+    public static SymmetricKey unwrapDESKeyFromBytes(CryptoToken token, byte[] inputKeyArray,
+            boolean isPerm)
+            throws Exception {
+
+        String method = "CryptoUtil.unwrapDESKeyFromBytes: ";
+
+        logger.debug(method + "begins:  isPerm: " + isPerm);
+        if(inputKeyArray.length > 24) {
+            throw new Exception(method + "invalid input data size.");
+        }
+
+        KeyGenerator kg;
+        SymmetricKey finalDESKey;
+        try {
+            kg = token.getKeyGenerator(KeyGenAlgorithm.AES);
+
+            kg.setKeyUsages(sess_key_usages);
+            kg.temporaryKeys(true);
+            kg.initialize(128);
+            SymmetricKey tempKey = kg.generate();
+
+            Cipher encryptor = token.getCipherContext(EncryptionAlgorithm.AES_128_CBC_PAD);
+
+            int ivLength = EncryptionAlgorithm.AES_128_CBC_PAD.getIVLength();
+            byte[] iv = null;
+
+            if (ivLength > 0) {
+                iv = new byte[ivLength];
+            }
+
+            encryptor.initEncrypt(tempKey, new IVParameterSpec(iv));
+            byte[] wrappedKey = encryptor.doFinal( getDesParity(inputKeyArray));
+
+            KeyWrapper keyWrap = token.getKeyWrapper(KeyWrapAlgorithm.AES_CBC_PAD);
+            keyWrap.initUnwrap(tempKey, new IVParameterSpec(iv));
+
+            if(isPerm)
+                finalDESKey = keyWrap.unwrapSymmetricPerm(wrappedKey, SymmetricKey.DES3, 24);
+            else
+                finalDESKey = keyWrap.unwrapSymmetric(wrappedKey, SymmetricKey.DES3, 24);
+
+        } catch (Exception e) {
+            throw new Exception(method + " Can't unwrap key onto token!" + e);
+        }
+
+        return finalDESKey;
     }
 
     /**
@@ -2786,12 +3178,10 @@ public class CryptoUtil {
         SET recipients = new SET();
         recipients.addElement(recipient);
 
-        EnvelopedData envData = new EnvelopedData(
+        return new EnvelopedData(
                 new INTEGER(0),
                 recipients,
                 encCInfo);
-
-        return envData;
     }
 
     /* PKCS 1 - rsaEncryption */
@@ -3000,8 +3390,81 @@ public class CryptoUtil {
             return "SHA384withRSA/PSS";
         else if (algname.equals(SignatureAlgorithm.RSAPSSSignatureWithSHA512Digest.toString()))
             return "SHA512withRSA/PSS";
+        else if (algname.equals(SignatureAlgorithm.MLDSA44.toString()))
+            return "ML-DSA-44";
+        else if (algname.equals(SignatureAlgorithm.MLDSA65.toString()))
+            return "ML-DSA-65";
+        else if (algname.equals(SignatureAlgorithm.MLDSA87.toString()))
+            return "ML-DSA-87";
 
         throw new NoSuchAlgorithmException(method + alg);
+    }
+
+    public static  byte[] getDesParity(byte[] key) throws Exception {
+        String method = "CryptoUtil.getDesParity";
+        if (key == null || (key.length != 16 &&
+                key.length != 24)) {
+            throw new Exception(method + " Incorrect input key !");
+        }
+
+        byte[] desKey = new byte[key.length];
+
+        for (int i = 0; i < key.length; i++) {
+            int index = key[i] & 0xff;
+            int finalIndex = index >> 1;
+
+            byte val = (byte) parityTable[finalIndex];
+            desKey[i] = val;
+
+        }
+
+        return desKey;
+    }
+
+    public static KeyPairGeneratorSpi.Usage[] generateUsage(String usage) {
+        return Arrays.stream(usage.toUpperCase().split(",")).map(String::trim)
+                .map(KeyPairGeneratorSpi.Usage::valueOf).toArray(KeyPairGeneratorSpi.Usage[]::new);
+
+    }
+
+    public static SymmetricKey.Usage[] generateSymmetricKeyUsage(String usage) {
+        return Arrays.stream(usage.toUpperCase().split(",")).map(String::trim)
+                .map(SymmetricKey.Usage::valueOf).toArray(SymmetricKey.Usage[]::new);
+
+    }
+
+    /**
+       * Enforces PKCS#11 attribute pairing in the usage list.
+       * Some HSMs require that paired attributes
+       * (e.g. CKA_SIGN/CKA_VERIFY, CKA_SIGN_RECOVER/CKA_VERIFY_RECOVER)
+       * are both present in the key generation template. Per PKCS#11 spec,
+       * these are paired operations across public and private keys.
+       *
+       * @param usages The usage list to enforce pairing on
+       */
+    public static void enforcePairedUsages(List<String> usages) {
+        ensureUsagePair(usages, "sign", "verify");
+        ensureUsagePair(usages, "sign_recover", "verify_recover");
+        ensureUsagePair(usages, "encrypt", "decrypt");
+        ensureUsagePair(usages, "wrap", "unwrap");
+    }
+
+    /**
+     * Ensures both members of a PKCS#11 attribute pair are present.
+     * If one is present without the other, adds the missing one.
+     *
+     * @param usages The usage list to check
+     * @param a First member of the pair
+     * @param b Second member of the pair
+     */
+    private static void ensureUsagePair(List<String> usages, String a, String b) {
+        if (usages.contains(a) && !usages.contains(b)) {
+            logger.debug("CryptoUtil: Adding missing paired usage: " + b);
+            usages.add(b);
+        } else if  (usages.contains(b) && !usages.contains(a)) {
+            logger.debug("CryptoUtil: Adding missing paired usage: " + a);
+            usages.add(a);
+        }
     }
 }
 

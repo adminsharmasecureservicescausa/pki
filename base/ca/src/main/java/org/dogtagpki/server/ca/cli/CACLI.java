@@ -20,8 +20,8 @@ package org.dogtagpki.server.ca.cli;
 
 import org.dogtagpki.cli.CLI;
 import org.dogtagpki.server.cli.SDCLI;
+import org.dogtagpki.server.cli.SubsystemACLCLI;
 import org.dogtagpki.server.cli.SubsystemGroupCLI;
-import org.dogtagpki.server.cli.SubsystemRangeCLI;
 import org.dogtagpki.server.cli.SubsystemUserCLI;
 
 /**
@@ -33,10 +33,13 @@ public class CACLI extends CLI {
         super("ca", "CA subsystem management commands", parent);
 
         addModule(new CACertCLI(this));
+        addModule(new CACRLCLI(this));
         addModule(new CADBCLI(this));
+        addModule(new SubsystemACLCLI(this));
         addModule(new SubsystemGroupCLI(this));
         addModule(new CAProfileCLI(this));
-        addModule(new SubsystemRangeCLI(this));
+        addModule(new CARangeCLI(this));
+        addModule(new CAIdCLI(this));
         addModule(new SubsystemUserCLI(this));
         addModule(new SDCLI(this));
     }

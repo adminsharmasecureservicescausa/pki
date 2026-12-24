@@ -26,18 +26,15 @@ import java.security.cert.X509Certificate;
 import java.util.Enumeration;
 
 import org.dogtagpki.server.ca.CAEngine;
-import org.dogtagpki.server.ca.CAEngineConfig;
 
-import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.cert.ICrossCertPairSubsystem;
-import com.netscape.certsrv.ldap.ELdapException;
+import com.netscape.certsrv.base.Subsystem;
+import com.netscape.certsrv.dbs.DBException;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.ldap.CAPublisherProcessor;
 import com.netscape.cmscore.ldapconn.LDAPConfig;
 import com.netscape.cmscore.ldapconn.LdapBoundConnFactory;
-import com.netscape.cmscore.ldapconn.PKISocketConfig;
 
 import netscape.ldap.LDAPAttribute;
 import netscape.ldap.LDAPConnection;
@@ -66,7 +63,7 @@ import netscape.ldap.LDAPv3;
  * @author cfu
  * @version $Revision$, $Date$
  */
-public class CrossCertPairSubsystem implements ICrossCertPairSubsystem {
+public class CrossCertPairSubsystem extends Subsystem {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CrossCertPairSubsystem.class);
 
@@ -79,7 +76,6 @@ public class CrossCertPairSubsystem implements ICrossCertPairSubsystem {
     protected ConfigStore mConfig;
     protected LdapBoundConnFactory mLdapConnFactory = null;
     protected String mBaseDN = null;
-    protected CertificateAuthority mCa;
     protected CAPublisherProcessor mPublisherProcessor;
 
     private String mId = ID;
@@ -101,18 +97,16 @@ public class CrossCertPairSubsystem implements ICrossCertPairSubsystem {
     }
 
     @Override
-    public void init(ConfigStore config) throws EBaseException {
+    public void init(ConfigStore config) throws Exception {
 
         logger.debug("CrossCertPairSubsystem: initializing");
 
-        CAEngine engine = CAEngine.getInstance();
-        CAEngineConfig cs = engine.getConfig();
+        CAEngine caEngine = (CAEngine) engine;
 
         try {
             mConfig = config;
             synchronized (this) {
-                mCa = engine.getCA();
-                mPublisherProcessor = engine.getPublisherProcessor();
+                mPublisherProcessor = caEngine.getPublisherProcessor();
             }
 
             // initialize LDAP connection factory
@@ -125,15 +119,7 @@ public class CrossCertPairSubsystem implements ICrossCertPairSubsystem {
 
             mBaseDN = ldapConfig.getBaseDN();
 
-            mLdapConnFactory = new LdapBoundConnFactory("CrossCertPairSubsystem");
-
-            if (mLdapConnFactory != null) {
-                PKISocketConfig socketConfig = cs.getSocketConfig();
-                mLdapConnFactory.init(socketConfig, ldapConfig, engine.getPasswordStore());
-            } else {
-                logger.warn(CMS.getLogMessage("CMSCORE_DBS_CONF_ERROR", PROP_LDAP));
-                return;
-            }
+            mLdapConnFactory = engine.createLdapBoundConnFactory("CrossCertPairSubsystem", ldapConfig);
 
         } catch (EBaseException e) {
             logger.error("CrossCertPairSubsystem: Unable to initialize subsystem: " + e.getMessage(), e);
@@ -149,12 +135,13 @@ public class CrossCertPairSubsystem implements ICrossCertPairSubsystem {
      * the imported cert will be stored in the internal db
      * first until it's pairing cert shows up.
      * If it happens that it finds its pairing
-     * cert already there, then a CertifiatePair is created and put
+     * cert already there, then a CertificatePair is created and put
      * in the internal db "crosscertificatepair;binary" attribute
      *
      * @param certBytes cert in byte array to be imported
+     * @exception EBaseException when certBytes conversion to X509
+     *                certificate fails
      */
-    @Override
     public void importCert(byte[] certBytes) throws EBaseException {
         logger.debug("CrossCertPairSubsystem: importCert(byte[])");
         X509Certificate cert = null;
@@ -205,7 +192,7 @@ public class CrossCertPairSubsystem implements ICrossCertPairSubsystem {
             if (res.hasMoreElements()) {
                 logger.info("CrossCertPairSubsystem: ldap search found " + DN_XCERTS);
 
-                LDAPEntry entry = (LDAPEntry) res.nextElement();
+                LDAPEntry entry = res.next();
                 LDAPAttribute caCerts = entry.getAttribute(LDAP_ATTR_CA_CERT);
                 LDAPAttribute certPairs = entry.getAttribute(LDAP_ATTR_XCERT_PAIR);
 
@@ -217,7 +204,7 @@ public class CrossCertPairSubsystem implements ICrossCertPairSubsystem {
 
                 Enumeration<byte[]> en = caCerts.getByteValues();
 
-                if ((en == null) || (en.hasMoreElements() == false)) {
+                if (en == null || !en.hasMoreElements()) {
                     logger.debug("CrossCertPairSubsystem: 1st potential xcert");
                     addCAcert(conn, cert.getEncoded());
                     logger.debug("CrossCertPairSubsystem: potential cross ca cert added to crossCerts entry successfully");
@@ -229,11 +216,8 @@ public class CrossCertPairSubsystem implements ICrossCertPairSubsystem {
                 while (en.hasMoreElements()) {
                     val = en.nextElement();
                     logger.debug("CrossCertPairSubsystem: val =" + val.length);
-                    if (val.length == 0) {
-                        continue;
-                    } else {
+                    if (val.length != 0) {
                         X509Certificate inCert = byteArray2X509Cert(val);
-
                         if (arePair(inCert, cert)) {
                             // found a pair,form xcert, write to
                             // crossCertificatePair attr, remove from
@@ -251,7 +235,7 @@ public class CrossCertPairSubsystem implements ICrossCertPairSubsystem {
                         }
                     }
                 } //while
-                if (match == false) {
+                if (!match) {
                     // don't find a pair, add it into
                     // caCertificate attr for later pairing
                     // opportunities
@@ -271,7 +255,7 @@ public class CrossCertPairSubsystem implements ICrossCertPairSubsystem {
             logger.error("CrossCertPairSubsystem: " + e.getMessage(), e);
             throw new EBaseException("CrossCertPairSubsystem: importCert() failed:" + e.toString(), e);
 
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             logger.error("CrossCertPairSubsystem: " + e.getMessage(), e);
             throw new EBaseException("CrossCertPairSubsystem: importCert() failed:" + e.toString(), e);
 
@@ -280,12 +264,7 @@ public class CrossCertPairSubsystem implements ICrossCertPairSubsystem {
             throw new EBaseException("CrossCertPairSubsystem: importCert() failed:" + e.toString(), e);
 
         } finally {
-            try {
-                returnConn(conn);
-            } catch (ELdapException e) {
-                logger.error("CrossCertPairSubsystem: " + e.getMessage(), e);
-                throw new EBaseException("CrossCertPairSubsystem: importCert() failed:" + e.toString());
-            }
+            returnConn(conn);
         }
         logger.debug("CrossCertPairSubsystem: importCert(Object) completed");
     }
@@ -299,14 +278,17 @@ public class CrossCertPairSubsystem implements ICrossCertPairSubsystem {
     protected boolean arePair(X509Certificate cert1, X509Certificate cert2) {
         // 1. does cert1's issuer match cert2's subject?
         // 2. does cert2's issuer match cert1's subject?
-        if (cert1.getIssuerDN().equals(cert2.getSubjectDN())
-                && cert2.getIssuerDN().equals(cert1.getSubjectDN()))
-            return true;
-        else
-            return false;
+        return cert1.getIssuerDN().equals(cert2.getSubjectDN())
+                && cert2.getIssuerDN().equals(cert1.getSubjectDN());
     }
 
-    @Override
+    /**
+     * convert byte array to X509Certificate
+     *
+     * @return X509Certificate the X509Certificate class
+     *         representation of the certificate byte array
+     * @exception CertificateException when conversion fails
+     */
     public X509Certificate byteArray2X509Cert(byte[] certBytes)
             throws CertificateException {
         logger.debug("CrossCertPairSubsystem: in bytearray2X509Cert()");
@@ -329,7 +311,7 @@ public class CrossCertPairSubsystem implements ICrossCertPairSubsystem {
 
         pair.encode(bos);
 
-        if (ByteValueExists(certPairs, bos.toByteArray()) == true) {
+        if (ByteValueExists(certPairs, bos.toByteArray())) {
             logger.debug("CrossCertPairSubsystem: cross cert pair exists in internal db, don't add again");
             return;
         }
@@ -404,8 +386,9 @@ public class CrossCertPairSubsystem implements ICrossCertPairSubsystem {
 
     /**
      * publish all cert pairs, if publisher is on
+     *
+     * @exception EBaseException when publishing fails
      */
-    @Override
     public synchronized void publishCertPairs() throws EBaseException {
         LDAPConnection conn = null;
 
@@ -420,7 +403,7 @@ public class CrossCertPairSubsystem implements ICrossCertPairSubsystem {
                     DN_XCERTS, null, false);
 
             logger.debug("CrossCertPairSubsystem: trying to publish cert pairs, if any");
-            if ((res == null) || (res.hasMoreElements() == false)) {
+            if (res == null || !res.hasMoreElements()) {
                 logger.debug("CrossCertPairSubsystem: no cross cert pairs to publish");
                 return;
             }
@@ -428,7 +411,7 @@ public class CrossCertPairSubsystem implements ICrossCertPairSubsystem {
             if (res.hasMoreElements()) {
                 logger.info("CrossCertPairSubsystem: ldap search found " + DN_XCERTS);
 
-                LDAPEntry entry = (LDAPEntry) res.nextElement();
+                LDAPEntry entry = res.next();
                 LDAPAttribute xcerts = entry.getAttribute(LDAP_ATTR_XCERT_PAIR);
 
                 if (xcerts == null) {
@@ -438,7 +421,7 @@ public class CrossCertPairSubsystem implements ICrossCertPairSubsystem {
 
                 Enumeration<byte[]> en = xcerts.getByteValues();
 
-                if ((en == null) || (en.hasMoreElements() == false)) {
+                if (en == null || !en.hasMoreElements()) {
                     logger.debug("CrossCertPairSubsystem: publishCertPair found no pairs in internal db");
                     return;
                 }
@@ -447,9 +430,7 @@ public class CrossCertPairSubsystem implements ICrossCertPairSubsystem {
                 while (en.hasMoreElements()) {
                     val = en.nextElement();
                     logger.debug("CrossCertPairSubsystem: val =" + val.length);
-                    if (val.length == 0) {
-                        continue;
-                    } else {
+                    if (val.length != 0) {
                         try {
                             //found a cross cert pair, publish if we could
                             mPublisherProcessor.publishXCertPair(val);
@@ -465,20 +446,19 @@ public class CrossCertPairSubsystem implements ICrossCertPairSubsystem {
         }
     }
 
-    protected LDAPConnection getConn() throws ELdapException {
+    protected LDAPConnection getConn() throws DBException {
         if (mLdapConnFactory != null) {
             LDAPConnection conn = mLdapConnFactory.getConn();
             if (conn == null) {
-                throw new ELdapException("No Ldap Connection Available");
-            } else {
-                return conn;
+                throw new DBException("No Ldap Connection Available");
             }
+            return conn;
         }
 
-        throw new ELdapException("Ldap Connection Factory is null");
+        throw new DBException("Ldap Connection Factory is null");
     }
 
-    protected void returnConn(LDAPConnection conn) throws ELdapException {
+    protected void returnConn(LDAPConnection conn) {
         if (mLdapConnFactory != null)
             mLdapConnFactory.returnConn(conn);
     }
@@ -495,7 +475,7 @@ public class CrossCertPairSubsystem implements ICrossCertPairSubsystem {
         if (mLdapConnFactory != null) {
             try {
                 mLdapConnFactory.reset();
-            } catch (ELdapException e) {
+            } catch (DBException e) {
                 logger.warn("CrossCertPairSubsystem shutdown exception: " + e.getMessage(), e);
             }
         }

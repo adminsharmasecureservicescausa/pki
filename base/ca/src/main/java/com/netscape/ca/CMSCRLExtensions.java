@@ -27,8 +27,7 @@ import java.util.Vector;
 import org.dogtagpki.server.ca.CAConfig;
 import org.dogtagpki.server.ca.CAEngine;
 import org.dogtagpki.server.ca.CAEngineConfig;
-import org.dogtagpki.server.ca.ICMSCRLExtension;
-import org.dogtagpki.server.ca.ICMSCRLExtensions;
+import org.dogtagpki.server.ca.CMSCRLExtension;
 import org.mozilla.jss.netscape.security.extensions.AuthInfoAccessExtension;
 import org.mozilla.jss.netscape.security.x509.AuthorityKeyIdentifierExtension;
 import org.mozilla.jss.netscape.security.x509.CRLExtensions;
@@ -53,7 +52,10 @@ import com.netscape.cms.crl.CMSIssuingDistributionPointExtension;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ConfigStore;
 
-public class CMSCRLExtensions implements ICMSCRLExtensions {
+/**
+ * A class representing a list of CRL extensions.
+ */
+public class CMSCRLExtensions {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CMSCRLExtensions.class);
 
@@ -68,7 +70,7 @@ public class CMSCRLExtensions implements ICMSCRLExtensions {
 
     @SuppressWarnings("unused")
     private CRLIssuingPointConfig mConfig;
-    private CRLIssuingPointExtensionsConfig mCRLExtConfig;
+    private CRLExtensionsConfig mCRLExtConfig;
 
     private Vector<String> mCRLExtensionNames = new Vector<>();
     private Vector<String> mCRLEntryExtensionNames = new Vector<>();
@@ -212,7 +214,7 @@ public class CMSCRLExtensions implements ICMSCRLExtensions {
         }
 
         if (crlExtConfig != null) {
-            Enumeration<String> enumExts = crlExtConfig.getSubStoreNames();
+            Enumeration<String> enumExts = crlExtConfig.getSubStoreNames().elements();
 
             while (enumExts.hasMoreElements()) {
                 String extName = enumExts.nextElement();
@@ -375,10 +377,10 @@ public class CMSCRLExtensions implements ICMSCRLExtensions {
 
                 try {
                     @SuppressWarnings("unchecked")
-                    Class<ICMSCRLExtension> crlExtClass = (Class<ICMSCRLExtension>) Class.forName(extClass);
+                    Class<CMSCRLExtension> crlExtClass = (Class<CMSCRLExtension>) Class.forName(extClass);
 
                     if (crlExtClass != null) {
-                        ICMSCRLExtension cmsCRLExt = crlExtClass.getDeclaredConstructor().newInstance();
+                        CMSCRLExtension cmsCRLExt = crlExtClass.getDeclaredConstructor().newInstance();
 
                         if (cmsCRLExt != null) {
                             String id = cmsCRLExt.getCRLExtOID();
@@ -462,10 +464,10 @@ public class CMSCRLExtensions implements ICMSCRLExtensions {
 
             try {
                 @SuppressWarnings("unchecked")
-                Class<ICMSCRLExtension> extClass = (Class<ICMSCRLExtension>) Class.forName(name);
+                Class<CMSCRLExtension> extClass = (Class<CMSCRLExtension>) Class.forName(name);
 
                 if (extClass != null) {
-                    ICMSCRLExtension cmsCRLExt = extClass.getDeclaredConstructor().newInstance();
+                    CMSCRLExtension cmsCRLExt = extClass.getDeclaredConstructor().newInstance();
 
                     if (cmsCRLExt != null) {
                         if (ext != null) {
@@ -492,7 +494,12 @@ public class CMSCRLExtensions implements ICMSCRLExtensions {
         }
     }
 
-    @Override
+    /**
+     * Reads configuration data and returns them as name value pairs.
+     *
+     * @param id extension id
+     * @return name value pairs with configuration data
+     */
     public NameValuePairs getConfigParams(String id) {
         NameValuePairs nvp = null;
 
@@ -534,7 +541,7 @@ public class CMSCRLExtensions implements ICMSCRLExtensions {
                         Class<?> extClass = Class.forName(name);
 
                         if (extClass != null) {
-                            ICMSCRLExtension cmsCRLExt = (ICMSCRLExtension) extClass.getDeclaredConstructor().newInstance();
+                            CMSCRLExtension cmsCRLExt = (CMSCRLExtension) extClass.getDeclaredConstructor().newInstance();
 
                             if (cmsCRLExt != null) {
                                 cmsCRLExt.getConfigParams(
@@ -562,7 +569,14 @@ public class CMSCRLExtensions implements ICMSCRLExtensions {
         return nvp;
     }
 
-    @Override
+    /**
+     * Updates configuration store for extension identified by id
+     * with data delivered in name value pairs.
+     *
+     * @param id extension id
+     * @param nvp name value pairs with new configuration data
+     * @param config configuration store
+     */
     public void setConfigParams(String id, NameValuePairs nvp, ConfigStore config) {
 
         CAEngine engine = CAEngine.getInstance();
@@ -615,7 +629,7 @@ public class CMSCRLExtensions implements ICMSCRLExtensions {
                 boolean issuingDistPointExtEnabled = false;
                 CMSCRLExtensions cmsCRLExtensions = null;
                 if (ip != null) {
-                    cmsCRLExtensions = (CMSCRLExtensions) ip.getCRLExtensions();
+                    cmsCRLExtensions = ip.getCRLExtensions();
                 }
                 if (cmsCRLExtensions != null) {
                     issuingDistPointExtEnabled =
@@ -679,7 +693,12 @@ public class CMSCRLExtensions implements ICMSCRLExtensions {
         }
     }
 
-    @Override
+    /**
+     * Returns class name with its path.
+     *
+     * @param name extension id
+     * @return class name with its path
+     */
     public String getClassPath(String name) {
         Enumeration<String> enum1 = mCRLExtensionClassNames.elements();
 

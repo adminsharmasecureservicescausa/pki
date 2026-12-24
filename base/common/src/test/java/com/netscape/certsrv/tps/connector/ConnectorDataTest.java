@@ -1,22 +1,26 @@
 package com.netscape.certsrv.tps.connector;
 
-import static org.junit.Assert.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.netscape.certsrv.util.JSONSerializer;
 
 public class ConnectorDataTest {
 
+    public static Logger logger = LoggerFactory.getLogger(ConnectorDataTest.class);
+
     private static ConnectorData before = new ConnectorData();
     private static Map<String, String> properties = new LinkedHashMap<>();
 
-    @Before
-    public void setUpBefore() {
+    @BeforeAll
+    public static void setUpBefore() {
         before.setID("connector1");
         before.setStatus("ENABLED");
 
@@ -29,10 +33,10 @@ public class ConnectorDataTest {
     public void testJSON() throws Exception {
         // Act
         String json = before.toJSON();
-        System.out.println("JSON (before): " + json);
+        logger.debug("JSON (before): " + json);
 
         ConnectorData afterJSON = JSONSerializer.fromJSON(json, ConnectorData.class);
-        System.out.println("JSON (after): " + afterJSON.toJSON());
+        logger.debug("JSON (after): " + afterJSON.toJSON());
 
         // Assert
         assertEquals(before, afterJSON);

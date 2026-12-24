@@ -21,8 +21,8 @@ import java.util.Arrays;
 import java.util.Vector;
 
 import com.netscape.certsrv.base.EBaseException;
+import com.netscape.certsrv.dbs.DBVirtualList;
 import com.netscape.certsrv.dbs.IDBObj;
-import com.netscape.certsrv.dbs.IDBVirtualList;
 import com.netscape.cmscore.apps.CMS;
 
 import netscape.ldap.LDAPAttributeSet;
@@ -44,8 +44,10 @@ import netscape.ldap.controls.LDAPVirtualListResponse;
  * @author thomask
  * @author mzhao
  * @version $Revision$, $Date$
+ * @deprecated As of release 11.6.0, replaced by {@link LDAPPagedSearch}
  */
-public class LDAPVirtualList<E extends IDBObj> implements IDBVirtualList<E> {
+@Deprecated(since = "11.6.0", forRemoval = true)
+public class LDAPVirtualList<E extends IDBObj> extends DBVirtualList<E> {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(LDAPVirtualList.class);
 
@@ -478,8 +480,8 @@ public class LDAPVirtualList<E extends IDBObj> implements IDBVirtualList<E> {
             int damageCounter = 0;
 
             while (result.hasMoreElements()) {
-                LDAPEntry entry = (LDAPEntry) result.nextElement();
-                logger.info("LDAPVirtualList: dn: " + entry.getDN());
+                LDAPEntry entry = result.next();
+                logger.info("LDAPVirtualList: - " + entry.getDN());
 
                 try {
                     LDAPAttributeSet attrs = entry.getAttributeSet();
@@ -736,20 +738,20 @@ public class LDAPVirtualList<E extends IDBObj> implements IDBVirtualList<E> {
 
             }
 
-            if (mJumpToDirection > 0) // handle getting entry in forward direction
-            {
+            // handle getting entry in forward direction
+            if (mJumpToDirection > 0) {
                 return mEntries.elementAt(mJumpToIndex);
-            } else { // handle getting entry in reverse direction
-                int reverse_index = mEntries.size() - mJumpToIndex - 1;
-
-                //logger.debug("reverse direction getting index " + reverse_index);
-
-                if (reverse_index < 0 || reverse_index >= mEntries.size()) {
-                    logger.warn("reverse_index out of range " + reverse_index);
-                    return null;
-                }
-                return mEntries.elementAt(reverse_index);
             }
+            // handle getting entry in reverse direction
+            int reverse_index = mEntries.size() - mJumpToIndex - 1;
+
+            //logger.debug("reverse direction getting index " + reverse_index);
+
+            if (reverse_index < 0 || reverse_index >= mEntries.size()) {
+                logger.warn("reverse_index out of range " + reverse_index);
+                return null;
+            }
+            return mEntries.elementAt(reverse_index);
         }
 
         //logger.debug("getElementAt noJumpto: " + index);
@@ -763,12 +765,7 @@ public class LDAPVirtualList<E extends IDBObj> implements IDBVirtualList<E> {
         }
 
         int offset = index - mTop;
-
-        if ((offset < 0) || (offset >= mEntries.size()))
-            //XXX
-            return null; //("No entry at " + index);
-        else
-            return mEntries.elementAt(offset);
+        return (offset < 0) || (offset >= mEntries.size()) ? null : mEntries.elementAt(offset);
     }
 
     @Override
@@ -781,7 +778,7 @@ public class LDAPVirtualList<E extends IDBObj> implements IDBVirtualList<E> {
      * more memory-efficient.
      */
     @Override
-    public void processElements(int startidx, int endidx, ElementProcessor ep)
+    public void processElements(int startidx, int endidx, ElementProcessor<E> ep)
             throws EBaseException {
 
         /* mSize may not be init at this time! Bad !
@@ -794,7 +791,7 @@ public class LDAPVirtualList<E extends IDBObj> implements IDBVirtualList<E> {
         // short-cut the existing code ... :(
         if (mJumpTo != null) {
             for (int i = startidx; i <= endidx; i++) {
-                Object element = getJumpToElementAt(i);
+                E element = getJumpToElementAt(i);
 
                 if (element != null)
                     ep.process(element);
@@ -805,13 +802,12 @@ public class LDAPVirtualList<E extends IDBObj> implements IDBVirtualList<E> {
         //guess this is what you really mean to try to improve performance
         if (startidx >= endidx) {
             throw new EBaseException("startidx must be less than endidx");
-        } else {
-            setPageSize(endidx - startidx);
-            getPage(startidx);
         }
+        setPageSize(endidx - startidx);
+        getPage(startidx);
 
         for (int i = startidx; i <= endidx; i++) {
-            Object element = getElementAt(i);
+            E element = getElementAt(i);
 
             if (element != null)
                 ep.process(element);

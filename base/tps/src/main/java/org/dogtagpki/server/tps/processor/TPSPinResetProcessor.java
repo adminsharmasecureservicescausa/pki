@@ -19,6 +19,7 @@ package org.dogtagpki.server.tps.processor;
 
 import java.io.IOException;
 
+import org.dogtagpki.server.tps.TPSEngine;
 import org.dogtagpki.server.tps.TPSEngineConfig;
 import org.dogtagpki.server.tps.TPSSession;
 import org.dogtagpki.server.tps.TPSSubsystem;
@@ -27,7 +28,6 @@ import org.dogtagpki.server.tps.authentication.TPSAuthenticator;
 import org.dogtagpki.server.tps.channel.SecureChannel;
 import org.dogtagpki.server.tps.dbs.ActivityDatabase;
 import org.dogtagpki.server.tps.dbs.TokenRecord;
-import org.dogtagpki.server.tps.engine.TPSEngine;
 import org.dogtagpki.server.tps.main.ExternalRegAttrs;
 import org.dogtagpki.server.tps.mapping.BaseMappingResolver;
 import org.dogtagpki.server.tps.mapping.FilterMappingParams;
@@ -38,6 +38,7 @@ import org.dogtagpki.tps.msg.EndOpMsg.TPSStatus;
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.logging.event.TokenPinResetEvent;
 import com.netscape.certsrv.tps.token.TokenStatus;
+import com.netscape.cmscore.logging.Auditor;
 
 public class TPSPinResetProcessor extends TPSProcessor {
 
@@ -50,7 +51,7 @@ public class TPSPinResetProcessor extends TPSProcessor {
 
     @Override
     public void process(BeginOpMsg beginMsg) throws TPSException, IOException {
-        org.dogtagpki.server.tps.TPSEngine engine = org.dogtagpki.server.tps.TPSEngine.getInstance();
+        TPSEngine engine = TPSEngine.getInstance();
         TPSEngineConfig configStore = engine.getConfig();
 
         // Use this only for testing, not for normal operation.
@@ -83,7 +84,7 @@ public class TPSPinResetProcessor extends TPSProcessor {
         logger.debug(method + ": entering...");
 
         String logMsg = null;
-        org.dogtagpki.server.tps.TPSEngine engine = org.dogtagpki.server.tps.TPSEngine.getInstance();
+        TPSEngine engine = TPSEngine.getInstance();
         TPSSubsystem tps = (TPSSubsystem) engine.getSubsystem(TPSSubsystem.ID);
 
         AppletInfo appletInfo = null;
@@ -185,7 +186,9 @@ public class TPSPinResetProcessor extends TPSProcessor {
             // otherwise stop the operation.
             logger.debug(method + " checking if record registrationtype matches currentTokenOperation.");
             if(erAttrs.getRegistrationType() != null && erAttrs.getRegistrationType().length() > 0) {
-                if(!erAttrs.getRegistrationType().equalsIgnoreCase(currentTokenOperation)) {
+                if(erAttrs.getRegistrationType().equalsIgnoreCase(currentTokenOperation)) {
+                    logger.debug(method + " --> registrationtype matches currentTokenOperation");
+                } else {
                     logger.debug(
                             method + " Error: registrationType " +
                             erAttrs.getRegistrationType() +
@@ -195,8 +198,6 @@ public class TPSPinResetProcessor extends TPSProcessor {
                     tps.tdb.tdbActivity(ActivityDatabase.OP_PIN_RESET, tokenRecord, session.getIpAddress(), logMsg,
                             "failure");
                     throw new TPSException(logMsg, TPSStatus.STATUS_ERROR_LOGIN);
-                } else {
-                    logger.debug(method + " --> registrationtype matches currentTokenOperation");
                 }
             } else {
                 logger.debug(method + " --> registrationtype attribute disabled or not found, continuing.");
@@ -213,16 +214,16 @@ public class TPSPinResetProcessor extends TPSProcessor {
                 logger.debug(method + " checking if token cuid matches record cuid");
                 logger.debug(method + " erAttrs.getTokenCUID()=" + erAttrs.getTokenCUID());
                 logger.debug(method + " tokenRecord.getId()=" + tokenRecord.getId());
-                if (!tokenRecord.getId().equalsIgnoreCase(erAttrs.getTokenCUID())) {
+                if (tokenRecord.getId().equalsIgnoreCase(erAttrs.getTokenCUID())) {
+                    logMsg = "isExternalReg: token CUID matches record";
+                    logger.debug(method + logMsg);
+                } else {
                     logMsg = "isExternalReg: token CUID not matching record:" + tokenRecord.getId() + " : " +
                             erAttrs.getTokenCUID();
                     logger.error(method + logMsg);
                     tps.tdb.tdbActivity(ActivityDatabase.OP_PIN_RESET, tokenRecord, session.getIpAddress(), logMsg,
                             "failure");
                     throw new TPSException(logMsg, TPSStatus.STATUS_ERROR_NOT_TOKEN_OWNER);
-                } else {
-                    logMsg = "isExternalReg: token CUID matches record";
-                    logger.debug(method + logMsg);
                 }
             } else {
                 logger.debug(method + " no need to check if token cuid matches record");
@@ -379,6 +380,9 @@ public class TPSPinResetProcessor extends TPSProcessor {
             AppletInfo aInfo,
             String keyVersion) {
 
+        TPSEngine engine = TPSEngine.getInstance();
+        Auditor auditor = engine.getAuditor();
+
         TokenPinResetEvent event = TokenPinResetEvent.success(
                 ip,
                 subjectID,
@@ -387,12 +391,15 @@ public class TPSPinResetProcessor extends TPSProcessor {
                 (aInfo != null) ? aInfo.getFinalAppletVersion() : null,
                 keyVersion);
 
-        signedAuditLogger.log(event);
+        auditor.log(event);
     }
 
     protected void auditPinResetFailure(String ip, String subjectID,
             AppletInfo aInfo,
             String info) {
+
+        TPSEngine engine = TPSEngine.getInstance();
+        Auditor auditor = engine.getAuditor();
 
         TokenPinResetEvent event = TokenPinResetEvent.failure(
                 ip,
@@ -402,7 +409,7 @@ public class TPSPinResetProcessor extends TPSProcessor {
                 (aInfo != null) ? aInfo.getFinalAppletVersion() : null,
                 info);
 
-        signedAuditLogger.log(event);
+        auditor.log(event);
     }
 
     public static void main(String[] args) {

@@ -22,6 +22,8 @@ import java.util.Locale;
 
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
@@ -45,14 +47,28 @@ import com.netscape.cms.profile.def.PolicyDefault;
 import com.netscape.cms.servlet.common.CMSRequest;
 import com.netscape.cms.servlet.common.CMSTemplate;
 import com.netscape.cmscore.apps.CMS;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.profile.ProfileSubsystem;
 import com.netscape.cmscore.request.RequestQueue;
 
 /**
  * Toggle the approval state of a profile
- *
- * @version $Revision$, $Date$
  */
+@WebServlet(
+        name = "caProfileApprove",
+        urlPatterns = "/agent/ca/profileApprove",
+        initParams = {
+                @WebInitParam(name="GetClientCert",        value="true"),
+                @WebInitParam(name="AuthzMgr",             value="BasicAclAuthz"),
+                @WebInitParam(name="authorityId",          value="ca"),
+                @WebInitParam(name="interface",            value="agent"),
+                @WebInitParam(name="ID",                   value="caProfileApprove"),
+                @WebInitParam(name="unauthorizedTemplate", value="/agent/GenUnauthorized.template"),
+                @WebInitParam(name="templatePath",         value="/agent/ca/ProfileApprove.template"),
+                @WebInitParam(name="AuthMgr",              value="certUserDBAuthMgr"),
+                @WebInitParam(name="resourceID",           value="certServer.ca.profile")
+        }
+)
 public class ProfileApproveServlet extends ProfileServlet {
 
     public static final org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(ProfileApproveServlet.class);
@@ -99,6 +115,8 @@ public class ProfileApproveServlet extends ProfileServlet {
         HttpServletResponse response = cmsReq.getHttpResp();
 
         CAEngine engine = CAEngine.getInstance();
+
+        Auditor auditor = engine.getAuditor();
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
         String auditProfileID = auditProfileID(request);
@@ -141,7 +159,7 @@ public class ProfileApproveServlet extends ProfileServlet {
                             auditProfileID,
                             auditProfileOp);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 return;
             }
@@ -171,7 +189,7 @@ public class ProfileApproveServlet extends ProfileServlet {
                             auditProfileID,
                             auditProfileOp);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 return;
             }
@@ -201,7 +219,7 @@ public class ProfileApproveServlet extends ProfileServlet {
                             auditProfileID,
                             auditProfileOp);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 return;
             }
@@ -224,7 +242,7 @@ public class ProfileApproveServlet extends ProfileServlet {
                             auditProfileID,
                             auditProfileOp);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 return;
             }
@@ -245,7 +263,7 @@ public class ProfileApproveServlet extends ProfileServlet {
                             auditProfileID,
                             auditProfileOp);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 return;
             }
@@ -278,7 +296,7 @@ public class ProfileApproveServlet extends ProfileServlet {
                                     auditProfileID,
                                     auditProfileOp);
 
-                            audit(auditMessage);
+                            auditor.log(auditMessage);
 
                             return;
                         }
@@ -299,7 +317,7 @@ public class ProfileApproveServlet extends ProfileServlet {
                             auditProfileID,
                             auditProfileOp);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
             } catch (EProfileException e) {
                 logger.error("ProfileApproveServlet: profile not enabled: " + e.getMessage(), e);
                 args.set(ARG_ERROR_CODE, "1");
@@ -315,7 +333,7 @@ public class ProfileApproveServlet extends ProfileServlet {
                             auditProfileID,
                             auditProfileOp);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 return;
             }
@@ -328,7 +346,7 @@ public class ProfileApproveServlet extends ProfileServlet {
                         auditProfileID,
                         auditProfileOp);
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit1;
@@ -341,7 +359,7 @@ public class ProfileApproveServlet extends ProfileServlet {
             //                        auditProfileID,
             //                        auditProfileOp );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit2;

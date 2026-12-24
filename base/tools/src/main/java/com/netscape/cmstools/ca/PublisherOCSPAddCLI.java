@@ -11,13 +11,13 @@ import java.nio.file.Paths;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
-import org.dogtagpki.cli.CommandCLI;
 
 import com.netscape.certsrv.ca.CAClient;
 import com.netscape.certsrv.client.PKIClient;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
-public class PublisherOCSPAddCLI extends CommandCLI {
+public class PublisherOCSPAddCLI extends SubsystemCommandCLI {
 
     public PublisherOCSPCLI publisherOCSPCLI;
 
@@ -33,6 +33,8 @@ public class PublisherOCSPAddCLI extends CommandCLI {
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
 
         Option option = new Option(null, "url", true, "Publisher URL");
         option.setArgName("URL");
@@ -53,8 +55,6 @@ public class PublisherOCSPAddCLI extends CommandCLI {
 
     @Override
     public void execute(CommandLine cmd) throws Exception {
-
-        String[] cmdArgs = cmd.getArgs();
 
         String publisherURL = cmd.getOptionValue("url");
         if (publisherURL == null) {
@@ -86,9 +86,8 @@ public class PublisherOCSPAddCLI extends CommandCLI {
         MainCLI mainCLI = (MainCLI) getRoot();
         mainCLI.init();
 
-        PKIClient client = mainCLI.getClient();
+        PKIClient client = getPKIClient();
         CAClient caClient = new CAClient(client);
-
         caClient.addOCSPPublisher(url, subsystemCert, sessionID);
     }
 }

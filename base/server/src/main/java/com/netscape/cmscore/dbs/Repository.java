@@ -22,10 +22,9 @@ import java.security.SecureRandom;
 import java.util.Hashtable;
 
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.dbs.EDBException;
+import com.netscape.certsrv.dbs.DBException;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.apps.CMSEngine;
-import com.netscape.cmscore.apps.DatabaseConfig;
 import com.netscape.cmscore.apps.EngineConfig;
 
 import netscape.ldap.LDAPAttribute;
@@ -50,22 +49,42 @@ public abstract class Repository {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(Repository.class);
 
-    public static final int LEGACY = 0;
-    public static final int RANDOM = 1;
+    public static final int HEX = 16;
+    public static final int DEC = 10;
+
+    public enum IDGenerator {
+        LEGACY_2("legacy2"),
+        LEGACY("legacy"),
+        RANDOM("random");
+
+        private String name;
+
+        private IDGenerator(String name) {
+            this.name = name;
+        }
+
+        @Override
+        public String toString() {
+            return name;
+        }
+
+        public static IDGenerator fromString(String name) {
+            for (IDGenerator idGenerator : values()) {
+                if (idGenerator.name.equals(name)) return idGenerator;
+            }
+            throw new IllegalArgumentException("Invalid ID generator: " + name);
+        }
+    }
+
+    protected CMSEngine engine;
 
     // (the next serialNo to be issued) - 1
     private BigInteger mSerialNo = null;
 
-    protected String minSerialName;
     protected BigInteger mMinSerialNo;
-
-    protected String maxSerialName;
     protected BigInteger mMaxSerialNo;
 
-    protected String nextMinSerialName;
     protected BigInteger mNextMinSerialNo;
-
-    protected String nextMaxSerialName;
     protected BigInteger mNextMaxSerialNo;
 
     protected BigInteger mCounter = null;
@@ -82,7 +101,7 @@ public abstract class Repository {
 
     private BigInteger mLastSerialNo = null;
 
-    protected int idGenerator;
+    protected IDGenerator idGenerator = IDGenerator.LEGACY;
     protected int idLength;
 
     protected SecureRandom secureRandom;
@@ -94,6 +113,14 @@ public abstract class Repository {
     public Repository(DBSubsystem dbSubsystem, int radix) {
         this.dbSubsystem = dbSubsystem;
         this.mRadix = radix;
+    }
+
+    public CMSEngine getCMSEngine() {
+        return engine;
+    }
+
+    public void setCMSEngine(CMSEngine engine) {
+        this.engine = engine;
     }
 
     public void init() throws Exception {
@@ -168,20 +195,16 @@ public abstract class Repository {
         mLastSerialNo = lastSN;
     }
 
-    public int getIDGenerator() throws Exception {
+    public IDGenerator getIDGenerator() {
         return idGenerator;
     }
 
-    protected void setIDGenerator(String generator) throws Exception {
-        if ("random".equals(generator)) {
-            idGenerator = RANDOM;
+    protected void setIDGenerator(IDGenerator idGenerator) {
+        this.idGenerator = idGenerator;
+    }
 
-        } else if ("legacy".equals(generator)) {
-            idGenerator = LEGACY;
-
-        } else {
-            throw new Exception("Invalid ID generator: " + generator);
-        }
+    protected void setIDGenerator(String idGenerator) {
+        this.idGenerator = IDGenerator.fromString(idGenerator);
     }
 
     /**
@@ -189,7 +212,7 @@ public abstract class Repository {
      */
     protected void initCache() throws EBaseException {
 
-        if (idGenerator == RANDOM) {
+        if (idGenerator == IDGenerator.RANDOM) {
             return;
         }
 
@@ -251,10 +274,10 @@ public abstract class Repository {
 
         BigInteger serial = mLastSerialNo.add(BigInteger.ONE);
 
-        if (mMaxSerialNo != null && serial.compareTo(mMaxSerialNo) > 0)
+        if (mMaxSerialNo != null && serial.compareTo(mMaxSerialNo) > 0) {
             return hasNextRange() ? mNextMinSerialNo : null;
-        else
-            return serial;
+        }
+        return serial;
     }
 
     /**
@@ -271,7 +294,7 @@ public abstract class Repository {
         initCache();
 
         if (num.compareTo(mSerialNo) <= 0) {
-            throw new EDBException(CMS.getUserMessage("CMS_DBS_SETBACK_SERIAL",
+            throw new DBException(CMS.getUserMessage("CMS_DBS_SETBACK_SERIAL",
                     mSerialNo.toString(16)));
         }
         // write the config parameter. It's needed in case the serialNum gap
@@ -291,7 +314,7 @@ public abstract class Repository {
     public synchronized BigInteger getNextSerialNumber() throws
             EBaseException {
 
-        if (idGenerator == RANDOM) {
+        if (idGenerator == IDGenerator.RANDOM) {
 
             logger.debug("Repository: Generating random serial number");
 
@@ -299,7 +322,7 @@ public abstract class Repository {
             // The following BigInteger constructor will
             // always create a non-negative number.
             BigInteger id = new BigInteger(idLength, secureRandom);
-            logger.info("Repository: id: 0x" + id.toString(16));
+            logger.debug("Repository: - id: 0x" + id.toString(16));
 
             return id;
         }
@@ -349,13 +372,11 @@ public abstract class Repository {
      * calling checkRange(), in case checkRange switched the range and the
      * new range is not adjacent to the current range.
      *
-     * @exception EDBException thrown when range switch is needed
+     * @exception DBException thrown when range switch is needed
      *                           but next range is not allocated
      */
     protected void checkRange() throws EBaseException
     {
-        CMSEngine engine = CMS.getCMSEngine();
-
         // check if we have reached the end of the range
         // if so, move to next range
 
@@ -372,17 +393,18 @@ public abstract class Repository {
             if (dbSubsystem.getEnableSerialMgmt()) {
                 logger.debug("Reached the end of the range.  Attempting to move to next range");
                 if (!hasNextRange()) {
-                    if (rangeLength != null && mCounter.compareTo(rangeLength) < 0) {
-                        return;
-                    } else {
-                        throw new EDBException(CMS.getUserMessage("CMS_DBS_LIMIT_REACHED",
-                                                                  mLastSerialNo.toString()));
+                    if (rangeLength == null || mCounter.compareTo(rangeLength) >= 0) {
+                        String latest = mRadix == HEX ? "0x" + mMaxSerialNo.toString(HEX) : mMaxSerialNo.toString();
+                        throw new DBException(CMS.getUserMessage("CMS_DBS_LIMIT_REACHED",
+                                                                  latest));
                     }
+                    return;
                 }
                 switchToNextRange();
             } else {
-                throw new EDBException(CMS.getUserMessage("CMS_DBS_LIMIT_REACHED",
-                        mLastSerialNo.toString()));
+                String latest = mRadix == HEX ? "0x" + mMaxSerialNo.toString(HEX) : mMaxSerialNo.toString();
+                throw new DBException(CMS.getUserMessage("CMS_DBS_LIMIT_REACHED",
+                        latest));
             }
         }
     }
@@ -399,82 +421,31 @@ public abstract class Repository {
      *
      * @exception EBaseException failed to set
      */
-    public void setMinSerialConfig() throws EBaseException {
 
-        CMSEngine engine = CMS.getCMSEngine();
-        EngineConfig cs = engine.getConfig();
-        DatabaseConfig dbConfig = dbSubsystem.getDBConfigStore();
-
-        String serial = mMinSerialNo.toString(mRadix);
-        logger.debug("Repository: Setting min serial number: " + serial);
-
-        dbConfig.putString(minSerialName, serial);
-        cs.commit(false);
-    }
+    public abstract void setMinSerialConfig() throws EBaseException;
 
     /**
      * Sets maximum serial number limit in config file
      *
      * @exception EBaseException failed to set
      */
-    public void setMaxSerialConfig() throws EBaseException {
 
-        CMSEngine engine = CMS.getCMSEngine();
-        EngineConfig cs = engine.getConfig();
-        DatabaseConfig dbConfig = dbSubsystem.getDBConfigStore();
-
-        String serial = mMaxSerialNo.toString(mRadix);
-        logger.debug("Repository: Setting max serial number: " + serial);
-
-        dbConfig.putString(maxSerialName, serial);
-        cs.commit(false);
-    }
+    public abstract void setMaxSerialConfig() throws EBaseException;
 
     /**
      * Sets minimum serial number limit for next range in config file
      *
      * @exception EBaseException failed to set
      */
-    public void setNextMinSerialConfig() throws EBaseException {
 
-        CMSEngine engine = CMS.getCMSEngine();
-        EngineConfig cs = engine.getConfig();
-        DatabaseConfig dbConfig = dbSubsystem.getDBConfigStore();
-
-        if (mNextMinSerialNo == null) {
-            logger.debug("Repository: Removing next min number");
-            dbConfig.remove(nextMinSerialName);
-        } else {
-            String serial = mNextMinSerialNo.toString(mRadix);
-            logger.debug("Repository: Setting next min number: " + serial);
-            dbConfig.putString(nextMinSerialName, serial);
-        }
-
-        cs.commit(false);
-    }
+    public abstract void setNextMinSerialConfig() throws EBaseException;
 
     /**
      * Sets maximum serial number limit for next range in config file
      *
      * @exception EBaseException failed to set
      */
-    public void setNextMaxSerialConfig() throws EBaseException {
-
-        CMSEngine engine = CMS.getCMSEngine();
-        EngineConfig cs = engine.getConfig();
-        DatabaseConfig dbConfig = dbSubsystem.getDBConfigStore();
-
-        if (mNextMaxSerialNo == null) {
-            logger.debug("Repository: Removing next max number");
-            dbConfig.remove(nextMaxSerialName);
-        } else {
-            String serial = mNextMaxSerialNo.toString(mRadix);
-            logger.debug("Repository: Setting next max number: " + serial);
-            dbConfig.putString(nextMaxSerialName, serial);
-        }
-
-        cs.commit(false);
-    }
+    public abstract void setNextMaxSerialConfig() throws EBaseException;
 
     /**
      * Switch to the next range and persist the changes.
@@ -493,6 +464,14 @@ public abstract class Repository {
         setMaxSerialConfig();
         setNextMinSerialConfig();
         setNextMaxSerialConfig();
+
+        EngineConfig cs = engine.getConfig();
+        cs.commit(false);
+    }
+
+    public String getNextRangeDN() {
+        // store nextRange in repository subtree for SSNv1
+        return mBaseDN;
     }
 
     /**
@@ -504,7 +483,6 @@ public abstract class Repository {
      */
     public String getNextRange() throws EBaseException {
 
-        CMSEngine engine = CMS.getCMSEngine();
         EngineConfig cs = engine.getConfig();
 
         LDAPSession session = (LDAPSession) dbSubsystem.createSession();
@@ -512,21 +490,30 @@ public abstract class Repository {
         try {
             LDAPConnection conn = session.getConnection();
 
-            logger.info("Repository: Reading entry " + mBaseDN);
-            LDAPEntry entry = conn.read(mBaseDN);
+            String nextRangeDN = getNextRangeDN();
+            logger.info("Repository: Reading next range from " + nextRangeDN);
+            LDAPEntry entry = conn.read(nextRangeDN);
 
             LDAPAttribute attr = entry.getAttribute(DBSubsystem.PROP_NEXT_RANGE);
             if (attr == null) {
-                throw new Exception("Missing attribute" + DBSubsystem.PROP_NEXT_RANGE);
+                throw new Exception("Missing attribute " + DBSubsystem.PROP_NEXT_RANGE);
             }
 
             String nextRange = attr.getStringValues().nextElement();
+
+            // parse nextRange as decimal
             BigInteger nextRangeNo = new BigInteger(nextRange);
+
             BigInteger newNextRangeNo = nextRangeNo.add(mIncrementNo);
+
+            // generate new nextRange in decimal
             String newNextRange = newNextRangeNo.toString();
+
+            // generate endRange in decimal
             String endRange = newNextRangeNo.subtract(BigInteger.ONE).toString();
 
-            logger.info("Repository: Updating " + DBSubsystem.PROP_NEXT_RANGE + " from " + nextRange + " to " + newNextRange);
+            logger.info("Repository: Updating next range in " + nextRangeDN);
+            logger.info("Repository: - " + DBSubsystem.PROP_NEXT_RANGE + ": " + nextRange + " -> " + newNextRange);
 
             // To make sure attrNextRange always increments, first delete the current value and then increment.
             // Two operations in the same transaction
@@ -537,16 +524,20 @@ public abstract class Repository {
                     new LDAPModification(LDAPModification.ADD, attrNextRange)
             };
 
-            logger.info("Repository: Modifying entry " + mBaseDN);
-            conn.modify(mBaseDN, mods);
+            conn.modify(nextRangeDN, mods);
 
             // Add new range object
 
             LDAPAttributeSet attrs = new LDAPAttributeSet();
             attrs.add(new LDAPAttribute("objectClass", "top"));
             attrs.add(new LDAPAttribute("objectClass", "pkiRange"));
+
+            // store beginRange as decimal
             attrs.add(new LDAPAttribute("beginRange", nextRange));
+
+            // store endRange as decimal
             attrs.add(new LDAPAttribute("endRange", endRange));
+
             attrs.add(new LDAPAttribute("cn", nextRange));
             attrs.add(new LDAPAttribute("host", cs.getHostname()));
             attrs.add(new LDAPAttribute("securePort", engine.getEESSLPort()));
@@ -582,7 +573,6 @@ public abstract class Repository {
             return false;
         }
 
-        CMSEngine engine = CMS.getCMSEngine();
         EngineConfig cs = engine.getConfig();
 
         LDAPSession session = (LDAPSession) dbSubsystem.createSession();
@@ -593,9 +583,11 @@ public abstract class Repository {
 
             logger.info("Repository: Searching for conflicting entries");
 
+            String minSerial = idGenerator == IDGenerator.LEGACY_2 ?
+                    mMinSerialNo.toString() : mMinSerialNo.toString(mRadix);
             String filter = "(&(nsds5ReplConflict=*)(objectClass=pkiRange)(host= " +
                     cs.getHostname() + ")(SecurePort=" + engine.getEESSLPort() +
-                    ")(beginRange=" + mMinSerialNo.toString(mRadix) + "))";
+                    ")(beginRange=" + minSerial + "))";
 
             LDAPSearchResults results = conn.search(rangeDN, LDAPv3.SCOPE_SUB, filter, null, false);
 
@@ -630,7 +622,7 @@ public abstract class Repository {
      */
     public void checkRanges() throws EBaseException {
 
-        if (idGenerator == RANDOM) {
+        if (idGenerator == IDGenerator.RANDOM) {
             return;
         }
 
@@ -639,7 +631,6 @@ public abstract class Repository {
             return;
         }
 
-        CMSEngine engine = CMS.getCMSEngine();
         if (engine.getEESSLPort() == null) {
             logger.warn("Repository: Server not completely started.  Returning ..");
             return;
@@ -669,8 +660,13 @@ public abstract class Repository {
             logger.debug("Repository: Requesting next range");
             String nextRange = getNextRange();
             logger.debug("Repository: next range: " + nextRange);
-
-            mNextMinSerialNo = new BigInteger(nextRange, mRadix);
+            if (idGenerator == IDGenerator.LEGACY_2) {
+                mNextMinSerialNo = new BigInteger(nextRange);
+            } else {
+                // nextRange is read as decimal in other places and with radix (hex default) here making
+                // its value inconsistent
+                mNextMinSerialNo = new BigInteger(nextRange, mRadix);
+            }
             if (mNextMinSerialNo == null) {
                 logger.debug("Repository: Next range not available");
             } else {
@@ -680,6 +676,9 @@ public abstract class Repository {
 
                 setNextMinSerialConfig();
                 setNextMaxSerialConfig();
+
+                EngineConfig cs = engine.getConfig();
+                cs.commit(false);
             }
         }
 
@@ -693,6 +692,9 @@ public abstract class Repository {
 
                 setNextMinSerialConfig();
                 setNextMaxSerialConfig();
+
+                EngineConfig cs = engine.getConfig();
+                cs.commit(false);
             }
         }
     }

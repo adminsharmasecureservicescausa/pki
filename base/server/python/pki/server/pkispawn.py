@@ -32,10 +32,8 @@ import traceback
 
 import pki
 import pki.server
-import pki.server.instance
 
 from pki.server.deployment import pkiconfig as config
-from pki.server.deployment import pkimanifest as manifest
 from pki.server.deployment.pkiparser import PKIConfigParser
 from pki.server.deployment import pkilogging
 from pki.server.deployment import pkimessages as log
@@ -55,22 +53,23 @@ def interrupt_handler(event, frame):
 
 def verify_ds_configuration():
     try:
-        deployer.ds_init()
-        deployer.ds_connect()
-        deployer.ds_bind()
-        deployer.ds_search()
+        ds_url = deployer.get_ds_url()
+        ds_connection = deployer.ds_connect(ds_url)
+        deployer.ds_bind(ds_connection)
+        deployer.ds_search(ds_connection)
     finally:
-        deployer.ds_close()
+        deployer.ds_close(ds_connection)
 
 
 def base_dn_exists():
     try:
-        deployer.ds_connect()
-        deployer.ds_bind()
-        deployer.ds_search()
+        ds_url = deployer.get_ds_url()
+        ds_connection = deployer.ds_connect(ds_url)
+        deployer.ds_bind(ds_connection)
+        deployer.ds_search(ds_connection)
 
         try:
-            results = deployer.ds_search(deployer.mdict['pki_ds_base_dn'])
+            results = deployer.ds_search(ds_connection, deployer.mdict['pki_ds_base_dn'])
 
             if results is None or len(results) == 0:
                 return False
@@ -79,7 +78,7 @@ def base_dn_exists():
             return False
 
     finally:
-        deployer.ds_close()
+        deployer.ds_close(ds_connection)
 
     return True
 
@@ -98,6 +97,18 @@ def main(argv):
         'PKI Instance Installation and Configuration',
         log.PKISPAWN_EPILOG,
         deployer=deployer)
+
+    parser.optional.add_argument(
+        '--conf',
+        dest='conf_dir',
+        action='store',
+        help='Config folder')
+
+    parser.optional.add_argument(
+        '--logs',
+        dest='logs_dir',
+        action='store',
+        help='Logs folder')
 
     parser.optional.add_argument(
         '-f',
@@ -149,15 +160,12 @@ def main(argv):
 
     args = parser.process_command_line_arguments()
 
-    config.default_deployment_cfg = \
-        config.PKI_DEPLOYMENT_DEFAULT_CONFIGURATION_FILE
-
     # -f <user deployment config>
     if args.user_deployment_cfg is not None:
         config.user_deployment_cfg = str(
             args.user_deployment_cfg).strip('[\']')
 
-    parser.validate()
+    parser.validate(config.user_deployment_cfg)
 
     # Currently the only logic in deployer's validation is the
     # hostname check; at some point this might need to be updated.
@@ -171,11 +179,7 @@ def main(argv):
         parser.indent = 0
         print(log.PKISPAWN_INTERACTIVE_INSTALLATION)
     else:
-        sanitize_user_deployment_cfg(config.user_deployment_cfg)
-
-    # Only run this program as "root".
-    if not os.geteuid() == 0:
-        sys.exit("'%s' must be run as root!" % argv[0])
+        validate_user_deployment_cfg(config.user_deployment_cfg)
 
     while True:
         # -s <subsystem>
@@ -183,13 +187,13 @@ def main(argv):
             interactive = True
             parser.indent = 0
 
-            deployer.subsystem_name = parser.read_text(
-                'Subsystem (CA/KRA/OCSP/TKS/TPS)',
-                options=['CA', 'KRA', 'OCSP', 'TKS', 'TPS'],
+            deployer.subsystem_type = parser.read_text(
+                'Subsystem (CA/KRA/OCSP/TKS/TPS/ACME/EST)',
+                options=['CA', 'KRA', 'OCSP', 'TKS', 'TPS', 'ACME', 'EST'],
                 default='CA', case_sensitive=False).upper()
             print()
         else:
-            deployer.subsystem_name = str(args.pki_subsystem).strip('[\']')
+            deployer.subsystem_type = str(args.pki_subsystem).strip('[\']')
 
         parser.init_config()
 
@@ -228,10 +232,10 @@ def main(argv):
             print()
 
             print("Administrator:")
-            parser.read_text('Username', deployer.subsystem_name, 'pki_admin_uid')
+            parser.read_text('Username', deployer.subsystem_type, 'pki_admin_uid')
 
             admin_password = parser.read_password(
-                'Password', deployer.subsystem_name, 'pki_admin_password',
+                'Password', deployer.subsystem_type, 'pki_admin_password',
                 verifyMessage='Verify password')
 
             deployer.set_property('pki_backup_password', admin_password)
@@ -251,13 +255,13 @@ def main(argv):
             if import_cert == 'y' or import_cert == 'yes':
                 deployer.set_property('pki_import_admin_cert', 'True')
                 parser.read_text('Import certificate from',
-                                 deployer.subsystem_name,
+                                 deployer.subsystem_type,
                                  'pki_admin_cert_file')
             else:
                 deployer.set_property('pki_import_admin_cert', 'False')
 
                 parser.read_text('Export certificate to',
-                                 deployer.subsystem_name,
+                                 deployer.subsystem_type,
                                  'pki_client_admin_cert')
 
             # if parser.mdict['pki_hsm_enable'] == 'True':
@@ -290,7 +294,7 @@ def main(argv):
             print("Directory Server:")
             while True:
                 parser.read_text('Hostname',
-                                 deployer.subsystem_name,
+                                 deployer.subsystem_type,
                                  'pki_ds_hostname')
 
                 if parser.mdict['pki_ds_secure_connection'] == 'True':
@@ -313,7 +317,7 @@ def main(argv):
                     deployer.set_property('pki_ds_secure_connection', 'True')
                     # Prompt for secure 'ldaps' port
                     parser.read_text('Secure LDAPS Port',
-                                     deployer.subsystem_name,
+                                     deployer.subsystem_type,
                                      'pki_ds_ldaps_port')
                     # Specify complete path to a directory server
                     # CA certificate pem file
@@ -323,14 +327,14 @@ def main(argv):
                     deployer.set_property('pki_ds_secure_connection_ca_pem_file', pem_file)
                 else:
                     parser.read_text('LDAP Port',
-                                     deployer.subsystem_name,
+                                     deployer.subsystem_type,
                                      'pki_ds_ldap_port')
 
                 parser.read_text('Bind DN',
-                                 deployer.subsystem_name,
+                                 deployer.subsystem_type,
                                  'pki_ds_bind_dn')
                 parser.read_password('Password',
-                                     deployer.subsystem_name,
+                                     deployer.subsystem_type,
                                      'pki_ds_password')
 
                 try:
@@ -341,11 +345,10 @@ def main(argv):
 
                     # Force deployer to re-initialize the DS connection string
                     # next time, as we're in interactive mode here.
-                    deployer.ds_url = None
                     continue
 
                 parser.read_text('Base DN',
-                                 deployer.subsystem_name,
+                                 deployer.subsystem_type,
                                  'pki_ds_base_dn')
                 try:
                     if not base_dn_exists():
@@ -371,42 +374,44 @@ def main(argv):
 
             print("Security Domain:")
 
-            if deployer.subsystem_name == "CA":
+            if deployer.subsystem_type == "CA":
                 parser.read_text('Name',
-                                 deployer.subsystem_name,
+                                 deployer.subsystem_type,
                                  'pki_security_domain_name')
 
             else:
                 while True:
-                    ca_cert = os.path.join(deployer.mdict['pki_server_database_path'], "ca.crt")
+                    conf_dir = os.path.join(pki.server.PKIServer.CONFIG_DIR, instance_name)
+                    nssdb_dir = os.path.join(conf_dir, 'alias')
+                    ca_cert = os.path.join(nssdb_dir, "ca.crt")
                     if not os.path.exists(ca_cert):
                         parser.read_text('Security Domain CA Root Certificate',
-                                         deployer.subsystem_name,
+                                         deployer.subsystem_type,
                                          'pki_cert_chain_path')
 
                     parser.read_text('Hostname',
-                                     deployer.subsystem_name,
+                                     deployer.subsystem_type,
                                      'pki_security_domain_hostname')
 
                     parser.read_text('Secure HTTP port',
-                                     deployer.subsystem_name,
+                                     deployer.subsystem_type,
                                      'pki_security_domain_https_port')
 
                     try:
                         deployer.sd_connect()
-                        info = deployer.get_domain_info()
-                        parser.print_text('Name: ' + info.id)
-                        deployer.set_property('pki_security_domain_name', info.id)
+                        deployer.domain_info = deployer.get_domain_info()
+                        parser.print_text('Name: ' + deployer.domain_info.id)
+                        deployer.set_property('pki_security_domain_name', deployer.domain_info.id)
                         break
                     except pki.RETRYABLE_EXCEPTIONS as e:
                         parser.print_text('ERROR: ' + str(e))
 
                 while True:
                     parser.read_text('Username',
-                                     deployer.subsystem_name,
+                                     deployer.subsystem_type,
                                      'pki_security_domain_user')
                     parser.read_password('Password',
-                                         deployer.subsystem_name,
+                                         deployer.subsystem_type,
                                          'pki_security_domain_password')
 
                     try:
@@ -418,12 +423,12 @@ def main(argv):
 
             print()
 
-            if deployer.subsystem_name == "TPS":
+            if deployer.subsystem_type == "TPS":
                 print("External Servers:")
 
                 while True:
                     parser.read_text('CA URL',
-                                     deployer.subsystem_name,
+                                     deployer.subsystem_type,
                                      'pki_ca_uri')
                     try:
                         status = parser.get_server_status('ca', 'pki_ca_uri')
@@ -435,7 +440,7 @@ def main(argv):
 
                 while True:
                     parser.read_text('TKS URL',
-                                     deployer.subsystem_name,
+                                     deployer.subsystem_type,
                                      'pki_tks_uri')
                     try:
                         status = parser.get_server_status('tks', 'pki_tks_uri')
@@ -455,7 +460,7 @@ def main(argv):
                         deployer.set_property('pki_enable_server_side_keygen', 'True')
 
                         parser.read_text('KRA URL',
-                                         deployer.subsystem_name,
+                                         deployer.subsystem_type,
                                          'pki_kra_uri')
                         try:
                             status = parser.get_server_status(
@@ -475,17 +480,17 @@ def main(argv):
 
                 while True:
                     parser.read_text('Hostname',
-                                     deployer.subsystem_name,
+                                     deployer.subsystem_type,
                                      'pki_authdb_hostname')
                     parser.read_text('Port',
-                                     deployer.subsystem_name,
+                                     deployer.subsystem_type,
                                      'pki_authdb_port')
                     basedn = parser.read_text('Base DN', allow_empty=False)
                     deployer.set_property('pki_authdb_basedn', basedn)
 
                     try:
-                        parser.authdb_connect()
-                        if parser.authdb_base_dn_exists():
+                        authdb_url = deployer.get_authdb_url()
+                        if deployer.authdb_base_dn_exists(authdb_url):
                             break
                         else:
                             parser.print_text('ERROR: base DN does not exist')
@@ -514,18 +519,12 @@ def main(argv):
         else:
             break
 
-    if not os.path.exists(config.PKI_DEPLOYMENT_SOURCE_ROOT +
-                          "/" + deployer.subsystem_name.lower()):
-        print("ERROR:  " + log.PKI_SUBSYSTEM_NOT_INSTALLED_1 %
-              deployer.subsystem_name.lower())
-        sys.exit(1)
-
     if args.pki_verbosity > 1:
         logger.warning('The -%s option has been deprecated. Use --debug instead.',
                        'v' * args.pki_verbosity)
 
     # Read the specified PKI configuration file.
-    rv = parser.read_pki_configuration_file()
+    rv = parser.read_pki_configuration_file(config.user_deployment_cfg)
     if rv != 0:
         sys.exit(1)
 
@@ -545,55 +544,61 @@ def main(argv):
             deployer.set_property(name, value)
 
     create_master_dictionary(parser)
+    deployer.with_maven_deps = args.with_maven_deps
     deployer.init()
 
-    instance = pki.server.instance.PKIInstance(
-        deployer.mdict['pki_instance_name'],
-        user=deployer.mdict['pki_user'],
-        group=deployer.mdict['pki_group'])
+    instance_name = deployer.mdict['pki_instance_name']
+    deployer.instance = pki.server.PKIServerFactory.create(instance_name)
+    deployer.instance.user = deployer.mdict['pki_user']
+    deployer.instance.group = deployer.mdict['pki_group']
+
+    if args.conf_dir:
+        # Use --conf <dir> if specified.
+        conf_dir = args.conf_dir
+
+    else:
+        # Otherwise, use pki_instance_configuration_path param (default: None).
+        # This param is used by IPA to support containers. See:
+        # https://github.com/freeipa/freeipa/blob/master/install/share/ipaca_default.ini
+        conf_dir = deployer.mdict.get('pki_instance_configuration_path')
+
+    if conf_dir:
+        # If conf_dir is specified, the config files will be stored in the
+        # specified folder, and the <instance>/conf will link to that folder.
+        # Otherwise, config files will be stored in <instance>/conf directly.
+        deployer.instance.actual_conf_dir = conf_dir
+
+    if args.logs_dir:
+        deployer.instance.actual_logs_dir = args.logs_dir
+
+    deployer.instance.load()
 
     if args.log_file:
         print('Installation log: %s' % args.log_file)
 
     if args.log_file:
-        pkilogging.enable_pki_logger(args.log_file)
+        deployer.init_logger(args.log_file)
 
     if not interactive and \
             not config.str2bool(parser.mdict['pki_skip_configuration']):
-        check_ds()
-        check_security_domain()
+        if config.str2bool(parser.mdict['pki_ds_setup']):
+            check_ds()
+        if config.str2bool(parser.mdict['pki_security_domain_setup']):
+            check_security_domain()
 
     if args.precheck:
         print('pre-checks completed successfully.')
         sys.exit(0)
 
-    print("Installing " + deployer.subsystem_name + " into " +
-          parser.mdict['pki_instance_path'] + ".")
-
-    # Process the various "scriptlets" to create the specified PKI subsystem.
-    pki_subsystem_scriptlets = parser.mdict['spawn_scriplets'].split()
-
-    logger.debug('Installing Maven dependencies: %s', args.with_maven_deps)
-    deployer.with_maven_deps = args.with_maven_deps
-
     try:
-        for scriptlet_name in pki_subsystem_scriptlets:
-
-            scriptlet_module = __import__(
-                "pki.server.deployment.scriptlets." + scriptlet_name,
-                fromlist=[scriptlet_name])
-
-            scriptlet = scriptlet_module.PkiScriptlet()
-            scriptlet.deployer = deployer
-            scriptlet.instance = instance
-            scriptlet.spawn(deployer)
+        deployer.spawn()
 
     except subprocess.CalledProcessError as e:
         log_error_details()
         print()
         print("Installation failed: Command failed: %s" % ' '.join(e.cmd))
         if e.output:
-            print(e.output)
+            print(e.output.decode('UTF-8'))
 
         if args.log_file:
             print()
@@ -613,9 +618,20 @@ def main(argv):
             print(r.text)
 
         print()
-        print('Please check the %s logs in %s.' %
-              (deployer.subsystem_name, deployer.mdict['pki_subsystem_log_path']))
 
+        subsystem_logs_dir = os.path.join(
+            deployer.instance.logs_dir,
+            deployer.mdict['pki_subsystem_type'])
+
+        print('Please check the %s logs in %s.' %
+              (deployer.subsystem_type, subsystem_logs_dir))
+
+        sys.exit(1)
+
+    except pki.cli.CLIException as e:
+        print()
+        print('Installation failed: %s' % str(e))
+        print()
         sys.exit(1)
 
     except Exception as e:  # pylint: disable=broad-except
@@ -625,36 +641,12 @@ def main(argv):
         print()
         sys.exit(1)
 
-    # ALWAYS archive configuration file and manifest file
+    if config.str2bool(deployer.mdict['pki_registry_enable']):
 
-    logger.info(
-        log.PKI_ARCHIVE_CONFIG_MESSAGE_1,
-        deployer.mdict['pki_user_deployment_cfg_spawn_archive'])
-
-    # For debugging/auditing purposes, save a timestamped copy of
-    # this configuration file in the subsystem archive
-    deployer.file.copy(
-        deployer.mdict['pki_user_deployment_cfg_replica'],
-        deployer.mdict['pki_user_deployment_cfg_spawn_archive'])
-
-    logger.info(
-        log.PKI_ARCHIVE_MANIFEST_MESSAGE_1,
-        deployer.mdict['pki_manifest_spawn_archive'])
-
-    # for record in manifest.database:
-    #     print tuple(record)
-
-    manifest_file = manifest.File(deployer.manifest_db)
-    manifest_file.register(deployer.mdict['pki_manifest'])
-    manifest_file.write()
-
-    deployer.file.modify(deployer.mdict['pki_manifest'], silent=True)
-
-    # Also, for debugging/auditing purposes, save a timestamped copy of
-    # this installation manifest file
-    deployer.file.copy(
-        deployer.mdict['pki_manifest'],
-        deployer.mdict['pki_manifest_spawn_archive'])
+        # Store user config and installation manifest into
+        # /etc/sysconfig/pki/tomcat/<instance>/<subsystem>
+        deployer.store_config()
+        deployer.store_manifest()
 
     external = deployer.configuration_file.external
     standalone = deployer.configuration_file.standalone
@@ -662,66 +654,60 @@ def main(argv):
     skip_configuration = deployer.configuration_file.skip_configuration
 
     if skip_configuration:
-        print_skip_configuration_information(parser.mdict)
+        print_skip_configuration_information(parser.mdict, deployer.instance)
 
     elif (external or standalone) and step_one:
-        if deployer.subsystem_name == 'CA':
-            print_external_ca_step_one_information(parser.mdict)
+        if deployer.subsystem_type == 'CA':
+            print_external_ca_step_one_information(parser.mdict, deployer.instance)
 
-        elif deployer.subsystem_name == 'KRA':
-            print_kra_step_one_information(parser.mdict)
+        elif deployer.subsystem_type == 'KRA':
+            print_kra_step_one_information(parser.mdict, deployer.instance)
 
-        elif deployer.subsystem_name == 'OCSP':
-            print_ocsp_step_one_information(parser.mdict)
+        elif deployer.subsystem_type == 'OCSP':
+            print_ocsp_step_one_information(parser.mdict, deployer.instance)
 
-        elif deployer.subsystem_name == 'TKS':
-            print_tks_step_one_information(parser.mdict)
+        elif deployer.subsystem_type == 'TKS':
+            print_tks_step_one_information(parser.mdict, deployer.instance)
 
-        elif deployer.subsystem_name == 'TPS':
-            print_tps_step_one_information(parser.mdict)
+        elif deployer.subsystem_type == 'TPS':
+            print_tps_step_one_information(parser.mdict, deployer.instance)
+
+    elif deployer.subsystem_type == 'ACME':
+        print_acme_install_information()
+
+    elif deployer.subsystem_type == 'EST':
+        print_est_install_information()
 
     else:
-        print_final_install_information(parser.mdict)
+        print_final_install_information(parser.mdict, deployer.instance)
 
 
-def sanitize_user_deployment_cfg(cfg):
+def validate_user_deployment_cfg(user_deployment_cfg):
+    '''
+    Validate section headings in user configuration file.
+    '''
 
-    # Correct any section headings in the user's configuration file
-    for line in fileinput.FileInput(cfg, inplace=1):
-        # Remove extraneous leading and trailing whitespace from all lines
+    for line in fileinput.FileInput(user_deployment_cfg):
         line = line.strip()
-        # Normalize section headings to match '/usr/share/pki/server/etc/default.cfg'
-        if line.startswith("["):
-            if line.upper().startswith("[DEFAULT"):
-                line = "[DEFAULT]"
-            elif line.upper().startswith("[TOMCAT"):
-                line = "[Tomcat]"
-            elif line.upper().startswith("[CA"):
-                line = "[CA]"
-            elif line.upper().startswith("[KRA"):
-                line = "[KRA]"
-            elif line.upper().startswith("[OCSP"):
-                line = "[OCSP]"
-            elif line.upper().startswith("[RA"):
-                line = "[RA]"
-            elif line.upper().startswith("[TKS"):
-                line = "[TKS]"
-            elif line.upper().startswith("[TPS"):
-                line = "[TPS]"
-            else:
-                # Notify user of the existence of an invalid section heading
-                sys.stderr.write("'%s' contains an invalid section "
-                                 "heading called '%s'!\n" % (cfg, line))
-        print(line)
+        if not line.startswith('['):
+            continue
+        if line not in [
+                '[DEFAULT]',
+                '[Tomcat]',
+                '[CA]',
+                '[KRA]',
+                '[OCSP]',
+                '[TKS]',
+                '[TPS]',
+                '[ACME]',
+                '[EST]']:
+            raise Exception('Invalid deployment configuration section: %s' % line)
 
 
 def create_master_dictionary(parser):
 
-    # Read in the PKI slots configuration file.
-    parser.compose_pki_slots_dictionary()
-
     # Combine the various sectional dictionaries into a PKI master dictionary
-    parser.compose_pki_master_dictionary()
+    parser.compose_pki_master_dictionary(config.user_deployment_cfg)
 
     logger.debug(log.PKI_DICTIONARY_MASTER)
     logger.debug(pkilogging.log_format(parser.mdict))
@@ -742,10 +728,10 @@ def check_security_domain():
 
         deployer.sd_connect()
 
-        info = deployer.get_domain_info()
-        deployer.set_property('pki_security_domain_name', info.id)
+        deployer.domain_info = deployer.get_domain_info()
+        deployer.set_property('pki_security_domain_name', deployer.domain_info.id)
 
-        logger.info('Logging into security domain %s', info.id)
+        logger.info('Logging into security domain %s', deployer.domain_info.id)
 
         deployer.sd_login()
 
@@ -769,8 +755,8 @@ def check_ds():
                 print('ERROR:  Base DN already exists.')
                 sys.exit(1)
 
-    except ldap.LDAPError:
-        logger.error('Unable to access LDAP server: %s', deployer.ds_url)
+    except ldap.LDAPError as e:
+        logger.error(str(e))
         raise
 
 
@@ -778,16 +764,16 @@ def set_port(parser, tag, prompt, existing_data):
     if tag in existing_data:
         deployer.set_property(tag, existing_data[tag])
     else:
-        parser.read_text(prompt, deployer.subsystem_name, tag)
+        parser.read_text(prompt, deployer.subsystem_type, tag)
 
 
-def print_external_ca_step_one_information(mdict):
+def print_external_ca_step_one_information(mdict, instance):
 
     print(log.PKI_SPAWN_INFORMATION_HEADER)
     print("      The %s subsystem of the '%s' instance is still incomplete." %
-          (deployer.subsystem_name, mdict['pki_instance_name']))
+          (deployer.subsystem_type, instance.name))
     print()
-    print("      NSS database: %s" % mdict['pki_server_database_path'])
+    print("      NSS database: %s" % instance.nssdb_dir)
     print()
 
     signing_csr = mdict['pki_ca_signing_csr_path']
@@ -802,13 +788,13 @@ def print_external_ca_step_one_information(mdict):
     print(log.PKI_SPAWN_INFORMATION_FOOTER)
 
 
-def print_kra_step_one_information(mdict):
+def print_kra_step_one_information(mdict, instance):
 
     print(log.PKI_SPAWN_INFORMATION_HEADER)
     print("      The %s subsystem of the '%s' instance is still incomplete." %
-          (deployer.subsystem_name, mdict['pki_instance_name']))
+          (deployer.subsystem_type, instance.name))
     print()
-    print("      NSS database: %s" % mdict['pki_server_database_path'])
+    print("      NSS database: %s" % instance.nssdb_dir)
     print()
 
     storage_csr = mdict['pki_storage_csr_path']
@@ -841,13 +827,13 @@ def print_kra_step_one_information(mdict):
     print(log.PKI_SPAWN_INFORMATION_FOOTER)
 
 
-def print_ocsp_step_one_information(mdict):
+def print_ocsp_step_one_information(mdict, instance):
 
     print(log.PKI_SPAWN_INFORMATION_HEADER)
     print("      The %s subsystem of the '%s' instance is still incomplete." %
-          (deployer.subsystem_name, mdict['pki_instance_name']))
+          (deployer.subsystem_type, instance.name))
     print()
-    print("      NSS database: %s" % mdict['pki_server_database_path'])
+    print("      NSS database: %s" % instance.nssdb_dir)
     print()
 
     signing_csr = mdict['pki_ocsp_signing_csr_path']
@@ -876,13 +862,13 @@ def print_ocsp_step_one_information(mdict):
     print(log.PKI_SPAWN_INFORMATION_FOOTER)
 
 
-def print_tks_step_one_information(mdict):
+def print_tks_step_one_information(mdict, instance):
 
     print(log.PKI_SPAWN_INFORMATION_HEADER)
     print("      The %s subsystem of the '%s' instance is still incomplete." %
-          (deployer.subsystem_name, mdict['pki_instance_name']))
+          (deployer.subsystem_type, instance.name))
     print()
-    print("      NSS database: %s" % mdict['pki_server_database_path'])
+    print("      NSS database: %s" % instance.nssdb_dir)
     print()
 
     subsystem_csr = mdict['pki_subsystem_csr_path']
@@ -908,13 +894,13 @@ def print_tks_step_one_information(mdict):
     print(log.PKI_SPAWN_INFORMATION_FOOTER)
 
 
-def print_tps_step_one_information(mdict):
+def print_tps_step_one_information(mdict, instance):
 
     print(log.PKI_SPAWN_INFORMATION_HEADER)
     print("      The %s subsystem of the '%s' instance is still incomplete." %
-          (deployer.subsystem_name, mdict['pki_instance_name']))
+          (deployer.subsystem_type, instance.name))
     print()
-    print("      NSS database: %s" % mdict['pki_server_database_path'])
+    print("      NSS database: %s" % instance.nssdb_dir)
     print()
 
     subsystem_csr = mdict['pki_subsystem_csr_path']
@@ -940,18 +926,21 @@ def print_tps_step_one_information(mdict):
     print(log.PKI_SPAWN_INFORMATION_FOOTER)
 
 
-def print_skip_configuration_information(mdict):
+def print_skip_configuration_information(mdict, instance):
 
     print(log.PKI_SPAWN_INFORMATION_HEADER)
     print("      The %s subsystem of the '%s' instance\n"
           "      must still be configured!" %
-          (deployer.subsystem_name, mdict['pki_instance_name']))
-    print(log.PKI_CHECK_STATUS_MESSAGE % mdict['pki_instance_name'])
-    print(log.PKI_INSTANCE_RESTART_MESSAGE % mdict['pki_instance_name'])
+          (deployer.subsystem_type, instance.name))
 
+    if config.str2bool(mdict['pki_systemd_service_create']):
+        print(log.PKI_CHECK_STATUS_MESSAGE % instance.name)
+        print(log.PKI_INSTANCE_RESTART_MESSAGE % instance.name)
+
+    print()
     print(log.PKI_ACCESS_URL % (mdict['pki_hostname'],
                                 mdict['pki_https_port'],
-                                deployer.subsystem_name.lower()))
+                                deployer.subsystem_type.lower()))
     if not config.str2bool(mdict['pki_enable_on_system_boot']):
         print(log.PKI_SYSTEM_BOOT_STATUS_MESSAGE % "disabled")
     else:
@@ -959,46 +948,72 @@ def print_skip_configuration_information(mdict):
     print(log.PKI_SPAWN_INFORMATION_FOOTER)
 
 
-def print_final_install_information(mdict):
+def print_acme_install_information():
 
     print(log.PKI_SPAWN_INFORMATION_HEADER)
-    print("      Administrator's username:             %s" %
-          mdict['pki_admin_uid'])
 
-    if os.path.isfile(mdict['pki_client_admin_cert_p12']):
-        print("      Administrator's PKCS #12 file:\n            %s" %
-              mdict['pki_client_admin_cert_p12'])
+    print(log.PKI_ACCESS_URL % (deployer.mdict['pki_hostname'],
+                                deployer.mdict['pki_https_port'],
+                                deployer.subsystem_type.lower()))
 
-    if not config.str2bool(mdict['pki_client_database_purge']) and \
-            not config.str2bool(mdict['pki_clone']):
-        print()
-        print("      Administrator's certificate nickname:\n            %s"
-              % mdict['pki_admin_nickname'])
-        print("      Administrator's certificate database:\n            %s"
-              % mdict['pki_client_database_dir'])
+    print(log.PKI_SPAWN_INFORMATION_FOOTER)
+
+
+def print_est_install_information():
+
+    print(log.PKI_SPAWN_INFORMATION_HEADER)
+
+    print(log.PKI_ACCESS_URL % (deployer.mdict['pki_hostname'],
+                                deployer.mdict['pki_https_port'],
+                                '.well-known/%s' % deployer.subsystem_type.lower()))
+    print(log.PKI_SPAWN_INFORMATION_FOOTER)
+
+
+def print_final_install_information(mdict, instance):
+
+    print(log.PKI_SPAWN_INFORMATION_HEADER)
+
+    if config.str2bool(deployer.mdict['pki_admin_setup']):
+
+        print("      Administrator's username:             %s" %
+              mdict['pki_admin_uid'])
+
+        if os.path.isfile(mdict['pki_client_admin_cert_p12']):
+            print("      Administrator's PKCS #12 file:\n            %s" %
+                  mdict['pki_client_admin_cert_p12'])
+
+        if not config.str2bool(mdict['pki_client_database_purge']) and \
+                not config.str2bool(mdict['pki_clone']):
+            print()
+            print("      Administrator's certificate nickname:\n            %s"
+                  % mdict['pki_admin_nickname'])
+            print("      Administrator's certificate database:\n            %s"
+                  % mdict['pki_client_database_dir'])
 
     if config.str2bool(mdict['pki_clone']):
         print()
         print("      This %s subsystem of the '%s' instance\n"
               "      is a clone." %
-              (deployer.subsystem_name, mdict['pki_instance_name']))
+              (deployer.subsystem_type, instance.name))
 
     if pki.FIPS.is_enabled():
         print()
         print("      This %s subsystem of the '%s' instance\n"
               "      has FIPS mode enabled on this operating system." %
-              (deployer.subsystem_name, mdict['pki_instance_name']))
+              (deployer.subsystem_type, instance.name))
         print()
         print("      REMINDER:  Don't forget to update the appropriate FIPS\n"
               "                 algorithms in server.xml in the '%s' instance."
-              % mdict['pki_instance_name'])
+              % instance.name)
 
-    print(log.PKI_CHECK_STATUS_MESSAGE % mdict['pki_instance_name'])
-    print(log.PKI_INSTANCE_RESTART_MESSAGE % mdict['pki_instance_name'])
+    if config.str2bool(mdict['pki_systemd_service_create']):
+        print(log.PKI_CHECK_STATUS_MESSAGE % instance.name)
+        print(log.PKI_INSTANCE_RESTART_MESSAGE % instance.name)
 
+    print()
     print(log.PKI_ACCESS_URL % (mdict['pki_hostname'],
                                 mdict['pki_https_port'],
-                                deployer.subsystem_name.lower()))
+                                deployer.subsystem_type.lower()))
     if not config.str2bool(mdict['pki_enable_on_system_boot']):
         print(log.PKI_SYSTEM_BOOT_STATUS_MESSAGE % "disabled")
     else:

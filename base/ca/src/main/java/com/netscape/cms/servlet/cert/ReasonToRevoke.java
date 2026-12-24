@@ -27,6 +27,8 @@ import java.util.Map;
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
 import javax.servlet.ServletOutputStream;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
@@ -39,7 +41,6 @@ import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.authorization.EAuthzAccessDenied;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
 import com.netscape.cms.servlet.base.CMSServlet;
 import com.netscape.cms.servlet.common.CMSRequest;
 import com.netscape.cms.servlet.common.CMSTemplate;
@@ -53,9 +54,21 @@ import com.netscape.cmscore.security.JssSubsystem;
 
 /**
  * Specify the RevocationReason when revoking a certificate
- *
- * @version $Revision$, $Date$
  */
+@WebServlet(
+        name = "caReasonToRevoke",
+        urlPatterns = "/agent/ca/reasonToRevoke",
+        initParams = {
+                @WebInitParam(name="GetClientCert", value="true"),
+                @WebInitParam(name="AuthzMgr",      value="BasicAclAuthz"),
+                @WebInitParam(name="authority",     value="ca"),
+                @WebInitParam(name="templatePath",  value="/agent/ca/reasonToRevoke.template"),
+                @WebInitParam(name="interface",     value="agent"),
+                @WebInitParam(name="ID",            value="caReasonToRevoke"),
+                @WebInitParam(name="AuthMgr",       value="certUserDBAuthMgr"),
+                @WebInitParam(name="resourceID",    value="certServer.ca.certificates")
+        }
+)
 public class ReasonToRevoke extends CMSServlet {
 
     /**
@@ -88,11 +101,9 @@ public class ReasonToRevoke extends CMSServlet {
         CAEngine engine = CAEngine.getInstance();
         JssSubsystem jssSubsystem = engine.getJSSSubsystem();
 
-        mFormPath = "/" + mAuthority.getId() + "/" + TPL_FILE;
-        if (mAuthority instanceof CertificateAuthority) {
-            mCA = (CertificateAuthority) mAuthority;
-            mCertDB = engine.getCertificateRepository();
-        }
+        mFormPath = "/ca/" + TPL_FILE;
+        mCA = engine.getCA();
+        mCertDB = engine.getCertificateRepository();
 
         if (mCA != null && engine.getEnableNonces()) {
             mRandom = jssSubsystem.getRandomNumberGenerator();
@@ -217,7 +228,7 @@ public class ReasonToRevoke extends CMSServlet {
         }
     }
 
-    private void process(CMSTemplateParams argSet, IArgBlock header,
+    private void process(CMSTemplateParams argSet, ArgBlock header,
             HttpServletRequest req,
             HttpServletResponse resp,
             String revokeAll, int totalRecordCount,
@@ -225,6 +236,7 @@ public class ReasonToRevoke extends CMSServlet {
             throws EBaseException {
 
         CAEngine engine = CAEngine.getInstance();
+        CertificateRepository certRepository = engine.getCertificateRepository();
 
         header.addStringValue("revokeAll", revokeAll);
         header.addIntegerValue("totalRecordCount", totalRecordCount);
@@ -232,8 +244,9 @@ public class ReasonToRevoke extends CMSServlet {
         try {
             if (mCA != null) {
                 X509CertImpl caCert = mCA.getSigningUnit().getCertImpl();
+                X509CertImpl certInDB = certRepository.getX509Certificate(caCert.getSerialNumber());
 
-                if (isCertFromCA(caCert)) {
+                if (certInDB != null && certInDB.equals(caCert)) {
                     header.addStringValue("caSerialNumber",
                             caCert.getSerialNumber().toString(16));
                 }
@@ -263,7 +276,7 @@ public class ReasonToRevoke extends CMSServlet {
                         // generate nonce
                         long n = mRandom.nextLong();
                         // store nonce in session
-                        Map<Object, Long> nonces = mCA.getNonces(req, "cert-revoke");
+                        Map<Object, Long> nonces = engine.getNonces(req, "cert-revoke");
                         nonces.put(xcert.getSerialNumber(), n);
                         // store serial number and nonce
                         noncesList.add(xcert.getSerialNumber()+":"+n);

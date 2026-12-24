@@ -25,6 +25,8 @@ import java.util.Vector;
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
 import javax.servlet.ServletOutputStream;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
@@ -38,7 +40,6 @@ import com.netscape.ca.CRLIssuingPoint;
 import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.authorization.EAuthzAccessDenied;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
 import com.netscape.cms.servlet.base.CMSServlet;
 import com.netscape.cms.servlet.common.CMSRequest;
 import com.netscape.cms.servlet.common.CMSTemplate;
@@ -51,9 +52,19 @@ import com.netscape.cmscore.dbs.CRLRepository;
 
 /**
  * Get detailed information about CA CRL processing
- *
- * @version $Revision$, $Date$
  */
+@WebServlet(
+        name = "caGetInfo",
+        urlPatterns = "/ee/ca/getInfo",
+        initParams = {
+                @WebInitParam(name="GetClientCert", value="false"),
+                @WebInitParam(name="AuthzMgr",      value="BasicAclAuthz"),
+                @WebInitParam(name="authority",     value="ca"),
+                @WebInitParam(name="ID",            value="caGetInfo"),
+                @WebInitParam(name="resourceID",    value="certServer.ee.crl"),
+                @WebInitParam(name="interface",     value="ee")
+        }
+)
 public class GetInfo extends CMSServlet {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(GetInfo.class);
@@ -77,8 +88,8 @@ public class GetInfo extends CMSServlet {
     public void init(ServletConfig sc) throws ServletException {
         super.init(sc);
 
-        if (mAuthority instanceof CertificateAuthority)
-            mCA = (CertificateAuthority) mAuthority;
+        CAEngine engine = CAEngine.getInstance();
+        mCA = engine.getCA();
 
         // override success to do output our own template.
         mTemplates.remove(CMSRequest.SUCCESS);
@@ -180,7 +191,7 @@ public class GetInfo extends CMSServlet {
         }
     }
 
-    private void process(IArgBlock header) throws EBaseException {
+    private void process(ArgBlock header) throws EBaseException {
 
         CAEngine engine = CAEngine.getInstance();
         CAEngineConfig cs = engine.getConfig();

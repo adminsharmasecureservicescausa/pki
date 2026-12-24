@@ -29,7 +29,7 @@ import org.slf4j.LoggerFactory;
 
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.dbs.DBAttrMapper;
-import com.netscape.certsrv.dbs.EDBException;
+import com.netscape.certsrv.dbs.DBException;
 import com.netscape.certsrv.dbs.FilterConverter;
 import com.netscape.certsrv.dbs.IDBObj;
 import com.netscape.cmscore.apps.CMS;
@@ -131,7 +131,7 @@ public class LDAPRegistry extends DBRegistry {
      */
     @Override
     public void registerObjectClass(String className, String ldapNames[])
-            throws EDBException {
+            throws DBException {
         try {
             Class<?> c = Class.forName(className);
 
@@ -148,7 +148,7 @@ public class LDAPRegistry extends DBRegistry {
              * @message LDAPRegistry: <exception thrown>
              */
             logger.error("LDAPRegistry: " + CMS.getUserMessage("CMS_DBS_INVALID_CLASS_NAME", className), e);
-            throw new EDBException(CMS.getUserMessage("CMS_DBS_INVALID_CLASS_NAME", className), e);
+            throw new DBException(CMS.getUserMessage("CMS_DBS_INVALID_CLASS_NAME", className), e);
         }
     }
 
@@ -165,7 +165,7 @@ public class LDAPRegistry extends DBRegistry {
      */
     @Override
     public void registerAttribute(String ufName, DBAttrMapper mapper)
-            throws EDBException {
+            throws DBException {
         // should not allows 'objectclass' as attribute; it has
         // special meaning
         mAttrufNames.put(ufName.toLowerCase(), mapper);
@@ -189,7 +189,7 @@ public class LDAPRegistry extends DBRegistry {
      * registered mappers.
      * Parses filter from filter string specified in RFC1558.
      *
-     * <pre>{@Code
+     * <pre>{@code
      * <filter> ::= '(' <filtercomp> ')'
      * <filtercomp> ::= <and> | <or> | <not> | <item>
      * <and> ::= '&' <filterlist>
@@ -225,9 +225,8 @@ public class LDAPRegistry extends DBRegistry {
         if (f.startsWith("(") && f.endsWith(")")) {
             return "(" + getFilterComp(f.substring(1,
                         f.length() - 1), c) + ")";
-        } else {
-            return getFilterComp(filter, c);
         }
+        return getFilterComp(filter, c);
     }
 
     private String getFilterComp(String f, FilterConverter c)
@@ -297,7 +296,7 @@ public class LDAPRegistry extends DBRegistry {
         int idx = f.indexOf('=');
 
         if (idx == -1) {
-            throw new EDBException(
+            throw new DBException(
                     CMS.getUserMessage("CMS_DBS_INVALID_FILTER_ITEM", "="));
         }
 
@@ -337,7 +336,7 @@ public class LDAPRegistry extends DBRegistry {
                 String ldapNames[] = mOCclassNames.get(value);
 
                 if (ldapNames == null)
-                    throw new EDBException(
+                    throw new DBException(
                             CMS.getUserMessage("CMS_DBS_INVALID_FILTER_ITEM", f));
                 StringBuffer filter = new StringBuffer();
 
@@ -346,9 +345,8 @@ public class LDAPRegistry extends DBRegistry {
                             ldapNames[g] + ")");
                 }
                 return "&" + filter.toString();
-            } else {
-                return c.convert(type, "=", value);
             }
+            return c.convert(type, "=", value);
         }
         // XXX - does not support substring!!
         return c.convert(type, "=", value);
@@ -410,7 +408,7 @@ public class LDAPRegistry extends DBRegistry {
 
                 DBAttrMapper mapper = mAttrufNames.get(attr.toLowerCase());
                 if (mapper == null) {
-                    throw new EDBException(CMS.getUserMessage("CMS_DBS_INVALID_ATTRS"));
+                    throw new DBException(CMS.getUserMessage("CMS_DBS_INVALID_ATTRS"));
                 }
                 Enumeration<String> e = mapper.getSupportedLDAPAttributeNames();
 
@@ -444,7 +442,7 @@ public class LDAPRegistry extends DBRegistry {
                      * @message DBRegistry: <attr> is not registered
                      */
                     logger.error("LDAPRegistry: " + CMS.getLogMessage("CMSCORE_DBS_ATTR_NOT_REGISTER", attr));
-                    throw new EDBException(CMS.getLogMessage("CMSCORE_DBS_ATTR_NOT_REGISTER", attr));
+                    throw new DBException(CMS.getLogMessage("CMSCORE_DBS_ATTR_NOT_REGISTER", attr));
                 }
             }
         }
@@ -495,11 +493,11 @@ public class LDAPRegistry extends DBRegistry {
      */
     @Override
     public IDBObj createObject(LDAPAttributeSet attrs)
-            throws EDBException {
+            throws DBException {
         // map object class attribute to object
         LDAPAttribute attr = attrs.getAttribute("objectclass");
         if (attr == null) {
-            throw new EDBException(CMS.getLogMessage("CMS_DBS_MISSING_OBJECT_CLASS"));
+            throw new DBException(CMS.getLogMessage("CMS_DBS_MISSING_OBJECT_CLASS"));
         }
 
         attrs.remove("objectclass");
@@ -511,7 +509,7 @@ public class LDAPRegistry extends DBRegistry {
         NameAndObject no = mOCldapNames.get(sorted);
 
         if (no == null) {
-            throw new EDBException(
+            throw new DBException(
                     CMS.getUserMessage("CMS_DBS_INVALID_CLASS_NAME", sorted));
         }
         Class<?> c = (Class<?>) no.getObject();
@@ -525,7 +523,7 @@ public class LDAPRegistry extends DBRegistry {
                 DBAttrMapper mapper = mAttrufNames.get(oname.toLowerCase());
 
                 if (mapper == null) {
-                    throw new EDBException(
+                    throw new DBException(
                             CMS.getUserMessage("CMS_DBS_NO_MAPPER_FOUND", oname));
                 }
                 mapper.mapLDAPAttributeSetToObject(attrs,
@@ -541,7 +539,7 @@ public class LDAPRegistry extends DBRegistry {
              * @message DBRegistry: <attr> is not registered
              */
             logger.error("LDAPRegistry: " + CMS.getUserMessage("CMS_DBS_INVALID_ATTRS") + ": " + e.getMessage(), e);
-            throw new EDBException(CMS.getUserMessage("CMS_DBS_INVALID_ATTRS") + ": " + e.getMessage(), e);
+            throw new DBException(CMS.getUserMessage("CMS_DBS_INVALID_ATTRS") + ": " + e.getMessage(), e);
         }
     }
 

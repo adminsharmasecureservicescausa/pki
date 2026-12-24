@@ -17,24 +17,31 @@
 // --- END COPYRIGHT BLOCK ---
 package com.netscape.cms.profile.constraint;
 
+import java.util.Enumeration;
 import java.util.Locale;
+import java.util.Vector;
 
+import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.profile.EProfileException;
 import com.netscape.certsrv.profile.ERejectException;
+import com.netscape.certsrv.property.EPropertyException;
 import com.netscape.certsrv.property.IConfigTemplate;
+import com.netscape.certsrv.property.IDescriptor;
+import com.netscape.cms.profile.common.PolicyConstraintConfig;
 import com.netscape.cms.profile.def.PolicyDefault;
-import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.request.Request;
 
 /**
  * This represents a constraint policy. A constraint policy
  * validates if the given request conforms to the set
  * rules.
- * <p>
- *
- * @version $Revision$, $Date$
  */
 public abstract class PolicyConstraint implements IConfigTemplate {
+
+    public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(PolicyConstraint.class);
+
+    protected PolicyConstraintConfig mConfig;
+    protected Vector<String> mConfigNames = new Vector<>();
 
     /**
      * Initializes this constraint policy.
@@ -42,7 +49,9 @@ public abstract class PolicyConstraint implements IConfigTemplate {
      * @param config configuration store for this constraint
      * @exception EProfileException failed to initialize
      */
-    public abstract void init(ConfigStore config) throws EProfileException;
+    public void init(PolicyConstraintConfig config) throws EProfileException {
+        mConfig = config;
+    }
 
     /**
      * Returns the corresponding configuration store
@@ -50,7 +59,37 @@ public abstract class PolicyConstraint implements IConfigTemplate {
      *
      * @return config store of this constraint
      */
-    public abstract ConfigStore getConfigStore();
+    public PolicyConstraintConfig getConfigStore() {
+        return mConfig;
+    }
+
+    @Override
+    public Enumeration<String> getConfigNames() {
+        return mConfigNames.elements();
+    }
+
+    public void addConfigName(String name) {
+        mConfigNames.addElement(name);
+    }
+
+    @Override
+    public IDescriptor getConfigDescriptor(Locale locale, String name) {
+        return null;
+    }
+
+    @Override
+    public String getConfig(String name) {
+        return null;
+    }
+
+    @Override
+    public void setConfig(String name, String value)
+            throws EPropertyException {
+    }
+
+    public String getDefaultConfig(String name) {
+        return null;
+    }
 
     /**
      * Validates the request. The request is not modified
@@ -59,8 +98,8 @@ public abstract class PolicyConstraint implements IConfigTemplate {
      * @param request request to be validated
      * @exception ERejectException reject the given request
      */
-    public abstract void validate(Request request)
-            throws ERejectException;
+    public void validate(Request request) throws ERejectException {
+    }
 
     /**
      * Returns localized description of this constraint.
@@ -68,7 +107,9 @@ public abstract class PolicyConstraint implements IConfigTemplate {
      * @param locale locale of the end-user
      * @return localized description of this constraint
      */
-    public abstract String getText(Locale locale);
+    public String getText(Locale locale) {
+        return null;
+    }
 
     /**
      * Returns localized name of this constraint.
@@ -76,7 +117,13 @@ public abstract class PolicyConstraint implements IConfigTemplate {
      * @param locale locale of the end-user
      * @return localized name of this constraint
      */
-    public abstract String getName(Locale locale);
+    public String getName(Locale locale) {
+        try {
+            return mConfig.getConstraintName();
+        } catch (EBaseException e) {
+            return null;
+        }
+    }
 
     /**
      * Checks if this constraint is applicable to the
@@ -86,5 +133,7 @@ public abstract class PolicyConstraint implements IConfigTemplate {
      * @return true if this constraint can be applied to
      *         the given default policy
      */
-    public abstract boolean isApplicable(PolicyDefault def);
+    public boolean isApplicable(PolicyDefault def) {
+        return true;
+    }
 }

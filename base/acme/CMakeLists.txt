@@ -6,19 +6,30 @@ javac(pki-acme-classes
     CLASSPATH
         ${SERVLET_JAR} ${TOMCAT_CATALINA_JAR}
         ${JAXB_API_JAR}
-        ${JAXRS_API_JAR}
         ${SLF4J_API_JAR}
         ${COMMONS_CODEC_JAR} ${COMMONS_IO_JAR} ${COMMONS_LANG3_JAR}
+	${COMMONS_CLI_JAR}
         ${HTTPCLIENT_JAR} ${HTTPCORE_JAR}
-        ${JACKSON2_ANNOTATIONS_JAR} ${JACKSON2_JAXB_ANNOTATIONS_JAR}
-        ${JACKSON2_CORE_JAR} ${JACKSON2_DATABIND_JAR}
+        ${JACKSON_ANNOTATIONS_JAR}
+        ${JACKSON_CORE_JAR}
+        ${JACKSON_DATABIND_JAR}
+        ${JACKSON_MODULE_JAXB_ANNOTATIONS_JAR}
         ${JSS_JAR}
         ${LDAPJDK_JAR}
-        ${PKI_TOMCAT_JAR} ${PKI_CERTSRV_JAR} ${PKI_CMS_JAR}
-    DEPENDS
-        pki-certsrv-jar pki-cms-jar
+        ${PKI_COMMON_JAR}
+        ${PKI_TOMCAT_JAR}
+        ${PKI_TOMCAT_IMPL_JAR}
+        ${PKI_SERVER_JAR}
     OUTPUT_DIR
         ${CMAKE_CURRENT_BINARY_DIR}/classes
+    DEPENDS
+        pki-server-jar
+)
+
+add_dependencies(java pki-acme-classes)
+
+set(PKI_ACME_JAR ${CMAKE_BINARY_DIR}/dist/pki-acme.jar
+    CACHE INTERNAL "pki-acme.jar"
 )
 
 configure_file(
@@ -28,7 +39,7 @@ configure_file(
 
 jar(pki-acme-jar
     CREATE
-        ${CMAKE_BINARY_DIR}/dist/pki-acme.jar
+        ${PKI_ACME_JAR}
     OPTIONS
         m
     PARAMS
@@ -39,27 +50,28 @@ jar(pki-acme-jar
         pki-acme-classes
 )
 
-set(PKI_ACME_JAR ${CMAKE_BINARY_DIR}/dist/pki-acme.jar CACHE INTERNAL "pki-acme.jar file")
+add_dependencies(java pki-acme-jar)
 
 add_custom_target(pki-acme-links ALL
     COMMENT "Creating links for ACME")
 
 add_custom_command(
-    TARGET pki-acme-links
+    TARGET pki-acme-links POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory webapp/lib
-    COMMAND ${CMAKE_COMMAND} -E create_symlink ${SLF4J_API_JAR} webapp/lib/slf4j-api.jar
-    COMMAND ${CMAKE_COMMAND} -E create_symlink ${SLF4J_JDK14_JAR} webapp/lib/slf4j-jdk14.jar
-    COMMAND ln -sf /usr/share/java/pki/pki-cms.jar ${CMAKE_CURRENT_BINARY_DIR}/webapp/lib/pki-cms.jar
-    COMMAND ln -sf /usr/share/java/pki/pki-certsrv.jar ${CMAKE_CURRENT_BINARY_DIR}/webapp/lib/pki-certsrv.jar
-    COMMAND ln -sf /usr/share/java/pki/pki-acme.jar ${CMAKE_CURRENT_BINARY_DIR}/webapp/lib/pki-acme.jar
+    COMMAND ln -sf ../../../../../lib/slf4j-api.jar webapp/lib/slf4j-api.jar
+    COMMAND ln -sf ../../../../../lib/slf4j-jdk14.jar webapp/lib/slf4j-jdk14.jar
+    COMMAND ln -sf ../../../../../../../..${JAVA_JAR_INSTALL_DIR}/pki/pki-server.jar webapp/lib/pki-server.jar
+    COMMAND ln -sf ../../../../../../../..${JAVA_JAR_INSTALL_DIR}/pki/pki-acme.jar webapp/lib/pki-acme.jar
 )
 
-install(
-    FILES
-        ${CMAKE_BINARY_DIR}/dist/pki-acme.jar
-    DESTINATION
-        ${JAVA_JAR_INSTALL_DIR}/pki
-)
+if(WITH_JAVA)
+    install(
+        FILES
+            ${PKI_ACME_JAR}
+        DESTINATION
+            ${JAVA_JAR_INSTALL_DIR}/pki
+    )
+endif(WITH_JAVA)
 
 install(
     FILES
@@ -137,3 +149,6 @@ install(
     DESTINATION
         ${DATA_INSTALL_DIR}/acme/webapps/acme/WEB-INF/lib
 )
+
+# Optional CAA adapters are separate artifacts owned by the ACME subtree.
+add_subdirectory(caa-plugins)

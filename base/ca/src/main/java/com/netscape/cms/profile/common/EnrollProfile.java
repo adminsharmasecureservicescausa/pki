@@ -37,11 +37,13 @@ import java.util.Map;
 
 import javax.crypto.Mac;
 
-import org.dogtag.util.cert.CertUtil;
 import org.dogtagpki.server.authentication.AuthManager;
 import org.dogtagpki.server.authentication.AuthToken;
+import org.dogtagpki.server.ca.CAConfig;
 import org.dogtagpki.server.ca.CAEngine;
 import org.dogtagpki.server.ca.CAEngineConfig;
+import org.dogtagpki.util.cert.CRMFUtil;
+import org.dogtagpki.util.cert.CertUtil;
 import org.mozilla.jss.CryptoManager;
 import org.mozilla.jss.asn1.ASN1Util;
 import org.mozilla.jss.asn1.ASN1Value;
@@ -114,6 +116,8 @@ import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.authentication.ISharedToken;
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.SessionContext;
+import com.netscape.certsrv.connector.ConnectorConfig;
+import com.netscape.certsrv.connector.ConnectorsConfig;
 import com.netscape.certsrv.logging.AuditEvent;
 import com.netscape.certsrv.logging.ILogger;
 import com.netscape.certsrv.profile.ECMCBadIdentityException;
@@ -128,7 +132,7 @@ import com.netscape.certsrv.profile.ERejectException;
 import com.netscape.certsrv.request.RequestId;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.authentication.AuthSubsystem;
-import com.netscape.cmscore.cert.CertUtils;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.request.Request;
 import com.netscape.cmscore.request.RequestRepository;
 import com.netscape.cmscore.security.JssSubsystem;
@@ -222,8 +226,9 @@ public abstract class EnrollProfile extends Profile {
     @Override
     public Request[] createRequests(Map<String, String> ctx, Locale locale) throws Exception {
 
+        logger.info("EnrollProfile: Creating requests");
+
         String method = "EnrollProfile: createRequests: ";
-        logger.debug(method + "begins");
 
         // determine how many requests should be created
         String cert_request_type = ctx.get(CTX_CERT_REQUEST_TYPE);
@@ -233,16 +238,17 @@ public abstract class EnrollProfile extends Profile {
 
         /* cert_request_type can be null for the case of CMC */
         if (cert_request_type == null) {
-            logger.debug(method + " request type is null");
+            logger.warn("EnrollProfile: Missing request type");
         }
 
         int num_requests = 1; // default to 1 request
 
         if (cert_request_type != null && cert_request_type.startsWith("pkcs10")) {
 
-            logger.info("EnrollProfile: Parsing PKCS #10 request:");
+            logger.debug("EnrollProfile: Parsing PKCS #10 request:");
 
-            PKCS10 pkcs10 = CertUtils.parsePKCS10(locale, cert_request);
+            CAEngine engine = CAEngine.getInstance();
+            PKCS10 pkcs10 = engine.parsePKCS10(locale, cert_request);
 
             PKCS10Attributes attributes = pkcs10.getAttributes();
             for (PKCS10Attribute attribute : attributes) {
@@ -250,12 +256,12 @@ public abstract class EnrollProfile extends Profile {
                 ObjectIdentifier attrID = attribute.getAttributeId();
                 CertAttrSet attrValues = attribute.getAttributeValue();
                 String attrName = attrValues.getName();
-                logger.info("EnrollProfile: - " + attrID + ": " + attrName);
+                logger.debug("EnrollProfile: - " + attrID + ": " + attrName);
             }
         }
 
         if (cert_request_type != null && cert_request_type.startsWith("crmf")) {
-            CertReqMsg[] msgs = CertUtils.parseCRMF(locale, cert_request);
+            CertReqMsg[] msgs = CRMFUtil.parseCRMF(cert_request);
             num_requests = msgs.length;
         }
 
@@ -300,6 +306,7 @@ public abstract class EnrollProfile extends Profile {
             renewal_seq_num = renewal_seq_num_str == null ? 0 : Integer.parseInt(renewal_seq_num_str);
         }
 
+        logger.debug("EnrollProfile: Creating " + num_requests + " request(s)");
         // populate requests with appropriate content
         Request result[] = new Request[num_requests];
 
@@ -373,8 +380,9 @@ public abstract class EnrollProfile extends Profile {
             info.set(X509CertInfo.KEY,
                     new CertificateX509Key(X509Key.parse(new DerValue(dummykey))));
 
+            String defaultSubjectName = mConfig.getString("defaultSubjectName", "");
             info.set(X509CertInfo.SUBJECT,
-                    new CertificateSubjectName(new X500Name("")));
+                    new CertificateSubjectName(new X500Name(defaultSubjectName)));
 
             info.set(X509CertInfo.VALIDITY,
                     new CertificateValidity(new Date(), new Date()));
@@ -400,7 +408,7 @@ public abstract class EnrollProfile extends Profile {
         try {
             RequestRepository requestRepository = engine.getRequestRepository();
             req = requestRepository.createRequest("enrollment");
-            logger.info("EnrollProfile: Creating ernrollment request " + req.getRequestId());
+            logger.info("EnrollProfile: Creating enrollment request " + req.getRequestId().toHexString());
 
             setDefaultCertInfo(req);
 
@@ -488,7 +496,6 @@ public abstract class EnrollProfile extends Profile {
         byte[] challenge = new byte[64];
         random.nextBytes(challenge);
 
-        CertificateAuthority authority = engine.getCA();
         PublicKey issuanceProtPubKey = engine.getIssuanceProtectionPublicKey();
         if (issuanceProtPubKey == null) {
             msg = method + "issuanceProtPubKey null";
@@ -502,7 +509,7 @@ public abstract class EnrollProfile extends Profile {
             String tokenName = cs.getString("cmc.token", CryptoUtil.INTERNAL_TOKEN_NAME);
             token = CryptoUtil.getCryptoToken(tokenName);
 
-            boolean useOAEP = cs.getBoolean("keyWrap.useOAEP",false);
+            boolean useOAEP = cs.getUseOAEPKeyWrap();
 
             byte[] iv = CryptoUtil.getNonceData(EncryptionAlgorithm.AES_128_CBC.getIVLength());
             IVParameterSpec ivps = new IVParameterSpec(iv);
@@ -818,6 +825,7 @@ public abstract class EnrollProfile extends Profile {
         CAEngine engine = CAEngine.getInstance();
         CAEngineConfig cs = engine.getConfig();
 
+        Auditor auditor = engine.getAuditor();
         String auditMessage = "";
         String auditSubjectID = auditSubjectID();
 
@@ -983,7 +991,7 @@ public abstract class EnrollProfile extends Profile {
                                     auditSubjectID,
                                     ILogger.FAILURE,
                                     method + msg);
-                            signedAuditLogger.log(auditMessage);
+                            auditor.log(auditMessage);
 
                             throw new ECMCBadIdentityException(
                                     CMS.getUserMessage(locale, "CMS_PROFILE_INVALID_REQUEST") + ":" +
@@ -1026,7 +1034,7 @@ public abstract class EnrollProfile extends Profile {
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 method + msg);
-                        signedAuditLogger.log(auditMessage);
+                        auditor.log(auditMessage);
                         throw new ECMCBadRequestException(CMS.getUserMessage(locale,
                                 "CMS_POI_VERIFICATION_ERROR") + ":" + msg);
                     }
@@ -1040,7 +1048,7 @@ public abstract class EnrollProfile extends Profile {
                                     auditSubjectID,
                                     ILogger.FAILURE,
                                     method + msg);
-                            signedAuditLogger.log(auditMessage);
+                            auditor.log(auditMessage);
 
                             SEQUENCE bpids = getRequestBpids(reqSeq);
                             context.put("decryptedPOP", bpids);
@@ -1055,7 +1063,7 @@ public abstract class EnrollProfile extends Profile {
                                     auditSubjectID,
                                     ILogger.FAILURE,
                                     method + msg);
-                            signedAuditLogger.log(auditMessage);
+                            auditor.log(auditMessage);
 
                             SEQUENCE bpids = getRequestBpids(reqSeq);
                             context.put("decryptedPOP", bpids);
@@ -1080,7 +1088,7 @@ public abstract class EnrollProfile extends Profile {
                                     auditSubjectID,
                                     ILogger.FAILURE,
                                     method + msg);
-                            signedAuditLogger.log(auditMessage);
+                            auditor.log(auditMessage);
 
                             SEQUENCE bpids = getRequestBpids(reqSeq);
                             context.put("decryptedPOP", bpids);
@@ -1169,7 +1177,7 @@ public abstract class EnrollProfile extends Profile {
                                     auditSubjectID,
                                     ILogger.FAILURE,
                                     method + msg);
-                            signedAuditLogger.log(auditMessage);
+                            auditor.log(auditMessage);
 
                             context.put("POPLinkWitnessV2", bpids);
                             throw new ECMCBadRequestException(CMS.getUserMessage(locale,
@@ -1187,7 +1195,7 @@ public abstract class EnrollProfile extends Profile {
                                     auditSubjectID,
                                     ILogger.SUCCESS,
                                     method + msg);
-                            signedAuditLogger.log(auditMessage);
+                            auditor.log(auditMessage);
                         } else {
                             if (context.containsKey("POPLinkWitnessV2"))
                                 msg = " in POPLinkWitnessV2";
@@ -1203,7 +1211,7 @@ public abstract class EnrollProfile extends Profile {
                                     auditSubjectID,
                                     ILogger.FAILURE,
                                     method + msg);
-                            signedAuditLogger.log(auditMessage);
+                            auditor.log(auditMessage);
                             throw new ECMCBadRequestException(CMS.getUserMessage(locale,
                                     "CMS_POP_LINK_WITNESS_VERIFICATION_ERROR") + ":" + msg);
                         }
@@ -1298,8 +1306,7 @@ public abstract class EnrollProfile extends Profile {
 
         CAEngineConfig cs = engine.getConfig();
 
-        CertificateAuthority authority = engine.getCA();
-        PrivateKey issuanceProtPrivKey = authority.getIssuanceProtPrivKey();
+        PrivateKey issuanceProtPrivKey = engine.getIssuanceProtectionPrivateKey();
         if (issuanceProtPrivKey == null) {
             msg = method + "issuanceProtPrivKey null";
             logger.warn(msg);
@@ -1313,7 +1320,7 @@ public abstract class EnrollProfile extends Profile {
             token = CryptoUtil.getKeyStorageToken(tokenName);
 
             KeyWrapAlgorithm wrapAlg = KeyWrapAlgorithm.RSA;
-            boolean useOAEP = cs.getBoolean("keyWrap.useOAEP", false);
+            boolean useOAEP = cs.getUseOAEPKeyWrap();
             if (useOAEP) {
                 wrapAlg = KeyWrapAlgorithm.RSA_OAEP;
             }
@@ -1786,7 +1793,6 @@ public abstract class EnrollProfile extends Profile {
         String msg = "";
         logger.debug(method + " begins");
         boolean verified = false;
-        String auditMessage = method;
 
         if (attr == null || ident == null || reqSeq == null) {
             logger.warn(method + "method parameters cannot be null");
@@ -1795,6 +1801,9 @@ public abstract class EnrollProfile extends Profile {
         }
 
         CAEngine engine = CAEngine.getInstance();
+
+        Auditor auditor = engine.getAuditor();
+        String auditMessage = method;
         String ident_string = ident.toString();
         String auditAttemptedCred = null;
 
@@ -1807,7 +1816,7 @@ public abstract class EnrollProfile extends Profile {
                     auditAttemptedCred,
                     ILogger.FAILURE,
                     method + msg);
-            signedAuditLogger.log(auditMessage);
+            auditor.log(auditMessage);
             return false;
         }
 
@@ -1824,7 +1833,7 @@ public abstract class EnrollProfile extends Profile {
                         auditAttemptedCred,
                         ILogger.FAILURE,
                         method + msg);
-                signedAuditLogger.log(auditMessage);
+                auditor.log(auditMessage);
                 return false;
             }
 
@@ -1848,7 +1857,7 @@ public abstract class EnrollProfile extends Profile {
                         auditAttemptedCred,
                         ILogger.FAILURE,
                         method + msg);
-                signedAuditLogger.log(auditMessage);
+                auditor.log(auditMessage);
                 return false;
             }
 
@@ -1924,7 +1933,7 @@ public abstract class EnrollProfile extends Profile {
                         auditSubjectID,
                         ILogger.SUCCESS,
                         "method=" + method);
-                signedAuditLogger.log(auditMessage);
+                auditor.log(auditMessage);
             } else {
                 msg = "IdentityProofV2 failed to verify";
                 logger.error(method + msg);
@@ -1938,7 +1947,7 @@ public abstract class EnrollProfile extends Profile {
                     auditAttemptedCred,
                     ILogger.FAILURE,
                     method + e.toString());
-            signedAuditLogger.log(auditMessage);
+            auditor.log(auditMessage);
             return false;
         }
 
@@ -1953,9 +1962,8 @@ public abstract class EnrollProfile extends Profile {
         if (vals.size() < 1)
             return false;
 
-        String configName = "cmc.sharedSecret.class";
         CAEngine engine = CAEngine.getInstance();
-        ISharedToken tokenClass = engine.getSharedTokenClass(configName);
+        ISharedToken tokenClass = engine.createSharedTokenPlugin();
         if (tokenClass == null) {
             logger.warn(method + " Failed to retrieve shared secret authentication plugin class");
             return false;
@@ -1997,6 +2005,7 @@ public abstract class EnrollProfile extends Profile {
         CAEngine engine = CAEngine.getInstance();
         CAEngineConfig cs = engine.getConfig();
 
+        Auditor auditor = engine.getAuditor();
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
 
@@ -2051,7 +2060,7 @@ public abstract class EnrollProfile extends Profile {
                             auditSubjectID,
                             ILogger.SUCCESS,
                             "method="+method);
-                    signedAuditLogger.log(auditMessage);
+                    auditor.log(auditMessage);
                 }
 
                 req.setExtData("bodyPartId", tcr.getBodyPartID());
@@ -2074,18 +2083,15 @@ public abstract class EnrollProfile extends Profile {
             SessionContext context = SessionContext.getContext();
             Integer nums = (Integer) (context.get("numOfControls"));
 
+            String configName = "cmc.lraPopWitness.verify.allow";
             boolean verifyAllow = false; //disable RA by default
             try {
-                String configName = "cmc.lraPopWitness.verify.allow";
-                logger.debug(methodPos + "getting :" + configName);
                 verifyAllow = cs.getBoolean(configName, false);
-                logger.debug(methodPos + "cmc.lraPopWitness.verify.allow is " + verifyAllow);
             } catch (Exception e) {
-                // unlikely to get here
-                String msg = methodPos + " Failed to retrieve cmc.lraPopWitness.verify.allow: " + e.getMessage();
-                logger.error(msg, e);
-                throw new EProfileException(method + msg, e);
+                throw new EProfileException("Unable to get " + configName + ": " + e.getMessage(), e);
             }
+
+            logger.debug("EnrollProfile: verify allow: " + verifyAllow);
             if (verifyAllow) {
                 // check if the LRA POP Witness Control attribute exists
                 if (nums != null && nums.intValue() > 0) {
@@ -2216,6 +2222,9 @@ public abstract class EnrollProfile extends Profile {
 
         CAEngine engine = CAEngine.getInstance();
         CAEngineConfig cs = engine.getConfig();
+        CAConfig caConfig = cs.getCAConfig();
+        ConnectorsConfig connectorsConfig = caConfig.getConnectorsConfig();
+        ConnectorConfig kraConnectorConfig = connectorsConfig.getConnectorConfig("KRA");
 
         try {
             CertRequest certReq = certReqMsg.getCertReq();
@@ -2231,7 +2240,7 @@ public abstract class EnrollProfile extends Profile {
                     req.setExtData(Request.REQUEST_ARCHIVE_OPTIONS,
                             toByteArray(opt));
                     try {
-                        String transportCert = cs.getString("ca.connector.KRA.transportCert", "");
+                        String transportCert = kraConnectorConfig.getString("transportCert", "");
                         req.setExtData(Request.REQUEST_TRANSPORT_CERT, transportCert);
                     } catch (EBaseException ee) {
                         logger.warn("EnrollProfile: fillCertReqMsg - Exception reading transportCert: " + ee.getMessage(), ee);
@@ -2389,10 +2398,10 @@ public abstract class EnrollProfile extends Profile {
     public void fillPKCS10(Locale locale, PKCS10 pkcs10, X509CertInfo info, Request req)
             throws EProfileException, ECMCUnsupportedExtException {
 
-        logger.info("EnrollProfile: Processing PKCS #10 request:");
+        logger.info("EnrollProfile: Processing PKCS #10 request");
 
         X509Key key = pkcs10.getSubjectPublicKeyInfo();
-        logger.info("EnrollProfile: - key algorithm: " + key.getAlgorithm());
+        logger.debug("EnrollProfile: - key algorithm: " + key.getAlgorithm());
 
         try {
             CertificateX509Key certKey = new CertificateX509Key(key);
@@ -2402,7 +2411,7 @@ public abstract class EnrollProfile extends Profile {
             req.setExtData(Request.REQUEST_KEY, certKeyOut.toByteArray());
 
             X500Name subjectName = pkcs10.getSubjectName();
-            logger.info("EnrollProfile: - subject: " + subjectName);
+            logger.debug("EnrollProfile: - subject: " + subjectName);
 
             req.setExtData(Request.REQUEST_SUBJECT_NAME, new CertificateSubjectName(subjectName));
 
@@ -2416,7 +2425,7 @@ public abstract class EnrollProfile extends Profile {
                 subjectCN = "";
             }
 
-            logger.info("EnrollProfile: - subject CN: " + subjectCN);
+            logger.debug("EnrollProfile: - subject CN: " + subjectCN);
             req.setExtData(Request.REQUEST_SUBJECT_NAME + ".cn", subjectCN);
 
             String subjectUID;
@@ -2429,7 +2438,7 @@ public abstract class EnrollProfile extends Profile {
                 subjectUID = "";
             }
 
-            logger.info("EnrollProfile: - subject UID: " + subjectUID);
+            logger.debug("EnrollProfile: - subject UID: " + subjectUID);
             req.setExtData(Request.REQUEST_SUBJECT_NAME + ".uid", subjectUID);
 
             info.set(X509CertInfo.KEY, certKey);
@@ -2437,11 +2446,11 @@ public abstract class EnrollProfile extends Profile {
             PKCS10Attributes p10Attrs = pkcs10.getAttributes();
             if (p10Attrs != null) {
 
-                logger.info("EnrollProfile: - attributes:");
+                logger.debug("EnrollProfile: - attributes:");
 
                 for (Enumeration<PKCS10Attribute> e = p10Attrs.getElements(); e.hasMoreElements(); ) {
                     PKCS10Attribute p10Attr = e.nextElement();
-                    logger.info("EnrollProfile:   - " + p10Attr.getAttributeId());
+                    logger.debug("EnrollProfile:   - " + p10Attr.getAttributeId());
                 }
 
                 PKCS10Attribute p10Attr = p10Attrs.getAttribute(CertificateExtensions.NAME);
@@ -2456,7 +2465,7 @@ public abstract class EnrollProfile extends Profile {
                     Enumeration<String> extNames = extensions.getAttributeNames();
                     while (extNames.hasMoreElements()) {
                         String name = extNames.nextElement();
-                        logger.info("EnrollProfile:   - " + name);
+                        logger.debug("EnrollProfile:   - " + name);
                     }
 
                     DerOutputStream extOut = new DerOutputStream();
@@ -2631,6 +2640,10 @@ public abstract class EnrollProfile extends Profile {
     @Override
     public void validate(Request request)
             throws ERejectException {
+
+        CAEngine engine = CAEngine.getInstance();
+
+        Auditor auditor = engine.getAuditor();
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
         String auditRequesterID = auditRequesterID(request);
@@ -2669,7 +2682,7 @@ public abstract class EnrollProfile extends Profile {
                         auditProfileID,
                         auditCertificateSubjectName);
 
-            signedAuditLogger.log(auditMessage);
+            auditor.log(auditMessage);
         } catch (CertificateException e) {
             logger.warn("EnrollProfile: populate " + e.getMessage(), e);
 
@@ -2682,7 +2695,7 @@ public abstract class EnrollProfile extends Profile {
                         auditProfileID,
                         auditCertificateSubjectName);
 
-            signedAuditLogger.log(auditMessage);
+            auditor.log(auditMessage);
         } catch (IOException e) {
             logger.warn("EnrollProfile: populate " + e.getMessage(), e);
 
@@ -2695,7 +2708,7 @@ public abstract class EnrollProfile extends Profile {
                         auditProfileID,
                         auditCertificateSubjectName);
 
-            signedAuditLogger.log(auditMessage);
+            auditor.log(auditMessage);
         }
 
         super.validate(request);
@@ -2740,7 +2753,7 @@ public abstract class EnrollProfile extends Profile {
 
         if (request != null) {
             // overwrite "requesterID" if and only if "id" != null
-            String id = request.getRequestId().toString();
+            String id = request.getRequestId().toHexString();
 
             if (id != null) {
                 requesterID = id.trim();
@@ -2775,6 +2788,10 @@ public abstract class EnrollProfile extends Profile {
         String method = "EnrollProfile: verifyPOP: ";
         logger.debug(method + "for signing keys begins.");
 
+        CAEngine engine = CAEngine.getInstance();
+        CAEngineConfig cs = engine.getConfig();
+
+        Auditor auditor = engine.getAuditor();
         String auditMessage = method;
         String auditSubjectID = auditSubjectID();
 
@@ -2789,9 +2806,6 @@ public abstract class EnrollProfile extends Profile {
             logger.debug(method + "pop type is not ProofOfPossession.SIGNATURE.");
             popFailed(locale, auditSubjectID, auditMessage);
         }
-
-        CAEngine engine = CAEngine.getInstance();
-        CAEngineConfig cs = engine.getConfig();
 
         try {
             CryptoToken verifyToken = null;
@@ -2811,7 +2825,7 @@ public abstract class EnrollProfile extends Profile {
                     auditSubjectID,
                     ILogger.SUCCESS,
                     "method="+method);
-            signedAuditLogger.log(auditMessage);
+            auditor.log(auditMessage);
         } catch (Exception e) {
             logger.debug(method + "Unable to verify POP: " + e);
             popFailed(locale, auditSubjectID, auditMessage, e);
@@ -2828,13 +2842,17 @@ public abstract class EnrollProfile extends Profile {
 
             if (e != null)
                 msg = msg + e.toString();
+
+            CAEngine engine = CAEngine.getInstance();
+            Auditor auditor = engine.getAuditor();
+
             // store a message in the signed audit log file
             String auditMessage = CMS.getLogMessage(
                     AuditEvent.PROOF_OF_POSSESSION,
                     auditSubjectID,
                     ILogger.FAILURE,
                     msg);
-            signedAuditLogger.log(auditMessage);
+            auditor.log(auditMessage);
 
             if (e == null) {
                 throw new ECMCPopFailedException(CMS.getUserMessage(locale,

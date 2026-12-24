@@ -22,7 +22,22 @@ import com.netscape.cmscore.base.ConfigStorage;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.base.SimpleProperties;
 
+/**
+ * Provides <LDAP>.* parameters.
+ *
+ * For example:
+ * - internaldb.*
+ * - dbs.ldap.*
+ * - usrgrp.ldap.*
+ * - CrossCertPair.ldap.*
+ * - auths.instance.<name>.ldap.*
+ * - authz.instance.<name>.ldap.*
+ * - ca.publish.ldappublish.ldap.*
+ */
 public class LDAPConfig extends ConfigStore {
+
+    public LDAPConfig() {
+    }
 
     public LDAPConfig(ConfigStorage storage) {
         super(storage);
@@ -33,7 +48,7 @@ public class LDAPConfig extends ConfigStore {
     }
 
     public String getBaseDN() throws EBaseException {
-        return getString("basedn");
+        return getString("basedn", null);
     }
 
     public String getBaseDN(String defaultBaseDN) throws EBaseException {
@@ -45,7 +60,7 @@ public class LDAPConfig extends ConfigStore {
     }
 
     public String getDatabase() throws EBaseException {
-        return getString("database");
+        return getString("database", null);
     }
 
     public void setDatabase(String database) {
@@ -53,7 +68,7 @@ public class LDAPConfig extends ConfigStore {
     }
 
     public String getDBUser() throws EBaseException {
-        return getString("dbuser");
+        return getString("dbuser", null);
     }
 
     public String getDBUser(String defaultDBUser) throws EBaseException {
@@ -64,10 +79,24 @@ public class LDAPConfig extends ConfigStore {
         putString("dbuser", dbuser);
     }
 
+    public int getMinConnections() throws EBaseException {
+        return getInteger("minConns");
+    }
+
+    public void setMinConnections(int minConns) {
+        putInteger("minConns", minConns);
+    }
+
+    /**
+     * Returns <LDAP>.ldapconn.* parameters.
+     */
     public LDAPConnectionConfig getConnectionConfig() {
         return getSubStore("ldapconn", LDAPConnectionConfig.class);
     }
 
+    /**
+     * Returns <LDAP>.ldapauth.* parameters.
+     */
     public LDAPAuthenticationConfig getAuthenticationConfig() {
         return getSubStore("ldapauth", LDAPAuthenticationConfig.class);
     }

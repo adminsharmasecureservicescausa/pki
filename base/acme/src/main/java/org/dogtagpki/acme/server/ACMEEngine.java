@@ -9,13 +9,17 @@ import java.io.File;
 import java.io.FileReader;
 import java.math.BigInteger;
 import java.net.URL;
+import java.security.AlgorithmParameters;
 import java.security.KeyFactory;
 import java.security.MessageDigest;
-import java.security.Principal;
 import java.security.PublicKey;
 import java.security.SecureRandom;
 import java.security.Signature;
 import java.security.cert.X509Certificate;
+import java.security.spec.ECGenParameterSpec;
+import java.security.spec.ECParameterSpec;
+import java.security.spec.ECPoint;
+import java.security.spec.ECPublicKeySpec;
 import java.security.spec.RSAPublicKeySpec;
 import java.util.Collection;
 import java.util.Date;
@@ -28,20 +32,18 @@ import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import java.util.logging.Logger;
 
-import javax.ws.rs.WebApplicationException;
-import javax.ws.rs.core.Response;
-import javax.ws.rs.core.Response.ResponseBuilder;
+import javax.servlet.http.HttpServletResponse;
 
-import org.apache.catalina.realm.RealmBase;
 import org.apache.commons.codec.binary.Base64;
 import org.apache.commons.lang3.NotImplementedException;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.apache.commons.lang3.StringUtils;
-import org.dogtag.util.cert.CertUtil;
 import org.dogtagpki.acme.ACMEAccount;
 import org.dogtagpki.acme.ACMEAuthorization;
 import org.dogtagpki.acme.ACMEError;
+import org.dogtagpki.acme.ACMEException;
 import org.dogtagpki.acme.ACMEIdentifier;
 import org.dogtagpki.acme.ACMEMetadata;
 import org.dogtagpki.acme.ACMENonce;
@@ -53,35 +55,39 @@ import org.dogtagpki.acme.database.ACMEDatabase;
 import org.dogtagpki.acme.database.ACMEDatabaseConfig;
 import org.dogtagpki.acme.issuer.ACMEIssuer;
 import org.dogtagpki.acme.issuer.ACMEIssuerConfig;
-import org.dogtagpki.acme.realm.ACMERealm;
-import org.dogtagpki.acme.realm.ACMERealmConfig;
 import org.dogtagpki.acme.scheduler.ACMEScheduler;
 import org.dogtagpki.acme.scheduler.ACMESchedulerConfig;
 import org.dogtagpki.acme.validator.ACMEValidator;
 import org.dogtagpki.acme.validator.ACMEValidatorConfig;
 import org.dogtagpki.acme.validator.ACMEValidatorsConfig;
+import org.dogtagpki.util.cert.CertUtil;
 import org.mozilla.jss.netscape.security.pkcs.PKCS10;
 import org.mozilla.jss.netscape.security.util.Utils;
 import org.mozilla.jss.netscape.security.x509.X500Name;
 import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 
+import com.netscape.cms.realm.RealmCommon;
+import com.netscape.cms.realm.RealmConfig;
 import com.netscape.cms.tomcat.ProxyRealm;
+import com.netscape.cmscore.apps.CMS;
+import com.netscape.cmscore.apps.CMSEngine;
+import java.util.Arrays;
+import org.mozilla.jss.asn1.ASN1Util;
+import org.mozilla.jss.asn1.INTEGER;
+import org.mozilla.jss.asn1.SEQUENCE;
 
 /**
  * @author Endi S. Dewata
  */
-public class ACMEEngine {
+public class ACMEEngine extends CMSEngine {
 
-    public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(ACMEEngine.class);
+    public static final org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(ACMEEngine.class);
 
     public static ACMEEngine INSTANCE;
-
-    private String id;
 
     private ACMEEngineConfig config;
     private ACMEPolicy policy;
 
-    private Properties monitorsConfig;
     private ACMEEngineConfigSource engineConfigSource = null;
 
     public Random random;
@@ -97,11 +103,9 @@ public class ACMEEngine {
     private ACMEIssuerConfig issuerConfig;
     private ACMEIssuer issuer;
 
-    private ACMESchedulerConfig schedulerConfig;
     private ACMEScheduler scheduler;
 
-    private ACMERealmConfig realmConfig;
-    private ACMERealm realm;
+    private RealmCommon realm;
 
     private boolean noncesPersistent;
     private Map<String, ACMENonce> nonces = new ConcurrentHashMap<>();
@@ -111,15 +115,8 @@ public class ACMEEngine {
     }
 
     public ACMEEngine() {
+        super("ACME");
         INSTANCE = this;
-    }
-
-    public String getID() {
-        return id;
-    }
-
-    public void setID(String id) {
-        this.id = id;
     }
 
     /**
@@ -196,7 +193,29 @@ public class ACMEEngine {
         return config.getBaseURL();
     }
 
-    public void loadConfig(String filename) throws Exception {
+    public void loadLoggingProperties(String loggingProperties) throws Exception {
+
+        File file = new File(loggingProperties);
+        if (!file.exists()) return;
+
+        logger.info("Loading " + loggingProperties);
+        Properties properties = new Properties();
+        properties.load(new FileReader(file));
+
+        for (String key : properties.stringPropertyNames()) {
+            String value = properties.getProperty(key);
+
+            logger.info("- " + key + ": " + value);
+            if (!key.endsWith(".level")) continue;
+
+            String loggerName = key.substring(0, key.length() - 6);
+            java.util.logging.Level level = java.util.logging.Level.parse(value);
+
+            Logger.getLogger(loggerName).setLevel(level);
+        }
+    }
+
+    public void loadEngineConfig(String filename) throws Exception {
 
         File configFile = new File(filename);
 
@@ -354,7 +373,7 @@ public class ACMEEngine {
         try (FileReader reader = new FileReader(schedulerConfigFile)) {
             props.load(reader);
         }
-        schedulerConfig = ACMESchedulerConfig.fromProperties(props);
+        ACMESchedulerConfig schedulerConfig = ACMESchedulerConfig.fromProperties(props);
 
         logger.info("Initializing ACME scheduler");
 
@@ -366,7 +385,7 @@ public class ACMEEngine {
     public void initMonitors(String filename) throws Exception {
 
         File monitorsConfigFile = new File(filename);
-        monitorsConfig = new Properties();
+        Properties monitorsConfig = new Properties();
 
         if (monitorsConfigFile.exists()) {
             logger.info("Loading ACME monitors config from " + filename);
@@ -421,72 +440,43 @@ public class ACMEEngine {
     public void initRealm(String filename) throws Exception {
 
         File realmConfigFile = new File(filename);
-
+        RealmConfig realmConfig = null;
         if (realmConfigFile.exists()) {
             logger.info("Loading ACME realm config from " + realmConfigFile);
             Properties props = new Properties();
             try (FileReader reader = new FileReader(realmConfigFile)) {
                 props.load(reader);
             }
-            realmConfig = ACMERealmConfig.fromProperties(props);
+            realmConfig = RealmConfig.fromProperties(props);
 
         } else {
             logger.info("Loading default ACME realm config");
-            realmConfig = new ACMERealmConfig();
+            realmConfig = new RealmConfig();
         }
 
         logger.info("Initializing ACME realm");
 
         String className = realmConfig.getClassName();
-        Class<ACMERealm> realmClass = (Class<ACMERealm>) Class.forName(className);
+        Class<RealmCommon> realmClass = (Class<RealmCommon>) Class.forName(className);
 
         realm = realmClass.getDeclaredConstructor().newInstance();
         realm.setConfig(realmConfig);
-        realm.init();
+        realm.start();
 
-        ProxyRealm.registerRealm(id, new RealmBase() {
-            @Override
-            public Principal getPrincipal(String username) {
-                return null;
-            }
-
-            @Override
-            public String getPassword(String username) {
-                return null;
-            }
-
-            @Override
-            public Principal authenticate(String username, String password) {
-                try {
-                    return realm.authenticate(username, password);
-                } catch (Exception e) {
-                    logger.warn("Unable to authenticate with username: " + e.getMessage(), e);
-                    throw new RuntimeException(e);
-                }
-            }
-
-            @Override
-            public Principal authenticate(final X509Certificate[] certs) {
-                try {
-                    return realm.authenticate(certs);
-                } catch (Exception e) {
-                    logger.warn("Unable to authenticate with certificate: " + e.getMessage(), e);
-                    throw new RuntimeException(e);
-                }
-            }
-        });
+        ProxyRealm.registerRealm(id, realm);
     }
 
     public void start() throws Exception {
 
         logger.info("Starting ACME engine");
 
-        String catalinaBase = System.getProperty("catalina.base");
-        String serverConfDir = catalinaBase + File.separator + "conf";
+        String instanceDir = CMS.getInstanceDir();
+        String serverConfDir = instanceDir + File.separator + "conf";
         String acmeConfDir = serverConfDir + File.separator + id;
 
         logger.info("ACME configuration directory: " + acmeConfDir);
-        loadConfig(acmeConfDir + File.separator + "engine.conf");
+        loadLoggingProperties(acmeConfDir + File.separator + "logging.properties");
+        loadEngineConfig(acmeConfDir + File.separator + "engine.conf");
 
         Boolean noncePersistent = config.getNoncesPersistent();
         this.noncesPersistent =  noncePersistent != null ? noncePersistent : false;
@@ -503,10 +493,14 @@ public class ACMEEngine {
         logger.info("ACME engine started");
     }
 
-    public void shutdownDatabase() throws Exception {
+    public void shutdownDatabase() {
         if (database == null) return;
 
-        database.close();
+        try {
+            database.close();
+        } catch (Exception e) {
+            logger.error("Error closing the database", e);
+        }
         database = null;
     }
 
@@ -543,7 +537,7 @@ public class ACMEEngine {
     public void shutdownRealm() throws Exception {
         if (realm == null) return;
 
-        realm.close();
+        realm.stop();
         realm = null;
     }
 
@@ -608,16 +602,14 @@ public class ACMEEngine {
         }
 
         if (nonce == null) {
-            // TODO: generate proper exception
-            throw new Exception("Invalid nonce: " + value);
+            throw createBadNonceException("Invalid nonce: " + value);
         }
 
         long currentTime = System.currentTimeMillis();
         long expirationTime = nonce.getExpirationTime().getTime();
 
         if (expirationTime <= currentTime) {
-            // TODO: generate proper exception
-            throw new Exception("Expired nonce: " + value);
+            throw createBadNonceException("Expired nonce: " + value);
         }
 
         logger.info("Valid nonce: " + value);
@@ -642,7 +634,7 @@ public class ACMEEngine {
 
         Signature signer;
         PublicKey publicKey;
-
+        byte[] jwsSignature;
         if ("RS256".equals(alg)) {
 
             signer = Signature.getInstance("SHA256withRSA", "Mozilla-JSS");
@@ -658,36 +650,73 @@ public class ACMEEngine {
 
             RSAPublicKeySpec keySpec = new RSAPublicKeySpec(modulus, publicExponent);
             publicKey = keyFactory.generatePublic(keySpec);
+            jwsSignature = Base64.decodeBase64(jws.getSignature());
+        } else if ("ES256".equals(alg)){
+            signer = Signature.getInstance("SHA256withECDSA", "Mozilla-JSS");
 
+            String kty = jwk.getKty();
+            KeyFactory keyFactory = KeyFactory.getInstance(kty, "Mozilla-JSS");
+            AlgorithmParameters algoParameters = AlgorithmParameters.getInstance(kty);
+
+            String crv = jwk.getCrv();
+            ECGenParameterSpec ecGenParameterSpec;
+            if ("P-256".equals(crv)) {
+                ecGenParameterSpec = new ECGenParameterSpec("secp256r1");
+            } else {
+                ACMEError error = new ACMEError();
+                error.setType("urn:ietf:params:acme:error:badSignatureAlgorithm");
+                error.setDetail("EC curve of type " + crv + " not supported\n" +
+                                "Try again with P-256.");
+                throw new ACMEException(HttpServletResponse.SC_BAD_REQUEST, error);
+            }
+            algoParameters.init(ecGenParameterSpec);
+            ECParameterSpec ecParameterSpec = algoParameters.getParameterSpec(ECParameterSpec.class);
+
+            String x = jwk.getX();
+            BigInteger biX = new BigInteger(1, Base64.decodeBase64(x));
+
+            String y = jwk.getY();
+            BigInteger biY = new BigInteger(1, Base64.decodeBase64(y));
+
+            ECPoint ecPoint = new ECPoint(biX, biY);
+            ECPublicKeySpec ecKeySpec = new ECPublicKeySpec(ecPoint, ecParameterSpec);
+            publicKey = keyFactory.generatePublic(ecKeySpec);
+            logger.debug("PublicKey: {}", Base64.encodeBase64String(publicKey.getEncoded()));
+            byte[] rawSign = Base64.decodeBase64(jws.getSignature());
+
+            // JWS signature is the combination of the pair (R, S) but JSS is
+            // expecting the pair in a ASN1 Sequence so the format has to be converted
+            // See https://www.rfc-editor.org/rfc/rfc7518.html#page-9 for JWS format
+            // JSS check signature using NSS and it is expecting the structure
+            // at https://github.com/nss-dev/nss/blob/09d1123bf42daeb7538dbf7416a4530f1b1a2f23/lib/cryptohi/dsautil.c#L16
+            SEQUENCE seq = new SEQUENCE();
+            INTEGER i1 = new INTEGER(Arrays.copyOfRange(rawSign, 0, 32));
+            INTEGER i2 = new INTEGER(Arrays.copyOfRange(rawSign, 32, 64));
+
+            seq.addElement(i1);
+            seq.addElement(i2);
+            jwsSignature = ASN1Util.encode(seq);
         } else {
-            ResponseBuilder builder = Response.status(Response.Status.BAD_REQUEST);
-            builder.type("application/problem+json");
-
             ACMEError error = new ACMEError();
             error.setType("urn:ietf:params:acme:error:badSignatureAlgorithm");
             error.setDetail("Signature of type " + alg + " not supported\n" +
                     "Try again with RS256.");
-            builder.entity(error);
 
-            throw new WebApplicationException(builder.build());
+            throw new ACMEException(HttpServletResponse.SC_BAD_REQUEST, error);
         }
-
-        validateJWS(jws, signer, publicKey);
-    }
-
-    public void validateJWS(JWS jws, Signature signer, PublicKey publicKey) throws Exception {
 
         logger.info("Validating JWS");
 
         // https://tools.ietf.org/html/rfc7515
 
         String message = jws.getProtectedHeader() + "." + jws.getPayload();
-        byte[] signature = Base64.decodeBase64(jws.getSignature());
 
+        logger.debug("Message: {}", message);
+        logger.debug("Signature: {}", jwsSignature);
         signer.initVerify(publicKey);
         signer.update(message.getBytes());
 
-        if (!signer.verify(signature)) {
+        if (!signer.verify(jwsSignature)) {
             throw new Exception("Invalid JWS");
         }
     }
@@ -733,15 +762,12 @@ public class ACMEEngine {
 
             logger.info("Invalid account: " + accountID);
 
-            ResponseBuilder builder = Response.status(Response.Status.UNAUTHORIZED);
-            builder.type("application/problem+json");
-
             ACMEError error = new ACMEError();
             error.setType("urn:ietf:params:acme:error:unauthorized");
             error.setDetail("Invalid account: " + accountID);
-            builder.entity(error);
 
-            throw new WebApplicationException(builder.build());
+            throw new ACMEException(HttpServletResponse.SC_UNAUTHORIZED, error);
+
         }
     }
 
@@ -749,17 +775,33 @@ public class ACMEEngine {
 
         logger.info("Account does not exist: " + accountID);
 
-        ResponseBuilder builder = Response.status(Response.Status.BAD_REQUEST);
-        builder.type("application/problem+json");
-
         ACMEError error = new ACMEError();
         error.setType("urn:ietf:params:acme:error:accountDoesNotExist");
         error.setDetail("Account does not exist on the server: " + accountID + "\n" +
                 "Remove the account from the client, for example:\n" +
                 "$ rm -rf /etc/letsencrypt/accounts/<ACME server>");
-        builder.entity(error);
 
-        return new WebApplicationException(builder.build());
+        throw new ACMEException(HttpServletResponse.SC_BAD_REQUEST, error);
+    }
+
+    public Exception createMalformedException(String desc) {
+
+        ACMEError error = new ACMEError();
+        error.setType("urn:ietf:params:acme:error:malformed");
+        error.setDetail("Malformed request: " + desc);
+
+        throw new ACMEException(HttpServletResponse.SC_BAD_REQUEST, error);
+    }
+
+    public Exception createBadNonceException(String detail) {
+
+        logger.warn("Bad nonce: " + detail);
+
+        ACMEError error = new ACMEError();
+        error.setType("urn:ietf:params:acme:error:badNonce");
+        error.setDetail(detail);
+
+        return new ACMEException(HttpServletResponse.SC_BAD_REQUEST, error);
     }
 
     public void updateAccount(ACMEAccount account) throws Exception {
@@ -972,9 +1014,8 @@ public class ACMEEngine {
                 // No need to check order expiration since it's irrelevant for revocation.
                 logger.info("Account issued the certificate; revocation OK");
                 return;
-            } else {
-                logger.info("Account did not issue the certificate");
             }
+            logger.info("Account did not issue the certificate");
         }
 
         // Case 2: validate using authorization records (if available)

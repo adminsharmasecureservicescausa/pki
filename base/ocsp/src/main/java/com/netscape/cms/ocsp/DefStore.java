@@ -19,6 +19,7 @@ package com.netscape.cms.ocsp;
 
 import java.math.BigInteger;
 import java.security.MessageDigest;
+import java.security.cert.CRLException;
 import java.security.cert.X509CRL;
 import java.security.cert.X509CRLEntry;
 import java.util.Arrays;
@@ -67,7 +68,7 @@ import com.netscape.cmsutil.ocsp.UnknownInfo;
  */
 public class DefStore implements IDefStore, IExtendedPluginInfo {
 
-    public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(DefStore.class);
+    public static final org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(DefStore.class);
 
     // refreshInSec is useful in the master-clone situation.
     // clone does not know that the CRL has been updated in
@@ -77,7 +78,7 @@ public class DefStore implements IDefStore, IExtendedPluginInfo {
     private static final String PROP_REFRESH_IN_SEC = "refreshInSec";
     private static final int DEF_REFRESH_IN_SEC = 0;
 
-    public static final BigInteger BIG_ZERO = new BigInteger("0");
+    public static final BigInteger BIG_ZERO = BigInteger.ZERO;
     public static final Long MINUS_ONE = Long.valueOf(-1);
 
     private static final String PROP_BY_NAME =
@@ -91,7 +92,7 @@ public class DefStore implements IDefStore, IExtendedPluginInfo {
     protected Hashtable<String, Long> mReqCounts = new Hashtable<>();
     protected boolean mNotFoundGood = true;
     protected boolean mUseCache = true;
-    protected boolean mByName = true;
+    protected boolean mByName = false;
     protected boolean mIncludeNextUpdate = false;
     protected Hashtable<String, CRLIPContainer> mCacheCRLIssuingPoints = new Hashtable<>();
     private ConfigStore mConfig;
@@ -148,7 +149,7 @@ public class DefStore implements IDefStore, IExtendedPluginInfo {
 
         mUseCache = mConfig.getBoolean(PROP_USE_CACHE, true);
 
-        mByName = mConfig.getBoolean(PROP_BY_NAME, true);
+        mByName = mConfig.getBoolean(PROP_BY_NAME, false);
 
         // To include next update in the OCSP response. If included,
         // PSM (client) will check to see if the revoked information
@@ -204,11 +205,7 @@ public class DefStore implements IDefStore, IExtendedPluginInfo {
     @Override
     public long getReqCount(String id) {
         Long c = mReqCounts.get(id);
-
-        if (c == null)
-            return 0;
-        else
-            return c.longValue();
+        return c == null ? 0 : c.longValue();
     }
 
     public void incReqCount(String id) {
@@ -238,9 +235,7 @@ public class DefStore implements IDefStore, IExtendedPluginInfo {
     }
 
     public void deleteCRLsInCA(String caName, boolean oldCRLs) throws EBaseException {
-        DBSSession s = dbSubsystem.createSession();
-
-        try {
+        try (DBSSession s = dbSubsystem.createSession()) {
             CRLIssuingPointRecord cp = readCRLIssuingPoint(caName);
 
             if (cp == null)
@@ -276,9 +271,6 @@ public class DefStore implements IDefStore, IExtendedPluginInfo {
                 }
                 s.delete(rep_dn);
             }
-        } finally {
-            if (s != null)
-                s.close();
         }
     }
 
@@ -318,20 +310,21 @@ public class DefStore implements IDefStore, IExtendedPluginInfo {
 
         CertID cid = req.getCertID();
         INTEGER serialNo = cid.getSerialNumber();
-        logger.info("DefStore: Processing request for cert 0x" + serialNo.toString(16));
+        logger.info("DefStore: Processing OCSP request for cert 0x" + serialNo.toString(16));
 
         // cache result to speed up the performance
         X509CertImpl theCert = null;
         X509CRLImpl theCRL = null;
         CRLIssuingPointRecord theRec = null;
-        byte keyhsh[] = cid.getIssuerKeyHash().toByteArray();
+        byte[] keyhsh = cid.getIssuerKeyHash().toByteArray();
+        byte[] namehash = cid.getIssuerNameHash().toByteArray();
         logger.info("DefStore: Issuer key hash: " + new String(Hex.encodeHex(keyhsh)));
 
         CRLIPContainer matched = mCacheCRLIssuingPoints.get(new String(keyhsh));
         logger.info("DefStore: CRL issuing point container: " + matched);
 
         if (matched == null) {
-            logger.info("DefStore: Searching for objectclass=" + CRLIssuingPointRecord.class.getName());
+            logger.info("DefStore: Searching for issuing point records");
             Enumeration<CRLIssuingPointRecord> recs = searchCRLIssuingPointRecord(
                     "objectclass=" + CRLIssuingPointRecord.class.getName(),
                     100);
@@ -352,40 +345,41 @@ public class DefStore implements IDefStore, IExtendedPluginInfo {
 
                 MessageDigest md = MessageDigest.getInstance(cid.getDigestName());
                 X509Key key = (X509Key) cert.getPublicKey();
-                byte digest[] = md.digest(key.getKey());
-                logger.info("DefStore:   Digest: " + new String(Hex.encodeHex(digest)));
 
-                if (!Arrays.equals(digest, keyhsh)) {
+                byte[] digest = md.digest(key.getKey());
+                logger.info("DefStore:   Digest: {}", new String(Hex.encodeHex(digest)));
+                byte[] name = md.digest(cert.getSubjectObj().getX500Name().getEncoded());
+
+                if (!Arrays.equals(digest, keyhsh) || !Arrays.equals(name, namehash)) {
+                    theCert = cert;
                     continue;
                 }
 
-                logger.info("DefStore: Found issuer");
-
+                logger.info("DefStore: Found issuer: " + cert.getSubjectName());
                 theCert = cert;
                 theRec = rec;
                 incReqCount(theRec.getId());
 
-                byte crldata[] = rec.getCRL();
-                logger.info("DefStore: CRL: " + crldata);
+                byte[] crldata = rec.getCRL();
 
                 if (crldata == null) {
                     throw new Exception("Missing CRL data");
                 }
 
                 if (rec.getCRLCache() == null) {
-                    logger.debug("DefStore: start building x509 crl impl");
+                    logger.info("DefStore: CRL cache not available -> parsing CRL data");
                     try {
                         theCRL = new X509CRLImpl(crldata);
                     } catch (Exception e) {
                         logger.error(CMS.getLogMessage("OCSP_DECODE_CRL", e.toString()), e);
                         throw e;
                     }
-                    logger.debug("DefStore: done building x509 crl impl");
+                    logger.info("DefStore: CRL number: " + theCRL.getCRLNumber());
                 } else {
-                    logger.debug("DefStore: using crl cache");
+                    logger.info("DefStore: CRL cache available");
                 }
 
-                logger.info("DefStore: Adding CRL issuing point container for " + new String(Hex.encodeHex(digest)));
+                logger.info("DefStore: Adding CRL issuing point container for {}", new String(Hex.encodeHex(digest)));
                 mCacheCRLIssuingPoints.put(new String(digest), new CRLIPContainer(theRec, theCert, theCRL));
                 break;
             }
@@ -397,16 +391,17 @@ public class DefStore implements IDefStore, IExtendedPluginInfo {
             incReqCount(theRec.getId());
         }
 
-        logger.info("DefStore: Issuer: " + theCert);
+        logger.debug("DefStore: Issuer cert: " + theCert);
 
         if (theCert == null) {
-            throw new Exception("Missing issuer certificate");
+            logger.warn("DefStore: Missing issuer certificate");
+            // Unknown cert so respond with unknown state
+            return new SingleResponse(cid, new UnknownInfo(), new GeneralizedTime(new Date()), null);
         }
 
-        logger.info("DefStore: Issuer: " + theCert.getSubjectX500Principal());
+        logger.info("DefStore: Issuer DN: " + theCert.getSubjectX500Principal());
 
-        // check the serial number
-        logger.info("Checked Status of certificate 0x" + serialNo.toString(16));
+        logger.info("DefStore: Checking status of cert 0x" + serialNo.toString(16));
 
         GeneralizedTime thisUpdate;
 
@@ -418,7 +413,7 @@ public class DefStore implements IDefStore, IExtendedPluginInfo {
             thisUpdate = new GeneralizedTime(d);
         }
 
-        logger.debug("DefStore: this update: " + thisUpdate.toDate());
+        logger.info("DefStore: This update: " + thisUpdate.toDate());
 
         // this is an optional field
         GeneralizedTime nextUpdate;
@@ -435,7 +430,7 @@ public class DefStore implements IDefStore, IExtendedPluginInfo {
             nextUpdate = new GeneralizedTime(d);
         }
 
-        logger.debug("DefStore: next update: " + (nextUpdate == null ? null : nextUpdate.toDate()));
+        logger.info("DefStore: Next update: " + (nextUpdate == null ? null : nextUpdate.toDate()));
 
         CertStatus certStatus;
 
@@ -444,6 +439,7 @@ public class DefStore implements IDefStore, IExtendedPluginInfo {
             certStatus = new UnknownInfo();
 
             if (theRec == null) {
+                logger.info("DefStore: CRL not found -> Unknown");
                 return new SingleResponse(cid, certStatus, thisUpdate, nextUpdate);
             }
 
@@ -454,34 +450,41 @@ public class DefStore implements IDefStore, IExtendedPluginInfo {
                 RevokedCertificate rc = cache.get(new BigInteger(serialNo.toString()));
                 if (rc == null) {
                     if (isNotFoundGood()) {
+                        logger.info("DefStore: Cert not found in CRL cache -> Good");
                         certStatus = new GoodInfo();
                     } else {
+                        logger.info("DefStore: Cert not found in CRL cached -> Unknown");
                         certStatus = new UnknownInfo();
                     }
                 } else {
-
+                    logger.info("DefStore: Cert found in CRL cache -> Revoked");
                     certStatus = new RevokedInfo(
                             new GeneralizedTime(
                                     rc.getRevocationDate()));
                 }
+            } else {
+                logger.info("DefStore: CRL cache not found -> Unknown");
             }
 
             return new SingleResponse(cid, certStatus, thisUpdate,
                     nextUpdate);
         }
 
-        logger.debug("DefStore: evaluating x509 crl impl");
+        logger.info("DefStore: Getting CRL entry for cert 0x" + serialNo.toString(16));
         X509CRLEntry crlentry = theCRL.getRevokedCertificate(new BigInteger(serialNo.toString()));
 
         if (crlentry == null) {
             // good or unknown
             if (isNotFoundGood()) {
+                logger.info("DefStore: CRL entry not found -> Good");
                 certStatus = new GoodInfo();
             } else {
+                logger.info("DefStore: CRL entry not found -> Unknown");
                 certStatus = new UnknownInfo();
             }
 
         } else {
+            logger.info("DefStore: CRL entry found -> Revoked");
             certStatus = new RevokedInfo(new GeneralizedTime(
                             crlentry.getRevocationDate()));
         }
@@ -514,26 +517,20 @@ public class DefStore implements IDefStore, IExtendedPluginInfo {
     public Enumeration<CRLIssuingPointRecord> searchCRLIssuingPointRecord(String filter,
             int maxSize)
             throws EBaseException {
-        DBSSession s = dbSubsystem.createSession();
         Vector<CRLIssuingPointRecord> v = new Vector<>();
 
-        try {
+        try (DBSSession s = dbSubsystem.createSession()) {
             DBSearchResults sr = s.search(getBaseDN(), filter, maxSize);
             while (sr.hasMoreElements()) {
                 v.add((CRLIssuingPointRecord) sr.nextElement());
             }
-        } finally {
-            if (s != null)
-                s.close();
         }
         return v.elements();
     }
 
     public synchronized void modifyCRLIssuingPointRecord(String name,
             ModificationSet mods) throws EBaseException {
-        DBSSession s = dbSubsystem.createSession();
-
-        try {
+        try (DBSSession s = dbSubsystem.createSession()) {
             String dn = "cn=" +
                     transformDN(name) + "," + getBaseDN();
 
@@ -541,9 +538,6 @@ public class DefStore implements IDefStore, IExtendedPluginInfo {
         } catch (EBaseException e) {
             logger.error("modifyCRLIssuingPointRecord: " + e.getMessage(), e);
             throw e;
-        } finally {
-            if (s != null)
-                s.close();
         }
     }
 
@@ -553,19 +547,15 @@ public class DefStore implements IDefStore, IExtendedPluginInfo {
     @Override
     public CRLIssuingPointRecord readCRLIssuingPoint(String name)
             throws EBaseException {
-        DBSSession s = dbSubsystem.createSession();
         CRLIssuingPointRecord rec = null;
 
-        try {
+        try (DBSSession s = dbSubsystem.createSession()) {
             String dn = "cn=" +
                     transformDN(name) + "," + getBaseDN();
 
             if (s != null) {
                 rec = (CRLIssuingPointRecord) s.read(dn);
             }
-        } finally {
-            if (s != null)
-                s.close();
         }
         return rec;
     }
@@ -581,20 +571,13 @@ public class DefStore implements IDefStore, IExtendedPluginInfo {
     @Override
     public void deleteCRLIssuingPointRecord(String id)
             throws EBaseException {
-
-        DBSSession s = null;
-
-        try {
-            s = dbSubsystem.createSession();
+        try (DBSSession s = dbSubsystem.createSession()) {
             String name = "cn=" + transformDN(id) + "," + getBaseDN();
             logger.debug("DefStore::deleteCRLIssuingPointRecord: Attempting to delete: " + name);
             if (s != null) {
                 deleteAllCRLsInCA(id);
                 s.delete(name);
             }
-        } finally {
-            if (s != null)
-                s.close();
         }
     }
 
@@ -604,33 +587,24 @@ public class DefStore implements IDefStore, IExtendedPluginInfo {
     @Override
     public void addCRLIssuingPoint(String name, CRLIssuingPointRecord rec)
             throws EBaseException {
-        DBSSession s = dbSubsystem.createSession();
-
-        try {
+        try (DBSSession s = dbSubsystem.createSession()) {
             String dn = "cn=" +
                     transformDN(name) + "," + getBaseDN();
 
             s.add(dn, rec);
-        } finally {
-            if (s != null)
-                s.close();
         }
     }
 
     public Enumeration<RepositoryRecord> searchRepository(String name, String filter)
             throws EBaseException {
-        DBSSession s = dbSubsystem.createSession();
         Vector<RepositoryRecord> v = new Vector<>();
 
-        try {
+        try (DBSSession s = dbSubsystem.createSession()) {
             DBSearchResults sr = s.search("cn=" + transformDN(name) + "," + getBaseDN(),
                         filter);
             while (sr.hasMoreElements()) {
                 v.add((RepositoryRecord) sr.nextElement());
             }
-        } finally {
-            if (s != null)
-                s.close();
         }
         return v.elements();
     }
@@ -642,51 +616,37 @@ public class DefStore implements IDefStore, IExtendedPluginInfo {
     public void addRepository(String name, String thisUpdate,
             RepositoryRecord rec)
             throws EBaseException {
-        DBSSession s = dbSubsystem.createSession();
-
-        try {
+        try (DBSSession s = dbSubsystem.createSession()) {
             String dn = "ou=" + thisUpdate + ",cn=" +
                     transformDN(name) + "," + getBaseDN();
 
             s.add(dn, rec);
-        } finally {
-            if (s != null)
-                s.close();
         }
     }
 
     public void modifyCertRecord(String name, String thisUpdate,
             String sno,
             ModificationSet mods) throws EBaseException {
-        DBSSession s = dbSubsystem.createSession();
-
-        try {
+        try (DBSSession s = dbSubsystem.createSession()) {
             String dn = "cn=" + sno + ",ou=" + thisUpdate +
                     ",cn=" + transformDN(name) + "," + getBaseDN();
 
             if (s != null)
                 s.modify(dn, mods);
-        } finally {
-            if (s != null)
-                s.close();
         }
     }
 
     public Enumeration<CertRecord> searchCertRecord(String name, String thisUpdate,
             String filter) throws EBaseException {
-        DBSSession s = dbSubsystem.createSession();
         Vector<CertRecord> v = new Vector<>();
 
-        try {
+        try (DBSSession s = dbSubsystem.createSession()) {
             DBSearchResults sr = s.search("ou=" + thisUpdate + ",cn=" +
                         transformDN(name) + "," + getBaseDN(),
                         filter);
             while (sr.hasMoreElements()) {
                 v.add((CertRecord) sr.nextElement());
             }
-        } finally {
-            if (s != null)
-                s.close();
         }
         return v.elements();
     }
@@ -694,19 +654,15 @@ public class DefStore implements IDefStore, IExtendedPluginInfo {
     public CertRecord readCertRecord(String name, String thisUpdate,
             String sno)
             throws EBaseException {
-        DBSSession s = dbSubsystem.createSession();
         CertRecord rec = null;
 
-        try {
+        try (DBSSession s = dbSubsystem.createSession()) {
             String dn = "cn=" + sno + ",ou=" + thisUpdate +
                     ",cn=" + transformDN(name) + "," + getBaseDN();
 
             if (s != null) {
                 rec = (CertRecord) s.read(dn);
             }
-        } finally {
-            if (s != null)
-                s.close();
         }
         return rec;
     }
@@ -717,16 +673,11 @@ public class DefStore implements IDefStore, IExtendedPluginInfo {
     public void addCertRecord(String name, String thisUpdate,
             String sno, CertRecord rec)
             throws EBaseException {
-        DBSSession s = dbSubsystem.createSession();
-
-        try {
+        try (DBSSession s = dbSubsystem.createSession()) {
             String dn = "cn=" + sno + ",ou=" + thisUpdate +
                     ",cn=" + transformDN(name) + "," + getBaseDN();
 
             s.add(dn, rec);
-        } finally {
-            if (s != null)
-                s.close();
         }
     }
 
@@ -806,8 +757,9 @@ public class DefStore implements IDefStore, IExtendedPluginInfo {
             try {
                 mods.add(CRLIssuingPointRecord.ATTR_CRL,
                         Modification.MOD_REPLACE, crl.getEncoded());
-            } catch (Exception e) {
-                // ignore
+            } catch (CRLException e) {
+                logger.error("Unable to store CRL: " + e.getMessage(), e);
+                throw new EBaseException("Unable to store CRL: " + e.getMessage(), e);
             }
             logger.debug("DefStore: ready to CRL update " +
                     crl.getIssuerDN().getName());
@@ -877,7 +829,7 @@ class CRLIPContainer {
 
 class DefStoreCRLUpdater extends Thread {
 
-    public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(DefStoreCRLUpdater.class);
+    public static final org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(DefStoreCRLUpdater.class);
 
     private Hashtable<String, CRLIPContainer> mCache = null;
     private int mSec = 0;

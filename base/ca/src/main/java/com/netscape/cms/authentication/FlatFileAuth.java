@@ -31,18 +31,18 @@ import java.util.Hashtable;
 import java.util.Locale;
 import java.util.StringTokenizer;
 
+import org.dogtagpki.server.authentication.AuthManager;
 import org.dogtagpki.server.authentication.AuthManagerConfig;
 import org.dogtagpki.server.authentication.AuthToken;
+import org.dogtagpki.server.authentication.AuthenticationConfig;
 
 import com.netscape.certsrv.authentication.AuthCredentials;
 import com.netscape.certsrv.authentication.EInvalidCredentials;
 import com.netscape.certsrv.authentication.EMissingCredential;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.EPropertyNotFound;
 import com.netscape.certsrv.base.IExtendedPluginInfo;
 import com.netscape.certsrv.profile.EProfileException;
 import com.netscape.certsrv.property.IDescriptor;
-import com.netscape.cms.profile.ProfileAuthenticator;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.request.Request;
@@ -53,8 +53,7 @@ import com.netscape.cmscore.request.Request;
  *
  * @version $Revision$, $Date$
  */
-public class FlatFileAuth
-        implements ProfileAuthenticator, IExtendedPluginInfo {
+public class FlatFileAuth extends AuthManager implements IExtendedPluginInfo {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(FlatFileAuth.class);
 
@@ -96,16 +95,7 @@ public class FlatFileAuth
         return s;
     }
 
-    /** name of this authentication manager instance */
-    protected String mName = null;
-
     protected String FFAUTH = "FlatFileAuth";
-
-    /** name of the authentication manager plugin */
-    protected String mImplName = null;
-
-    /** configuration store */
-    protected AuthManagerConfig mConfig;
 
     /**
      * This array is created as to include all the requested attributes
@@ -122,65 +112,26 @@ public class FlatFileAuth
      */
     protected Hashtable<String, Hashtable<String, String>> entries = null;
 
-    /**
-     * Get the named property
-     * If the property is not set, use s as the default, and create
-     * a new value for the property in the config file.
-     *
-     * @param propertyName Property name
-     * @param s The default value of the property
-     */
-    protected String getPropertyS(String propertyName, String s)
-            throws EBaseException {
-        String p;
-
-        try {
-            p = mConfig.getString(propertyName);
-        } catch (EPropertyNotFound e) {
-            mConfig.put(propertyName, s);
-            p = s;
-        }
-        return p;
-    }
-
     @Override
     public boolean isSSLClientRequired() {
         return false;
     }
 
-    /**
-     * Get the named property,
-     * If the property is not set, use b as the default, and create
-     * a new value for the property in the config file.
-     *
-     * @param propertyName Property name
-     * @param b The default value of the property
-     */
-    protected boolean getPropertyB(String propertyName, boolean b)
-            throws EBaseException {
-        boolean p;
-
-        try {
-            p = mConfig.getBoolean(propertyName);
-        } catch (EPropertyNotFound e) {
-            mConfig.put(propertyName, b ? "true" : "false");
-            p = b;
-        }
-        return p;
-    }
-
     @Override
-    public void init(String name, String implName, AuthManagerConfig config)
+    public void init(
+            AuthenticationConfig authenticationConfig,
+            String name, String implName, AuthManagerConfig config)
             throws EBaseException {
+        this.authenticationConfig = authenticationConfig;
         mName = name;
         mImplName = implName;
         mConfig = config;
 
         try {
-            mFilename = getPropertyS(PROP_FILENAME, mFilename);
-            mKeyAttributes = getPropertyS(PROP_KEYATTRIBUTES, mKeyAttributes);
-            mAuthAttrs = getPropertyS(PROP_AUTHATTRS, mAuthAttrs);
-            mDeferOnFailure = getPropertyB(PROP_DEFERONFAILURE, mDeferOnFailure);
+            mFilename = mConfig.getString(PROP_FILENAME, mFilename);
+            mKeyAttributes = mConfig.getString(PROP_KEYATTRIBUTES, mKeyAttributes);
+            mAuthAttrs = mConfig.getString(PROP_AUTHATTRS, mAuthAttrs);
+            mDeferOnFailure = mConfig.getBoolean(PROP_DEFERONFAILURE, mDeferOnFailure);
         } catch (EBaseException e) {
             return;
         }
@@ -313,43 +264,34 @@ public class FlatFileAuth
     }
 
     private String writeFile(String key) {
-        BufferedReader reader = null;
-        BufferedWriter writer = null;
-        String name = null;
-        boolean commentOutNextLine = false;
-        boolean done = false;
-        String line = null;
-        try {
-            reader = new BufferedReader(new FileReader(mFilename));
-            name = mFilename + "." + mDateFormat.format(new Date()) + "~";
-            writer = new BufferedWriter(new FileWriter(name));
-            if (reader != null && writer != null) {
-                while ((line = reader.readLine()) != null) {
-                    if (commentOutNextLine) {
-                        writer.write("#");
-                        commentOutNextLine = false;
-                    }
-                    if (line.indexOf(key) > -1) {
-                        writer.write("#");
-                        commentOutNextLine = true;
-                    }
-                    writer.write(line);
-                    writer.newLine();
-                }
-                done = true;
-            }
-        } catch (Exception e) {
-            logger.warn("FlatFileAuth: " + CMS.getLogMessage("FILE_ERROR", e.getMessage()), e);
-        }
 
-        try {
-            if (reader != null) {
-                reader.close();
+        String name = mFilename + "." + mDateFormat.format(new Date()) + "~";
+        boolean done = false;
+
+        try (BufferedReader reader = new BufferedReader(new FileReader(mFilename));
+                BufferedWriter writer = new BufferedWriter(new FileWriter(name))) {
+
+            boolean commentOutNextLine = false;
+            String line;
+
+            while ((line = reader.readLine()) != null) {
+
+                if (commentOutNextLine) {
+                    writer.write("#");
+                    commentOutNextLine = false;
+                }
+
+                if (line.indexOf(key) > -1) {
+                    writer.write("#");
+                    commentOutNextLine = true;
+                }
+
+                writer.write(line);
+                writer.newLine();
             }
-            if (writer != null) {
-                writer.flush();
-                writer.close();
-            }
+
+            done = true;
+
         } catch (Exception e) {
             logger.warn("FlatFileAuth: " + CMS.getLogMessage("FILE_ERROR", e.getMessage()), e);
         }
@@ -398,51 +340,54 @@ public class FlatFileAuth
      */
     protected Hashtable<String, Hashtable<String, String>> readFile(File f, String[] keys)
             throws IOException {
-        logger.debug("FlatFileAuth: Reading file: " + f.getName());
-        BufferedReader file = new BufferedReader(new FileReader(f));
 
-        String line;
+        logger.debug("FlatFileAuth: Reading file: " + f.getName());
+
         Hashtable<String, Hashtable<String, String>> allusers = new Hashtable<>();
         Hashtable<String, String> entry = null;
-        int linenum = 0;
 
-        while ((line = file.readLine()) != null) {
-            linenum++;
-            line = line.trim();
-            if (line.length() > 0 && line.charAt(0) == '#') {
-                continue;
-            }
-            int colon = line.indexOf(':');
+        try (BufferedReader file = new BufferedReader(new FileReader(f))) {
 
-            if (entry == null) {
-                entry = new Hashtable<>();
-            }
+            int linenum = 0;
+            String line;
 
-            if (colon == -1) { // no colon -> empty line signifies end of record
-                if (!line.trim().equals("")) {
-                    if (file != null) {
-                        file.close();
+            while ((line = file.readLine()) != null) {
+
+                linenum++;
+                line = line.trim();
+
+                if (line.length() > 0 && line.charAt(0) == '#') {
+                    continue;
+                }
+
+                if (entry == null) {
+                    entry = new Hashtable<>();
+                }
+
+                int colon = line.indexOf(':');
+                if (colon == -1) { // no colon -> empty line signifies end of record
+
+                    if (!line.trim().equals("")) {
+                        throw new IOException(FFAUTH + ": Parsing error, " +
+                                "colon missing from line " + linenum + " of " + f.getName());
                     }
-                    throw new IOException(FFAUTH + ": Parsing error, " +
-                            "colon missing from line " + linenum + " of " + f.getName());
+
+                    if (entry.size() > 0) {
+                        putEntry(allusers, entry, keys);
+                        entry = null;
+                    }
+
+                    continue;
                 }
-                if (entry.size() > 0) {
-                    putEntry(allusers, entry, keys);
-                    entry = null;
-                }
-                continue;
+
+                String attr = line.substring(0, colon).trim();
+                String val = line.substring(colon + 1).trim();
+
+                entry.put(attr, val);
             }
-
-            String attr = line.substring(0, colon).trim();
-            String val = line.substring(colon + 1).trim();
-
-            entry.put(attr, val);
         }
 
         putEntry(allusers, entry, keys);
-        if (file != null) {
-            file.close();
-        }
         return allusers;
     }
 
@@ -562,10 +507,10 @@ public class FlatFileAuth
         } catch (EInvalidCredentials e) {
             // If defer on failure is false, then we re-throw the exception
             // which causes the request to be rejected
-            if (!mDeferOnFailure) {
-                throw e;
-            } else {
+            if (mDeferOnFailure) {
                 logger.warn("FlatFileAuth: Since defering on failure - ignore invalid creds");
+            } else {
+                throw e;
             }
         }
 
@@ -613,26 +558,8 @@ public class FlatFileAuth
         return mConfigParams;
     }
 
-    /**
-     * Returns the configuration store used by this authentication manager
-     */
-    @Override
-    public AuthManagerConfig getConfigStore() {
-        return mConfig;
-    }
-
     @Override
     public void shutdown() {
-    }
-
-    @Override
-    public String getName() {
-        return mName;
-    }
-
-    @Override
-    public String getImplName() {
-        return mImplName;
     }
 
     @Override

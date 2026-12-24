@@ -36,8 +36,8 @@ import com.netscape.certsrv.profile.EProfileException;
 import com.netscape.certsrv.property.Descriptor;
 import com.netscape.certsrv.property.EPropertyException;
 import com.netscape.certsrv.property.IDescriptor;
+import com.netscape.cms.profile.common.PolicyDefaultConfig;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.request.Request;
 
 /**
@@ -92,7 +92,7 @@ public class SubjectAltNameExtDefault extends EnrollExtDefault {
     }
 
     @Override
-    public void init(CAEngineConfig engineConfig, ConfigStore config) throws EProfileException {
+    public void init(CAEngineConfig engineConfig, PolicyDefaultConfig config) throws EProfileException {
         super.init(engineConfig, config);
         refreshConfigAndValueNames();
     }
@@ -255,10 +255,9 @@ public class SubjectAltNameExtDefault extends EnrollExtDefault {
                     logger.debug("GN size is zero");
                     deleteExtension(PKIXExtensions.SubjectAlternativeName_Id.toString(), info);
                     return;
-                } else {
-                    logger.debug("GN size is non zero (" + gn.size() + ")");
-                    ext.set(SubjectAlternativeNameExtension.SUBJECT_NAME, gn);
                 }
+                logger.debug("GN size is non zero (" + gn.size() + ")");
+                ext.set(SubjectAlternativeNameExtension.SUBJECT_NAME, gn);
             } else {
                 throw new EPropertyException(CMS.getUserMessage(
                             locale, "CMS_INVALID_PROPERTY", name));
@@ -306,11 +305,7 @@ public class SubjectAltNameExtDefault extends EnrollExtDefault {
                 if (ext == null) {
                     return null;
                 }
-                if (ext.isCritical()) {
-                    return "true";
-                } else {
-                    return "false";
-                }
+                return ext.isCritical() ? "true" : "false";
             } else if (name.equals(VAL_GENERAL_NAMES)) {
                 ext =
                         (SubjectAlternativeNameExtension)

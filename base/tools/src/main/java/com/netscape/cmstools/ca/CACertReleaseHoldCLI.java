@@ -22,19 +22,22 @@ import java.io.BufferedReader;
 import java.io.InputStreamReader;
 
 import org.apache.commons.cli.CommandLine;
-import org.dogtagpki.cli.CommandCLI;
+import org.dogtagpki.cli.CLIException;
 
 import com.netscape.certsrv.ca.CACertClient;
 import com.netscape.certsrv.cert.CertData;
 import com.netscape.certsrv.cert.CertRequestInfo;
+import com.netscape.certsrv.client.PKIClient;
+import com.netscape.certsrv.client.SubsystemClient;
 import com.netscape.certsrv.dbs.certdb.CertId;
 import com.netscape.certsrv.request.RequestStatus;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
 /**
  * @author Endi S. Dewata
  */
-public class CACertReleaseHoldCLI extends CommandCLI {
+public class CACertReleaseHoldCLI extends SubsystemCommandCLI {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CACertReleaseHoldCLI.class);
 
@@ -47,31 +50,23 @@ public class CACertReleaseHoldCLI extends CommandCLI {
 
     @Override
     public void printHelp() {
-        formatter.printHelp(getFullName() + " <Serial Number> [OPTIONS...]", options);
+        formatter.printHelp(getFullName() + " [OPTIONS] <serial numbers>", options);
     }
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
+
         options.addOption(null, "force", false, "Force");
     }
 
-    @Override
-    public void execute(CommandLine cmd) throws Exception {
+    public void releaseCert(
+            CACertClient certClient,
+            CertId certID,
+            boolean force) throws Exception {
 
-        String[] cmdArgs = cmd.getArgs();
-
-        if (cmdArgs.length != 1) {
-            throw new Exception("Missing Serial Number.");
-        }
-
-        CertId certID = new CertId(cmdArgs[0]);
-
-        MainCLI mainCLI = (MainCLI) getRoot();
-        mainCLI.init();
-
-        CACertClient certClient = certCLI.getCertClient();
-
-        if (!cmd.hasOption("force")) {
+        if (!force) {
 
             CertData certData = certClient.getCert(certID);
 
@@ -108,8 +103,38 @@ public class CACertReleaseHoldCLI extends CommandCLI {
                 CACertCLI.printCertData(certData, false, false);
             }
         } else {
-            MainCLI.printMessage("Request \"" + certRequestInfo.getRequestID() + "\": "
+            MainCLI.printMessage("Request \"" + certRequestInfo.getRequestID().toHexString() + "\": "
                     + certRequestInfo.getRequestStatus());
+        }
+    }
+
+    @Override
+    public void execute(CommandLine cmd) throws Exception {
+
+        String[] cmdArgs = cmd.getArgs();
+
+        if (cmdArgs.length == 0) {
+            throw new CLIException("Missing serial numbers");
+        }
+
+        boolean force = cmd.hasOption("force");
+
+        MainCLI mainCLI = (MainCLI) getRoot();
+        mainCLI.init();
+
+        PKIClient client = getPKIClient();
+        SubsystemClient subsystemClient = getSubsystemClient(client);
+        CACertClient certClient = new CACertClient(subsystemClient);
+
+        for (String cmdArg : cmdArgs) {
+            CertId certID = null;
+            try {
+                certID = new CertId(cmdArg);
+                releaseCert(certClient, certID, force);
+            } catch (Exception e) {
+                mainCLI.handleException(new CLIException("Unable to release certificate " + cmdArg + ": " + e.getMessage(), e));
+                // continue to the next cert
+            }
         }
     }
 }

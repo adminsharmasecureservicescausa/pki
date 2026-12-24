@@ -32,10 +32,8 @@ import com.netscape.cmscore.apps.DatabaseConfig;
 /**
  * A class represents a CRL repository. It stores all the
  * CRL issuing points.
- * <P>
  *
  * @author thomask
- * @version $Revision$, $Date$
  */
 public class CRLRepository extends Repository {
 
@@ -49,7 +47,7 @@ public class CRLRepository extends Repository {
      * Constructs a CRL repository.
      */
     public CRLRepository(DBSubsystem dbSubsystem) {
-        super(dbSubsystem, 10);
+        super(dbSubsystem, DEC);
     }
 
     @Override
@@ -67,47 +65,33 @@ public class CRLRepository extends Repository {
         rangeDN = dbConfig.getRequestRangeDN() + "," + dbSubsystem.getBaseDN();
         logger.info("CRLRepository: - range DN: " + rangeDN);
 
-        minSerialName = DBSubsystem.PROP_MIN_REQUEST_NUMBER;
-        String minSerial = dbConfig.getBeginRequestNumber();
-        if (minSerial != null) {
-            mMinSerialNo = new BigInteger(minSerial, mRadix);
-        }
+        mMinSerialNo = dbConfig.getBigInteger(DatabaseConfig.MIN_REQUEST_NUMBER, null);
         logger.info("CRLRepository: - min serial: " + mMinSerialNo);
 
-        maxSerialName = DBSubsystem.PROP_MAX_REQUEST_NUMBER;
-        String maxSerial = dbConfig.getEndRequestNumber();
-        if (maxSerial != null) {
-            mMaxSerialNo = new BigInteger(maxSerial, mRadix);
-        }
+        mMaxSerialNo = dbConfig.getBigInteger(DatabaseConfig.MAX_REQUEST_NUMBER, null);
         logger.info("CRLRepository: - max serial: " + mMaxSerialNo);
 
-        nextMinSerialName = DBSubsystem.PROP_NEXT_MIN_REQUEST_NUMBER;
         String nextMinSerial = dbConfig.getNextBeginRequestNumber();
         if (nextMinSerial == null || nextMinSerial.equals("-1")) {
             mNextMinSerialNo = null;
         } else {
-            mNextMinSerialNo = new BigInteger(nextMinSerial, mRadix);
+            mNextMinSerialNo = dbConfig.getBigInteger(DatabaseConfig.NEXT_MIN_REQUEST_NUMBER, null);
         }
         logger.info("CRLRepository: - next min serial: " + mNextMinSerialNo);
 
-        nextMaxSerialName = DBSubsystem.PROP_NEXT_MAX_REQUEST_NUMBER;
         String nextMaxSerial = dbConfig.getNextEndRequestNumber();
         if (nextMaxSerial == null || nextMaxSerial.equals("-1")) {
             mNextMaxSerialNo = null;
         } else {
-            mNextMaxSerialNo = new BigInteger(nextMaxSerial, mRadix);
+            mNextMaxSerialNo = dbConfig.getBigInteger(DatabaseConfig.NEXT_MAX_REQUEST_NUMBER, null);
         }
         logger.info("CRLRepository: - next max serial: " + mNextMaxSerialNo);
 
-        String lowWaterMark = dbConfig.getRequestLowWaterMark();
-        if (lowWaterMark != null) {
-            mLowWaterMarkNo = new BigInteger(lowWaterMark, mRadix);
-        }
+        mLowWaterMarkNo = dbConfig.getBigInteger(DatabaseConfig.REQUEST_LOW_WATER_MARK, null);
+        logger.debug("CRLRepository: - low water mark serial: " + mNextMaxSerialNo);
 
-        String incrementNo = dbConfig.getRequestIncrement();
-        if (incrementNo != null) {
-            mIncrementNo = new BigInteger(incrementNo, mRadix);
-        }
+        mIncrementNo = dbConfig.getBigInteger(DatabaseConfig.REQUEST_INCREMENT, null);
+        logger.debug("CRLRepository: - increment serial: " + mIncrementNo);
 
         /*
         DBRegistry reg = dbService.getRegistry();
@@ -129,6 +113,64 @@ public class CRLRepository extends Repository {
         */
     }
 
+    public void setMinSerialConfig() throws EBaseException {
+
+        DatabaseConfig dbConfig = dbSubsystem.getDBConfigStore();
+        String serial = mMinSerialNo.toString(mRadix);
+        if (mRadix == HEX && idGenerator == IDGenerator.LEGACY_2) {
+           serial = "0x" + serial;
+        }
+        logger.debug("CRLRepository: Setting min serial number: " + serial);
+        dbConfig.setBeginRequestNumber(serial);
+    }
+
+    public void setMaxSerialConfig() throws EBaseException {
+
+        DatabaseConfig dbConfig = dbSubsystem.getDBConfigStore();
+        String serial = mMaxSerialNo.toString(mRadix);
+        if (mRadix == HEX && idGenerator == IDGenerator.LEGACY_2) {
+           serial = "0x" + serial;
+        }
+        logger.debug("CRLRepository: Setting max serial number: " + serial);
+        dbConfig.setEndRequestNumber(serial);
+    }
+
+    public void setNextMinSerialConfig() throws EBaseException {
+
+        DatabaseConfig dbConfig = dbSubsystem.getDBConfigStore();
+
+        if (mNextMinSerialNo == null) {
+            logger.debug("CRLRepository: Removing next min number");
+            dbConfig.removeNextBeginRequestNumber();
+
+        } else {
+            String serial = mNextMinSerialNo.toString(mRadix);
+            if (mRadix == HEX && idGenerator == IDGenerator.LEGACY_2) {
+               serial = "0x" + serial;
+            }
+            logger.debug("CRLRepository: Setting next min number: " + serial);
+            dbConfig.setNextBeginRequestNumber(serial);
+        }
+    }
+
+    public void setNextMaxSerialConfig() throws EBaseException {
+
+        DatabaseConfig dbConfig = dbSubsystem.getDBConfigStore();
+
+        if (mNextMaxSerialNo == null) {
+            logger.debug("CRLRepository: Removing next max number");
+            dbConfig.removeNextEndRequestNumber();
+
+        } else {
+            String serial = mNextMaxSerialNo.toString(mRadix);
+            if (mRadix == HEX && idGenerator == IDGenerator.LEGACY_2) {
+               serial = "0x" + serial;
+            }
+            logger.debug("CRLRepository: Setting next max number: " + serial);
+            dbConfig.setNextEndRequestNumber(serial);
+        }
+    }
+
     /**
      * Removes all objects with this repository.
      */
@@ -147,6 +189,7 @@ public class CRLRepository extends Repository {
 
         try {
             String name = mLdapCRLIssuingPointName + "=" + rec.getId() + "," + mBaseDN;
+            logger.info("CRLRepository: Adding " + name);
 
             s.add(name, rec);
         } finally {
@@ -199,6 +242,8 @@ public class CRLRepository extends Repository {
             s = dbSubsystem.createSession();
 
             String name = mLdapCRLIssuingPointName + "=" + id + "," + mBaseDN;
+            logger.info("CRLRepository: Reading " + name);
+
             rec = (CRLIssuingPointRecord) s.read(name);
 
         } finally {
@@ -221,6 +266,7 @@ public class CRLRepository extends Repository {
         try {
             s = dbSubsystem.createSession();
             String name = mLdapCRLIssuingPointName + "=" + id + "," + mBaseDN;
+            logger.info("CRLRepository: Deleting " + name);
 
             if (s != null)
                 s.delete(name);
@@ -243,6 +289,7 @@ public class CRLRepository extends Repository {
 
         try {
             String name = mLdapCRLIssuingPointName + "=" + id + "," + mBaseDN;
+            logger.info("CRLRepository: Modifying " + name);
 
             if (s != null)
                 s.modify(name, mods);

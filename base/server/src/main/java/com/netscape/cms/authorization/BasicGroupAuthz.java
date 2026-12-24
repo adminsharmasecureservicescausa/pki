@@ -17,14 +17,15 @@
 // --- END COPYRIGHT BLOCK ---
 package com.netscape.cms.authorization;
 
+import java.util.Collection;
 import java.util.Enumeration;
 import java.util.Hashtable;
 import java.util.Vector;
 
 import org.dogtagpki.server.authentication.AuthToken;
+import org.dogtagpki.server.authorization.AuthzManager;
 import org.dogtagpki.server.authorization.AuthzManagerConfig;
 import org.dogtagpki.server.authorization.AuthzToken;
-import org.dogtagpki.server.authorization.IAuthzManager;
 import org.mozilla.jss.netscape.security.util.Utils;
 
 import com.netscape.certsrv.acls.EACLsException;
@@ -32,26 +33,15 @@ import com.netscape.certsrv.authorization.EAuthzAccessDenied;
 import com.netscape.certsrv.authorization.EAuthzInternalError;
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.IExtendedPluginInfo;
-import com.netscape.certsrv.evaluators.IAccessEvaluator;
-import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.apps.CMSEngine;
+import com.netscape.certsrv.evaluators.AccessEvaluator;
 import com.netscape.cmscore.usrgrp.Group;
 import com.netscape.cmscore.usrgrp.UGSubsystem;
 
-public class BasicGroupAuthz implements IAuthzManager, IExtendedPluginInfo {
+public class BasicGroupAuthz extends AuthzManager implements IExtendedPluginInfo {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(BasicGroupAuthz.class);
 
     private static final String GROUP = "group";
-
-    /* name of this authorization manager instance */
-    private String name;
-
-    /* name of the authorization manager plugin */
-    private String implName;
-
-    /* configuration store */
-    private AuthzManagerConfig config;
 
     /* group that is allowed to access resources */
     private String groupName;
@@ -77,16 +67,6 @@ public class BasicGroupAuthz implements IAuthzManager, IExtendedPluginInfo {
     }
 
     @Override
-    public String getName() {
-        return name;
-    }
-
-    @Override
-    public String getImplName() {
-        return implName;
-    }
-
-    @Override
     public void accessInit(String accessInfo) throws EBaseException {
         // TODO Auto-generated method stub
 
@@ -100,7 +80,6 @@ public class BasicGroupAuthz implements IAuthzManager, IExtendedPluginInfo {
             throw new EAuthzAccessDenied("No userid provided");
         }
 
-        CMSEngine engine = CMS.getCMSEngine();
         UGSubsystem ug = engine.getUGSubsystem();
         Group group = ug.getGroupFromName(groupName);
         if (!group.isMember(user)) {
@@ -145,12 +124,7 @@ public class BasicGroupAuthz implements IAuthzManager, IExtendedPluginInfo {
     }
 
     @Override
-    public AuthzManagerConfig getConfigStore() {
-        return config;
-    }
-
-    @Override
-    public Enumeration<ACL> getACLs() {
+    public Collection<ACL> getACLs() {
         // TODO Auto-generated method stub
         return null;
     }
@@ -168,19 +142,19 @@ public class BasicGroupAuthz implements IAuthzManager, IExtendedPluginInfo {
     }
 
     @Override
-    public Enumeration<IAccessEvaluator> aclEvaluatorElements() {
+    public Enumeration<AccessEvaluator> aclEvaluatorElements() {
         // TODO Auto-generated method stub
         return null;
     }
 
     @Override
-    public void registerEvaluator(String type, IAccessEvaluator evaluator) {
+    public void registerEvaluator(String type, AccessEvaluator evaluator) {
         // TODO Auto-generated method stub
 
     }
 
     @Override
-    public Hashtable<String, IAccessEvaluator> getAccessEvaluators() {
+    public Hashtable<String, AccessEvaluator> getAccessEvaluators() {
         // TODO Auto-generated method stub
         return null;
     }

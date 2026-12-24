@@ -35,16 +35,17 @@ import org.mozilla.jss.asn1.ASN1Util;
 import org.mozilla.jss.netscape.security.util.Utils;
 
 import com.netscape.certsrv.base.EBaseException;
+import com.netscape.certsrv.dbs.certdb.CertId;
 import com.netscape.certsrv.logging.event.OCSPGenerationEvent;
-import com.netscape.certsrv.ocsp.IOCSPService;
-import com.netscape.certsrv.util.IStatsSubsystem;
 import com.netscape.cms.servlet.base.CMSServlet;
 import com.netscape.cms.servlet.common.CMSRequest;
-import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.apps.CMSEngine;
+import com.netscape.cmscore.logging.Auditor;
+import com.netscape.cmscore.util.StatsSubsystem;
 import com.netscape.cmsutil.ocsp.BasicOCSPResponse;
 import com.netscape.cmsutil.ocsp.OCSPRequest;
 import com.netscape.cmsutil.ocsp.OCSPResponse;
+import com.netscape.cmsutil.ocsp.OCSPResponseStatus;
 import com.netscape.cmsutil.ocsp.ResponseBytes;
 import com.netscape.cmsutil.ocsp.ResponseData;
 import com.netscape.cmsutil.ocsp.SingleResponse;
@@ -91,6 +92,10 @@ public class OCSPServlet extends CMSServlet {
 
     }
 
+    public OCSPResponse validate(OCSPRequest ocspRequest) throws Exception {
+        return null;
+    }
+
     /**
      * Process the HTTP request.
      * This method is invoked when the OCSP service receives a OCSP
@@ -104,8 +109,10 @@ public class OCSPServlet extends CMSServlet {
         HttpServletRequest httpReq = cmsReq.getHttpReq();
         HttpServletResponse httpResp = cmsReq.getHttpResp();
 
-        CMSEngine engine = CMS.getCMSEngine();
-        IStatsSubsystem statsSub = (IStatsSubsystem) engine.getSubsystem(IStatsSubsystem.ID);
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
+
+        StatsSubsystem statsSub = (StatsSubsystem) engine.getSubsystem(StatsSubsystem.ID);
         if (statsSub != null) {
             statsSub.startTiming("ocsp", true /* main action */);
         }
@@ -150,7 +157,7 @@ public class OCSPServlet extends CMSServlet {
 
             if (method != null && method.equals("POST")) {
 
-                logger.debug("OCSPServlet: processing POST request");
+                logger.info("OCSPServlet: Processing POST request");
 
                 int reqlen = httpReq.getContentLength();
 
@@ -185,7 +192,7 @@ public class OCSPServlet extends CMSServlet {
 
             } else {
 
-                logger.debug("OCSPServlet: processing GET request");
+                logger.debug("OCSPServlet: Processing GET request");
 
                 if ((pathInfo == null) ||
                         (pathInfo.equals("")) ||
@@ -214,25 +221,39 @@ public class OCSPServlet extends CMSServlet {
                 logger.debug("OCSPServlet: decoding request");
                 ocspReq = (OCSPRequest) reqTemplate.decode(is);
 
-                if ((ocspReq == null) ||
-                        (ocspReq.toString().equals(""))) {
-                    throw new Exception("OCSPServlet: Decoded OCSP request "
-                                       + "is empty or malformed");
+                if (logger.isDebugEnabled()) {
+                    logger.debug("OCSPServlet: OCSP Request:");
+                    logger.debug("OCSPServlet: " + Utils.base64encode(ASN1Util.encode(ocspReq), true));
+                }
+
+                if (ocspReq == null || ocspReq.toString().equals("")) {
+                    logger.error("OCSPServlet: Empty or malformed OCSP request");
+                    throw new Exception("OCSPServlet: Empty or malformed OCSP request");
+                }
+
+                TBSRequest tbsReq = ocspReq.getTBSRequest();
+
+                logger.debug("OCSPServlet: Cert status requests:");
+                for (int i = 0; i < tbsReq.getRequestCount(); i++) {
+                    com.netscape.cmsutil.ocsp.Request req = tbsReq.getRequestAt(i);
+                    CertId certID = new CertId(req.getCertID().getSerialNumber());
+                    logger.debug("OCSPServlet: - " + certID.toHexString());
                 }
 
                 logger.debug("OCSPServlet: validating request");
-                response = ((IOCSPService) mAuthority).validate(ocspReq);
+                response = validate(ocspReq);
 
                 if (response == null) {
-                    audit(OCSPGenerationEvent.createFailureEvent(auditSubjectID(), "Missing OCSP response"));
+                    auditor.log(OCSPGenerationEvent.createFailureEvent(auditSubjectID(), "Missing OCSP response"));
 
                 } else {
-                    audit(OCSPGenerationEvent.createSuccessEvent(auditSubjectID()));
+                    auditor.log(OCSPGenerationEvent.createSuccessEvent(auditSubjectID()));
                 }
 
             } catch (Exception e) {
-                logger.warn("OCSPServlet: " + e.getMessage(), e);
-                audit(OCSPGenerationEvent.createFailureEvent(auditSubjectID(), e.getMessage()));
+                logger.error("OCSPServlet: " + e.getMessage(), e);
+                auditor.log(OCSPGenerationEvent.createFailureEvent(auditSubjectID(), e.getMessage()));
+                response = new OCSPResponse(OCSPResponseStatus.INTERNAL_ERROR, null);
             }
 
             if (response != null) {
@@ -248,14 +269,6 @@ public class OCSPServlet extends CMSServlet {
                 // print out OCSP response in debug mode so that
                 // we can validate the response
                 if (logger.isDebugEnabled()) {
-                    logger.debug("OCSPServlet: OCSP Request:");
-                    logger.debug("OCSPServlet: " + Utils.base64encode(ASN1Util.encode(ocspReq), true));
-
-                    TBSRequest tbsReq = ocspReq.getTBSRequest();
-                    for (int i = 0; i < tbsReq.getRequestCount(); i++) {
-                        com.netscape.cmsutil.ocsp.Request req = tbsReq.getRequestAt(i);
-                        logger.debug("Serial Number: " + req.getCertID().getSerialNumber());
-                    }
 
                     logger.debug("OCSPServlet: OCSP Response Size:");
                     logger.debug("OCSPServlet: " + Integer.toString(respbytes.length));
@@ -280,10 +293,11 @@ public class OCSPServlet extends CMSServlet {
                             ResponseData data = basicRes.getResponseData();
                             for (int i = 0; i < data.getResponseCount(); i++) {
                                 SingleResponse res = data.getResponseAt(i);
+                                CertId certID = new CertId(res.getCertID().getSerialNumber());
                                 logger.debug("OCSPServlet: Serial Number: " +
-                                          res.getCertID().getSerialNumber());
+                                        certID.toHexString());
                                 logger.debug("OCSPServlet: Status: " +
-                                          res.getCertStatus().getClass().getName());
+                                        res.getCertStatus().getClass().getName());
                             }
                         }
                     }

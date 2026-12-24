@@ -18,10 +18,7 @@
 # All rights reserved.
 #
 
-from __future__ import absolute_import
-from __future__ import print_function
-
-import getopt
+import argparse
 import getpass
 import logging
 import os
@@ -31,7 +28,6 @@ import pki.cli
 import pki.nssdb
 import pki.server
 import pki.server.cli.nuxwdog
-import pki.server.instance
 import pki.util
 
 logger = logging.getLogger(__name__)
@@ -72,6 +68,46 @@ class InstanceCertExportCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('export', 'Export system certificates')
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument('--pkcs12-file')
+        self.parser.add_argument('--pkcs12-password')
+        self.parser.add_argument('--pkcs12-password-file')
+        self.parser.add_argument(
+            '--append',
+            action='store_true')
+        self.parser.add_argument(
+            '--no-trust-flags',
+            action='store_true')
+        self.parser.add_argument(
+            '--no-key',
+            action='store_true')
+        self.parser.add_argument(
+            '--no-chain',
+            action='store_true')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument('--mac-type')
+        self.parser.add_argument('--mac-digest')
+        self.parser.add_argument(
+            'nicknames',
+            nargs='*')
+
     def print_help(self):
         print('Usage: pki-server instance-cert-export [OPTIONS] [nicknames...]')
         print()
@@ -85,82 +121,50 @@ class InstanceCertExportCLI(pki.cli.CLI):
         print('      --no-trust-flags               Do not include trust flags')
         print('      --no-key                       Do not include private key')
         print('      --no-chain                     Do not include certificate chain')
+        print('      --mac-type <type>              MAC algorithm type:')
+        print('                                       classic - SHA256 with HMAC (default)')
+        print('                                       pbmac1 - PBMAC1 per RFC 9579')
+        print('      --mac-digest <digest>          MAC digest (for PBMAC1):')
+        print('                                       SHA256, SHA384, SHA512')
         print('  -v, --verbose                      Run in verbose mode.')
         print('      --debug                        Run in debug mode.')
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'pkcs12-file=', 'pkcs12-password=', 'pkcs12-password-file=',
-                'append', 'no-trust-flags', 'no-key', 'no-chain',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        nicknames = args
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        instance_name = 'pki-tomcat'
-        pkcs12_file = None
-        pkcs12_password = None
-        pkcs12_password_file = None
-        append = False
-        include_trust_flags = True
-        include_key = True
-        include_chain = True
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        instance_name = args.instance
+        pkcs12_file = args.pkcs12_file
+        pkcs12_password = args.pkcs12_password
+        pkcs12_password_file = args.pkcs12_password_file
+        append = args.append
+        include_trust_flags = not args.no_trust_flags
+        include_key = not args.no_key
+        include_chain = not args.no_chain
+        mac_type = args.mac_type
+        mac_digest = args.mac_digest
 
-            elif o == '--pkcs12-file':
-                pkcs12_file = a
-
-            elif o == '--pkcs12-password':
-                pkcs12_password = a
-
-            elif o == '--pkcs12-password-file':
-                pkcs12_password_file = a
-
-            elif o == '--append':
-                append = True
-
-            elif o == '--no-trust-flags':
-                include_trust_flags = False
-
-            elif o == '--no-key':
-                include_key = False
-
-            elif o == '--no-chain':
-                include_chain = False
-
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
+        nicknames = args.nicknames
 
         if not pkcs12_file:
             logger.error('missing output file')
             self.print_help()
             sys.exit(1)
 
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             logger.error('Invalid instance %s.', instance_name)
@@ -181,7 +185,9 @@ class InstanceCertExportCLI(pki.cli.CLI):
                 append=append,
                 include_trust_flags=include_trust_flags,
                 include_key=include_key,
-                include_chain=include_chain)
+                include_chain=include_chain,
+                mac_type=mac_type,
+                mac_digest=mac_digest)
         finally:
             nssdb.close()
 
@@ -191,6 +197,22 @@ class InstanceFindCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('find', 'Find instances')
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+
     def print_help(self):
         print('Usage: pki-server instance-find [OPTIONS]')
         print()
@@ -199,52 +221,41 @@ class InstanceFindCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:v', [
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        for o, _ in opts:
-            if o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        results = []
+        instances = []
         if os.path.exists(pki.server.PKIServer.BASE_DIR):
-            for f in os.listdir(pki.server.PKIServer.BASE_DIR):
+            for instance_name in os.listdir(pki.server.PKIServer.BASE_DIR):
 
-                if not os.path.isdir:
+                instance = pki.server.PKIServerFactory.create(instance_name)
+
+                if not instance.exists():
                     continue
 
-                results.append(f)
+                instances.append(instance)
 
-        self.print_message('%s entries matched' % len(results))
+        self.print_message('%s entries matched' % len(instances))
 
         first = True
-        for instance_name in results:
+        for instance in instances:
             if first:
                 first = False
             else:
                 print()
 
-            instance = pki.server.instance.PKIServerFactory.create(instance_name)
             instance.load()
 
             InstanceCLI.print_instance(instance)
@@ -255,6 +266,25 @@ class InstanceShowCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('show', 'Show instance')
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'instance_id',
+            nargs='?')
+
     def print_help(self):
         print('Usage: pki-server instance-show [OPTIONS] <instance ID>')
         print()
@@ -263,41 +293,27 @@ class InstanceShowCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        for o, _ in opts:
-            if o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
+        instance_name = args.instance_id
 
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
+        if instance_name is None:
+            raise pki.cli.CLIException('Missing instance ID')
 
-        if len(args) != 1:
-            logger.error('Missing instance ID')
-            self.print_help()
-            sys.exit(1)
-
-        instance_name = args[0]
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             logger.error('Invalid instance %s.', instance_name)
@@ -313,6 +329,25 @@ class InstanceStartCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('start', 'Start instance')
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'instance_id',
+            nargs='?')
+
     def print_help(self):
         print('Usage: pki-server instance-start [OPTIONS] <instance ID>')
         print()
@@ -321,41 +356,27 @@ class InstanceStartCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        for o, _ in opts:
-            if o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
+        instance_name = args.instance_id
 
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
+        if instance_name is None:
+            raise pki.cli.CLIException('Missing instance ID')
 
-        if len(args) != 1:
-            logger.error('Missing instance ID')
-            self.print_help()
-            sys.exit(1)
-
-        instance_name = args[0]
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             logger.error('Invalid instance %s.', instance_name)
@@ -376,6 +397,25 @@ class InstanceStopCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('stop', 'Stop instance')
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'instance_id',
+            nargs='?')
+
     def print_help(self):
         print('Usage: pki-server instance-stop [OPTIONS] <instance ID>')
         print()
@@ -384,41 +424,27 @@ class InstanceStopCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        for o, _ in opts:
-            if o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
+        instance_name = args.instance_id
 
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
+        if instance_name is None:
+            raise pki.cli.CLIException('Missing instance ID')
 
-        if len(args) != 1:
-            logger.error('Missing instance ID')
-            self.print_help()
-            sys.exit(1)
-
-        instance_name = args[0]
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             logger.error('Invalid instance %s.', instance_name)
@@ -439,6 +465,26 @@ class InstanceMigrateCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('migrate', 'Migrate instance')
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument('--tomcat')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'instance_id',
+            nargs='?')
+
     def print_help(self):
         print('Usage: pki-server instance-migrate [OPTIONS] <instance ID>')
         print()
@@ -448,54 +494,36 @@ class InstanceMigrateCLI(pki.cli.CLI):
         print('      --help                   Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'tomcat=',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        tomcat_version = None
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o == '--tomcat':
-                tomcat_version = pki.util.Version(a)
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        if len(args) != 1:
-            logger.error('Missing instance ID')
-            self.print_help()
-            sys.exit(1)
-
-        instance_name = args[0]
-
-        if not tomcat_version:
+        if args.tomcat:
+            tomcat_version = pki.util.Version(args.tomcat)
+        else:
             tomcat_version = pki.server.Tomcat.get_version()
+
+        instance_name = args.instance_id
+
+        if instance_name is None:
+            raise pki.cli.CLIException('Missing instance ID')
 
         logger.info('Migrating to Tomcat %s', tomcat_version)
 
         module = self.get_top_module().find_module('migrate')
 
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             logger.error('Invalid instance %s.', instance_name)
@@ -515,6 +543,25 @@ class InstanceNuxwdogEnableCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('nuxwdog-enable', 'Instance enable nuxwdog')
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'instance_id',
+            nargs='?')
+
     def print_help(self):
         print('Usage: pki-server instance-nuxwdog-enable [OPTIONS] <instance ID>')
         print()
@@ -523,43 +570,30 @@ class InstanceNuxwdogEnableCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'verbose', 'debug', 'help'])
+    def execute(self, argv, args=None):
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if not args:
+            args = self.parser.parse_args(args=argv)
+
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        for o, _ in opts:
-            if o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
+        instance_name = args.instance_id
 
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        if len(args) != 1:
-            logger.error('Missing instance ID')
-            self.print_help()
-            sys.exit(1)
-
-        instance_name = args[0]
+        if instance_name is None:
+            raise pki.cli.CLIException('Missing instance ID')
 
         module = self.get_top_module().find_module('nuxwdog-enable')
         module = pki.server.cli.nuxwdog.NuxwdogEnableCLI()
 
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             logger.error('Invalid instance %s.', instance_name)
@@ -577,6 +611,25 @@ class InstanceNuxwdogDisableCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('nuxwdog-disable', 'Instance disable nuxwdog')
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'instance_id',
+            nargs='?')
+
     def print_help(self):
         print('Usage: pki-server instance-nuxwdog-disable [OPTIONS] <instance ID>')
         print()
@@ -585,42 +638,29 @@ class InstanceNuxwdogDisableCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'verbose', 'debug', 'help'])
+    def execute(self, argv, args=None):
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if not args:
+            args = self.parser.parse_args(args=argv)
+
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        for o, _ in opts:
-            if o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
+        instance_name = args.instance_id
 
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        if len(args) != 1:
-            logger.error('Missing instance ID')
-            self.print_help()
-            sys.exit(1)
-
-        instance_name = args[0]
+        if instance_name is None:
+            raise pki.cli.CLIException('Missing instance ID')
 
         module = self.get_top_module().find_module('nuxwdog-disable')
 
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             logger.error('Invalid instance %s.', instance_name)
@@ -639,6 +679,34 @@ class InstanceExternalCertAddCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('externalcert-add', 'Add external certificate or chain to the instance')
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument('--cert-file')
+        self.parser.add_argument(
+            '--trust-args',
+            default='\",,\"')
+        self.parser.add_argument('--nickname')
+        self.parser.add_argument(
+            '--token',
+            default=pki.nssdb.INTERNAL_TOKEN_NAME)
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+
     def print_help(self):
         print('Usage: pki-server instance-externalcert-add [OPTIONS]')
         print()
@@ -653,54 +721,26 @@ class InstanceExternalCertAddCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'cert-file=', 'trust-args=', 'nickname=', 'token=',
-                'verbose', 'debug', 'help'])
+    def execute(self, argv, args=None):
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if not args:
+            args = self.parser.parse_args(args=argv)
+
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
-        cert_file = None
-        trust_args = '\",,\"'
-        nickname = None
-        token = pki.nssdb.INTERNAL_TOKEN_NAME
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--cert-file':
-                cert_file = a
-
-            elif o == '--trust-args':
-                trust_args = a
-
-            elif o == '--nickname':
-                nickname = a
-
-            elif o == '--token':
-                token = a
-
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
+        instance_name = args.instance
+        cert_file = args.cert_file
+        trust_args = args.trust_args
+        nickname = args.nickname
+        token = args.token
 
         if not cert_file:
             logger.error('Missing input file containing certificate')
@@ -712,7 +752,7 @@ class InstanceExternalCertAddCLI(pki.cli.CLI):
             self.print_help()
             sys.exit(1)
 
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             logger.error('Invalid instance %s.', instance_name)
@@ -732,26 +772,57 @@ class InstanceExternalCertAddCLI(pki.cli.CLI):
                            instance_name)
 
     def import_certs(self, instance, cert_file, nickname, token, trust_args):
+
+        logger.info('Importing %s into %s', cert_file, instance.nssdb_dir)
+
         password = instance.get_token_password(token)
         certdb = pki.nssdb.NSSDatabase(
             directory=instance.nssdb_dir,
             password=password,
             token=token)
-        _chain, nicks = certdb.import_cert_chain(
+        certdb.import_cert_chain(
             nickname=nickname,
             cert_chain_file=cert_file,
             trust_attributes=trust_args)
-        return nicks
+        return [nickname]
 
     def update_instance_config(self, instance, nicks, token):
+
         for nickname in nicks:
+            logger.info('Adding %s cert', nickname)
             instance.add_external_cert(nickname, token)
+
+        instance.store_external_certs()
 
 
 class InstanceExternalCertDeleteCLI(pki.cli.CLI):
 
     def __init__(self):
         super().__init__('externalcert-del', 'Delete external certificate from the instance')
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument('--nickname')
+        self.parser.add_argument(
+            '--token',
+            default=pki.nssdb.INTERNAL_TOKEN_NAME)
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
 
     def print_help(self):
         print('Usage: pki-server instance-externalcert-del [OPTIONS]')
@@ -764,52 +835,31 @@ class InstanceExternalCertDeleteCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=', 'nickname=', 'token=',
-                'verbose', 'debug', 'help'])
+    def execute(self, argv, args=None):
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if not args:
+            args = self.parser.parse_args(args=argv)
+
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
-        nickname = None
-        token = pki.nssdb.INTERNAL_TOKEN_NAME
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--nickname':
-                nickname = a
-
-            elif o == '--token':
-                token = a
-
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
+        instance_name = args.instance
+        nickname = args.nickname
+        token = args.token
 
         if not nickname:
             logger.error('Missing nickname')
             self.print_help()
             sys.exit(1)
 
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             logger.error('Invalid instance %s.', instance_name)
@@ -818,7 +868,11 @@ class InstanceExternalCertDeleteCLI(pki.cli.CLI):
         instance.load()
 
         self.remove_cert(instance, nickname, token)
+
+        logger.info('Removing %s cert', nickname)
         instance.delete_external_cert(nickname, token)
+
+        instance.store_external_certs()
 
         self.print_message('Certificate removed from instance %s.' %
                            instance_name)

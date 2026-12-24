@@ -21,7 +21,10 @@ package org.dogtagpki.server.tps.cms;
 import java.util.Hashtable;
 
 import org.dogtagpki.server.connector.IRemoteRequest;
+import org.dogtagpki.server.tps.TPSConfig;
+import org.dogtagpki.server.tps.TPSEngine;
 import org.dogtagpki.server.tps.TPSEngineConfig;
+
 import org.dogtagpki.server.tps.TPSSubsystem;
 import org.dogtagpki.server.tps.channel.SecureChannel;
 import org.dogtagpki.tps.main.TPSBuffer;
@@ -111,8 +114,7 @@ public class TKSRemoteRequestHandler extends RemoteRequestHandler
             throw new EBaseException("TKSRemoteRequestHandler: computeSessionKey(): input parameter null.");
         }
 
-        org.dogtagpki.server.tps.TPSEngine engine = org.dogtagpki.server.tps.TPSEngine.getInstance();
-        TPSEngineConfig conf = engine.getConfig();
+        TPSEngineConfig conf = this.getConfigStore();
 
         boolean serverKeygen = false;
 
@@ -123,7 +125,7 @@ public class TKSRemoteRequestHandler extends RemoteRequestHandler
                     tokenType + ".keyGen." +
                     keygenString + ".serverKeygen.enable", false);
 
-            logger.debug(method + "config serverkegGen enabled for " + keygenString + " : " + enabled);
+            logger.debug(method + " serverkegGen enabled for " + keygenString + " : " + enabled);
             if (enabled) {
                 serverKeygen = true;
                 break;
@@ -134,7 +136,9 @@ public class TKSRemoteRequestHandler extends RemoteRequestHandler
         if (keySet == null)
             keySet = conf.getString("tps.connector." + connid + ".keySet", "defKeySet");
 
-        TPSSubsystem subsystem = (TPSSubsystem) engine.getSubsystem(TPSSubsystem.ID);
+        TPSEngine engine = TPSEngine.getInstance();
+        TPSSubsystem subsystem =
+                (TPSSubsystem)  engine.getSubsystem(TPSSubsystem.ID);
         HttpConnector conn =
                 (HttpConnector) subsystem.getConnectionManager().getConnector(connid);
 
@@ -168,7 +172,7 @@ public class TKSRemoteRequestHandler extends RemoteRequestHandler
              * Note: serverKeygen and !serverKeygen returns different set of
              *     response values so "missing" might not be bad
              */
-            Integer ist = Integer.valueOf(IRemoteRequest.RESPONSE_STATUS_NOT_FOUND);
+            Integer ist = new Integer(IRemoteRequest.RESPONSE_STATUS_NOT_FOUND);
             String value = (String) response.get(IRemoteRequest.RESPONSE_STATUS);
             if (value == null) {
                 logger.debug("TKSRemoteRequestHandler: computeSessionKey(): status not found.");
@@ -206,6 +210,15 @@ public class TKSRemoteRequestHandler extends RemoteRequestHandler
                 response.put(IRemoteRequest.TKS_RESPONSE_DRM_Trans_DesKey, Util.specialDecode(value));
             }
 
+            value = (String) response.get(IRemoteRequest.TKS_RESPONSE_DRM_Trans_AesKey);
+            if (value == null) {
+                logger.debug("TKSRemoteRequestHandler: computeSessionKey(): response missing name-value pair for: " +
+                        IRemoteRequest.TKS_RESPONSE_DRM_Trans_AesKey);
+            } else {
+                logger.debug("TKSRemoteRequestHandler: computeSessionKey(): got IRemoteRequest.TKS_RESPONSE_DRM_Trans_AesKey ");
+                response.put(IRemoteRequest.TKS_RESPONSE_DRM_Trans_AesKey, Util.specialDecode(value));
+            }
+
             value = (String) response.get(IRemoteRequest.TKS_RESPONSE_KEK_DesKey);
             if (value == null) {
                 logger.debug("TKSRemoteRequestHandler: computeSessionKey(): response missing name-value pair for: " +
@@ -213,6 +226,14 @@ public class TKSRemoteRequestHandler extends RemoteRequestHandler
             } else {
                 logger.debug("TKSRemoteRequestHandler: computeSessionKey(): got IRemoteRequest.TKS_RESPONSE_KEK_DesKey");
                 response.put(IRemoteRequest.TKS_RESPONSE_KEK_DesKey, Util.specialDecode(value));
+            }
+            value = (String) response.get(IRemoteRequest.TKS_RESPONSE_KEK_AesKey);
+            if (value == null) {
+                logger.debug("TKSRemoteRequestHandler: computeSessionKey(): response missing name-value pair for: " +
+                        IRemoteRequest.TKS_RESPONSE_KEK_AesKey);
+            } else {
+                logger.debug("TKSRemoteRequestHandler: computeSessionKey(): got IRemoteRequest.TKS_RESPONSE_KEK_AesKey");
+                response.put(IRemoteRequest.TKS_RESPONSE_KEK_AesKey, Util.specialDecode(value));
             }
 
             value = (String) response.get(IRemoteRequest.TKS_RESPONSE_KeyCheck);
@@ -236,7 +257,7 @@ public class TKSRemoteRequestHandler extends RemoteRequestHandler
 
             return new TKSComputeSessionKeyResponse(response);
         } else {
-            logger.error("TKSRemoteRequestHandler: computeSessionKey(): no response content.");
+            logger.debug("TKSRemoteRequestHandler: computeSessionKey(): no response content.");
             throw new EBaseException("TKSRemoteRequestHandler: computeSessionKey(): no response content.");
         }
     }
@@ -261,8 +282,7 @@ public class TKSRemoteRequestHandler extends RemoteRequestHandler
             throw new EBaseException(method +  " invalid input!");
         }
 
-        org.dogtagpki.server.tps.TPSEngine engine = org.dogtagpki.server.tps.TPSEngine.getInstance();
-        TPSEngineConfig conf = engine.getConfig();
+        TPSEngineConfig conf = this.getConfigStore();
 
         boolean serverKeygen = false;
 
@@ -284,7 +304,9 @@ public class TKSRemoteRequestHandler extends RemoteRequestHandler
         if (keySet == null)
             keySet = conf.getString("tps.connector." + connid + ".keySet", "defKeySet");
 
-        TPSSubsystem subsystem = (TPSSubsystem) engine.getSubsystem(TPSSubsystem.ID);
+        TPSEngine engine = TPSEngine.getInstance();
+        TPSSubsystem subsystem =
+                (TPSSubsystem)  engine.getSubsystem(TPSSubsystem.ID);
         HttpConnector conn =
                 (HttpConnector) subsystem.getConnectionManager().getConnector(connid);
 
@@ -299,6 +321,9 @@ public class TKSRemoteRequestHandler extends RemoteRequestHandler
                 + Util.specialURLEncode(card_cryptogram.toBytesArray()) +
                 "&" + IRemoteRequest.TOKEN_KEYSET + "=" + keySet;
 
+        //logger.debug(method + " request to TKS: " + requestString);
+        logger.debug(method + " sending request to TKS...");
+        
         HttpResponse resp =
                 conn.send("computeSessionKey",
                         requestString
@@ -316,7 +341,7 @@ public class TKSRemoteRequestHandler extends RemoteRequestHandler
              * Note: serverKeygen and !serverKeygen returns different set of
              *     response values so "missing" might not be bad
              */
-            Integer ist = Integer.valueOf(IRemoteRequest.RESPONSE_STATUS_NOT_FOUND);
+            Integer ist = new Integer(IRemoteRequest.RESPONSE_STATUS_NOT_FOUND);
             String value = (String) response.get(IRemoteRequest.RESPONSE_STATUS);
             if (value == null) {
                 logger.debug(method + " status not found.");
@@ -343,6 +368,15 @@ public class TKSRemoteRequestHandler extends RemoteRequestHandler
             } else {
                 logger.debug(method + "got IRemoteRequest.TKS_RESPONSE_DRM_Trans_DesKey");
                 response.put(IRemoteRequest.TKS_RESPONSE_DRM_Trans_DesKey, Util.specialDecode(value));
+            }
+
+            value = (String) response.get(IRemoteRequest.TKS_RESPONSE_DRM_Trans_AesKey);
+            if (value == null) {
+                logger.debug("TKSRemoteRequestHandler: computeSessionKey(): response missing name-value pair for: " +
+                        IRemoteRequest.TKS_RESPONSE_DRM_Trans_AesKey);
+            } else {
+                logger.debug("TKSRemoteRequestHandler: computeSessionKey(): got IRemoteRequest.TKS_RESPONSE_DRM_Trans_AesKey ");
+                response.put(IRemoteRequest.TKS_RESPONSE_DRM_Trans_AesKey, Util.specialDecode(value));
             }
 
             value = (String) response.get(IRemoteRequest.TKS_RESPONSE_MacSessionKey);
@@ -374,6 +408,16 @@ public class TKSRemoteRequestHandler extends RemoteRequestHandler
                 response.put(IRemoteRequest.TKS_RESPONSE_KEK_DesKey, Util.specialDecode(value));
 
             }
+            value = (String) response.get(IRemoteRequest.TKS_RESPONSE_KEK_AesKey);
+            if (value == null) {
+                logger.debug(method + "response missing name-value pair for: " +
+                        IRemoteRequest.TKS_RESPONSE_KEK_AesKey);
+            } else {
+                logger.debug(method + " got IRemoteRequest.TKS_RESPONSE_KEK_AesKey");
+                response.put(IRemoteRequest.TKS_RESPONSE_KEK_AesKey, Util.specialDecode(value));
+
+            }
+
 
             value = (String) response.get(IRemoteRequest.TKS_RESPONSE_KeyCheck);
 
@@ -385,6 +429,19 @@ public class TKSRemoteRequestHandler extends RemoteRequestHandler
                 logger.debug(method + " got IRemoteRequest.TKS_RESPONSE_KeyCheck");
                 response.put(IRemoteRequest.TKS_RESPONSE_KeyCheck, Util.specialDecode(value));
             }
+            
+            // Applet and Alg Selection by Token Range Support - begin
+            value = (String) response.get(IRemoteRequest.TKS_RESPONSE_KeyCheck_Des);
+
+            if (value == null) {
+                logger.debug(method + "response missing name-value pair for: " +
+                        IRemoteRequest.TKS_RESPONSE_KeyCheck_Des);
+
+            } else {
+                logger.debug(method + " got IRemoteRequest.TKS_RESPONSE_KeyCheck_Des");
+                response.put(IRemoteRequest.TKS_RESPONSE_KeyCheck_Des, Util.specialDecode(value));
+            }
+            // Applet and Alg Selection by Token Range Support - end
 
             value = (String) response.get(IRemoteRequest.TKS_RESPONSE_HostCryptogram);
             if ( value == null ) {
@@ -399,7 +456,7 @@ public class TKSRemoteRequestHandler extends RemoteRequestHandler
             return new TKSComputeSessionKeyResponse(response);
 
         } else {
-            logger.error("TKSRemoteRequestHandler: computeSessionKeySCP02(): no response content.");
+            logger.debug("TKSRemoteRequestHandler: computeSessionKeySCP02(): no response content.");
             throw new EBaseException("TKSRemoteRequestHandler: computeSessionKeySCP02(): no response content.");
         }
 
@@ -439,7 +496,8 @@ public class TKSRemoteRequestHandler extends RemoteRequestHandler
             String tokenType)
             throws EBaseException {
 
-        String method = "TKSRemoteRequestHandler: computeSessionKeySCP02(): ";
+        String method = "TKSRemoteRequestHandler: computeSessionKeysSCP02(): ";
+
         logger.debug(method + " begins.");
         if (cuid == null || kdd == null || keyInfo == null ||
                 sequenceCounter == null
@@ -447,8 +505,7 @@ public class TKSRemoteRequestHandler extends RemoteRequestHandler
             throw new EBaseException("TKSRemoteRequestHandler: computeSessionKeySCP02(): input parameter null.");
         }
 
-        org.dogtagpki.server.tps.TPSEngine engine = org.dogtagpki.server.tps.TPSEngine.getInstance();
-        TPSEngineConfig conf = engine.getConfig();
+        TPSEngineConfig conf = this.getConfigStore();
 
         boolean serverKeygen = false;
 
@@ -465,11 +522,14 @@ public class TKSRemoteRequestHandler extends RemoteRequestHandler
                 break;
             }
         }
+        logger.debug(method + " final serverkegGen enabled? " + serverKeygen);
 
         if (keySet == null)
             keySet = conf.getString("tps.connector." + connid + ".keySet", "defKeySet");
 
-        TPSSubsystem subsystem = (TPSSubsystem) engine.getSubsystem(TPSSubsystem.ID);
+        TPSEngine engine = TPSEngine.getInstance();
+        TPSSubsystem subsystem =
+                (TPSSubsystem)  engine.getSubsystem(TPSSubsystem.ID);
         HttpConnector conn =
                 (HttpConnector) subsystem.getConnectionManager().getConnector(connid);
 
@@ -499,7 +559,7 @@ public class TKSRemoteRequestHandler extends RemoteRequestHandler
              * Note: serverKeygen and !serverKeygen returns different set of
              *     response values so "missing" might not be bad
              */
-            Integer ist = Integer.valueOf(IRemoteRequest.RESPONSE_STATUS_NOT_FOUND);
+            Integer ist = new Integer(IRemoteRequest.RESPONSE_STATUS_NOT_FOUND);
             String value = (String) response.get(IRemoteRequest.RESPONSE_STATUS);
             if (value == null) {
                 logger.debug("TKSRemoteRequestHandler: computeSessionKeySCP02(): status not found.");
@@ -554,7 +614,7 @@ public class TKSRemoteRequestHandler extends RemoteRequestHandler
             return new TKSComputeSessionKeyResponse(response);
 
         } else {
-            logger.error("TKSRemoteRequestHandler: computeSessionKeySCP02(): no response content.");
+            logger.debug("TKSRemoteRequestHandler: computeSessionKeySCP02(): no response content.");
             throw new EBaseException("TKSRemoteRequestHandler: computeSessionKeySCP02(): no response content.");
         }
     }
@@ -581,19 +641,20 @@ public class TKSRemoteRequestHandler extends RemoteRequestHandler
     public TKSCreateKeySetDataResponse createKeySetData (
             TPSBuffer NewMasterVer,
             TPSBuffer version,
-            TPSBuffer cuid, TPSBuffer kdd, int protocol, TPSBuffer wrappedDekSessionKey)
+            TPSBuffer cuid, TPSBuffer kdd, int protocol, TPSBuffer wrappedDekSessionKey, String oldKeySet)  // ** G&D 256 Key Rollover Support ** add oldKeySet parameter
             throws EBaseException {
         logger.debug("TKSRemoteRequestHandler: createKeySetData(): begins.");
         if (cuid == null || NewMasterVer == null || version == null) {
             throw new EBaseException("TKSRemoteRequestHandler: createKeySetData(): input parameter null.");
         }
 
-        org.dogtagpki.server.tps.TPSEngine engine = org.dogtagpki.server.tps.TPSEngine.getInstance();
-        TPSEngineConfig conf = engine.getConfig();
+        TPSEngineConfig conf = this.getConfigStore();
         if (keySet == null)
             keySet = conf.getString("tps.connector." + connid + ".keySet", "defKeySet");
 
-        TPSSubsystem subsystem = (TPSSubsystem) engine.getSubsystem(TPSSubsystem.ID);
+        TPSEngine engine = TPSEngine.getInstance();
+        TPSSubsystem subsystem =
+                (TPSSubsystem)  engine.getSubsystem(TPSSubsystem.ID);
         HttpConnector conn =
                 (HttpConnector) subsystem.getConnectionManager().getConnector(connid);
         logger.debug("TKSRemoteRequestHandler: createKeySetData(): sending request to tks.");
@@ -608,7 +669,14 @@ public class TKSRemoteRequestHandler extends RemoteRequestHandler
         if (wrappedDekSessionKey != null) { // We have secure channel protocol 02 trying to upgrade the key set.
             command += "&" + IRemoteRequest.WRAPPED_DEK_SESSION_KEY + "=" + Util.specialURLEncode(wrappedDekSessionKey);
         }
-
+        
+        // ** G&D 256 Key Rollover Support **
+        // include oldKeySet name in the request TKS if provided
+        if (oldKeySet != null) {
+            command += "&" + IRemoteRequest.TOKEN_OLD_KEYSET + "=" + oldKeySet;
+        }
+        logger.debug("TKSRemoteRequestHandler: createKeySetData(): request to TKS: " + command); 
+        
         HttpResponse resp =
                 conn.send("createKeySetData",
                         command);
@@ -619,7 +687,7 @@ public class TKSRemoteRequestHandler extends RemoteRequestHandler
             Hashtable<String, Object> response =
                     parseResponse(content);
             if (response == null) {
-                logger.warn("TKSRemoteRequestHandler: createKeySetData(): parseResponse returned null.");
+                logger.debug("TKSRemoteRequestHandler: createKeySetData(): parseResponse returned null.");
                 return null;
             }
 
@@ -627,7 +695,7 @@ public class TKSRemoteRequestHandler extends RemoteRequestHandler
              * When a value is not found in response, keep going so we know
              * what else is missing
              */
-            Integer ist = Integer.valueOf(IRemoteRequest.RESPONSE_STATUS_NOT_FOUND);
+            Integer ist = new Integer(IRemoteRequest.RESPONSE_STATUS_NOT_FOUND);
             String value = (String) response.get(IRemoteRequest.RESPONSE_STATUS);
             if (value == null) {
                 logger.debug("TKSRemoteRequestHandler: createKeySetData(): status not found.");
@@ -650,7 +718,7 @@ public class TKSRemoteRequestHandler extends RemoteRequestHandler
 
             return new TKSCreateKeySetDataResponse(response);
         } else {
-            logger.error("TKSRemoteRequestHandler: createKeySetData(): no response content.");
+            logger.debug("TKSRemoteRequestHandler: createKeySetData(): no response content.");
             throw new EBaseException("TKSRemoteRequestHandler: createKeySetData(): no response content.");
         }
     }
@@ -677,14 +745,13 @@ public class TKSRemoteRequestHandler extends RemoteRequestHandler
          * check for absurd dataSize values
          */
         if (dataSize <= 0 || dataSize > 1024) {
-            logger.error("TKSRemoteRequestHandler: computeRandomData(): invalid dataSize requested:" + dataSize);
+            logger.debug("TKSRemoteRequestHandler: computeRandomData(): invalid dataSize requested:" + dataSize);
             throw new EBaseException("TKSRemoteRequestHandler: computeRandomData(): invalid dataSize requested");
         }
-
         logger.debug("TKSRemoteRequestHandler: computeRandomData(): sending request to tks.");
-
-        org.dogtagpki.server.tps.TPSEngine engine = org.dogtagpki.server.tps.TPSEngine.getInstance();
-        TPSSubsystem subsystem = (TPSSubsystem) engine.getSubsystem(TPSSubsystem.ID);
+        TPSEngine engine = TPSEngine.getInstance();
+        TPSSubsystem subsystem =
+                (TPSSubsystem)  engine.getSubsystem(TPSSubsystem.ID);
         HttpConnector conn =
                 (HttpConnector) subsystem.getConnectionManager().getConnector(connid);
         HttpResponse resp =
@@ -701,7 +768,7 @@ public class TKSRemoteRequestHandler extends RemoteRequestHandler
              * When a value is not found in response, keep going so we know
              * what else is missing
              */
-            Integer ist = Integer.valueOf(IRemoteRequest.RESPONSE_STATUS_NOT_FOUND);
+            Integer ist = new Integer(IRemoteRequest.RESPONSE_STATUS_NOT_FOUND);
             String value = (String) response.get(IRemoteRequest.RESPONSE_STATUS);
             if (value == null) {
                 logger.debug("TKSRemoteRequestHandler: computeRandomData(): status not found.");
@@ -726,7 +793,7 @@ public class TKSRemoteRequestHandler extends RemoteRequestHandler
 
             return new TKSComputeRandomDataResponse(response);
         } else {
-            logger.error("TKSRemoteRequestHandler: computeRandomData(): no response content.");
+            logger.debug("TKSRemoteRequestHandler: computeRandomData(): no response content.");
             throw new EBaseException("TKSRemoteRequestHandler: computeRandomData(): no response content.");
         }
     }
@@ -760,13 +827,14 @@ public class TKSRemoteRequestHandler extends RemoteRequestHandler
             throw new EBaseException("TKSRemoteRequestHandler: encryptData(): input parameter null.");
         }
 
-        org.dogtagpki.server.tps.TPSEngine engine = org.dogtagpki.server.tps.TPSEngine.getInstance();
-        TPSEngineConfig conf = engine.getConfig();
+        TPSEngineConfig conf = this.getConfigStore();
 
         if (keySet == null)
             keySet = conf.getString("tps.connector." + connid + ".keySet", "defKeySet");
 
-        TPSSubsystem subsystem = (TPSSubsystem) engine.getSubsystem(TPSSubsystem.ID);
+        TPSEngine engine = TPSEngine.getInstance();
+        TPSSubsystem subsystem =
+                (TPSSubsystem)  engine.getSubsystem(TPSSubsystem.ID);
         HttpConnector conn =
                 (HttpConnector) subsystem.getConnectionManager().getConnector(connid);
         logger.debug("TKSRemoteRequestHandler: encryptData(): sending request to tks.");
@@ -790,7 +858,7 @@ public class TKSRemoteRequestHandler extends RemoteRequestHandler
              * When a value is not found in response, keep going so we know
              * what else is missing
              */
-            Integer ist = Integer.valueOf(IRemoteRequest.RESPONSE_STATUS_NOT_FOUND);
+            Integer ist = new Integer(IRemoteRequest.RESPONSE_STATUS_NOT_FOUND);
             String value = (String) response.get(IRemoteRequest.RESPONSE_STATUS);
             if (value == null) {
                 logger.debug("TKSRemoteRequestHandler: encryptData(): status not found.");
@@ -813,8 +881,15 @@ public class TKSRemoteRequestHandler extends RemoteRequestHandler
 
             return new TKSEncryptDataResponse(response);
         } else {
-            logger.error("TKSRemoteRequestHandler: encryptData(): no response content.");
+            logger.debug("TKSRemoteRequestHandler: encryptData(): no response content.");
             throw new EBaseException("TKSRemoteRequestHandler: encryptData(): no response content.");
         }
     }
+
+     private TPSEngineConfig getConfigStore() {
+        TPSEngine engine = TPSEngine.getInstance();
+        TPSEngineConfig configStore = engine.getConfig();
+        return configStore;
+    }
+
 }

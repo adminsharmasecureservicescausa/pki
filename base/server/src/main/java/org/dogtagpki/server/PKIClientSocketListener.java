@@ -17,11 +17,14 @@
 // --- END COPYRIGHT BLOCK ---
 package org.dogtagpki.server;
 
+import java.math.BigInteger;
 import java.net.InetAddress;
+import java.security.Principal;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.WeakHashMap;
 
+import org.mozilla.jss.crypto.X509Certificate;
 import org.mozilla.jss.ssl.SSLAlertDescription;
 import org.mozilla.jss.ssl.SSLAlertEvent;
 import org.mozilla.jss.ssl.SSLHandshakeCompletedEvent;
@@ -34,12 +37,14 @@ import org.slf4j.LoggerFactory;
 import com.netscape.certsrv.logging.SignedAuditEvent;
 import com.netscape.certsrv.logging.event.ClientAccessSessionEstablishEvent;
 import com.netscape.certsrv.logging.event.ClientAccessSessionTerminatedEvent;
-import com.netscape.cms.logging.SignedAuditLogger;
+import com.netscape.cmscore.apps.CMSEngine;
+import com.netscape.cmscore.logging.Auditor;
 
 public class PKIClientSocketListener implements SSLSocketListener {
 
     private static Logger logger = LoggerFactory.getLogger(PKIClientSocketListener.class);
-    private static SignedAuditLogger signedAuditLogger = SignedAuditLogger.getLogger();
+
+    protected CMSEngine engine;
 
     /**
      * The socketInfos map is a storage for socket information that may not be available
@@ -50,10 +55,24 @@ public class PKIClientSocketListener implements SSLSocketListener {
      */
     Map<SSLSocket,Map<String,Object>> socketInfos = new WeakHashMap<>();
 
+    public PKIClientSocketListener() {
+    }
+
+    public CMSEngine getCMSEngine() {
+        return engine;
+    }
+
+    public void setCMSEngine(CMSEngine engine) {
+        this.engine = engine;
+    }
+
     @Override
     public void alertReceived(SSLAlertEvent event) {
         String method = "PKIClientSocketListener.alertReceived: ";
         logger.debug(method + "begins");
+
+        Auditor auditor = engine.getAuditor();
+
         try {
             SSLSocket socket = event.getSocket();
 
@@ -64,21 +83,30 @@ public class PKIClientSocketListener implements SSLSocketListener {
             String serverPort = Integer.toString(socket.getPort());
 
             SSLSecurityStatus status = socket.getStatus();
-/*
+
             X509Certificate peerCertificate = status.getPeerCertificate();
-            Principal subjectDN = peerCertificate == null ? null : peerCertificate.getSubjectDN();
-            String subjectID = subjectDN == null ? "" : subjectDN.toString();
-*/
             String subjectID = "SYSTEM";
+            String certID = null;
+            String issuerID = null;
+            if (peerCertificate != null) {
+                Principal subjectDN = peerCertificate.getSubjectDN();
+                subjectID = subjectDN == null ? "SYSTEM" :subjectDN.toString();
+                BigInteger serial = peerCertificate.getSerialNumber();
+                certID = serial == null ? null : serial.toString();
+                Principal issuerDN = peerCertificate.getIssuerDN();
+                issuerID = issuerDN == null ? null : issuerDN.toString();
+            }
 
             int description = event.getDescription();
             String reason = "clientAlertReceived: " + SSLAlertDescription.valueOf(description).toString();
 
-            signedAuditLogger.log(ClientAccessSessionTerminatedEvent.createEvent(
+            auditor.log(ClientAccessSessionTerminatedEvent.createEvent(
                     clientIP,
                     serverIP,
                     serverPort,
                     subjectID,
+                    certID,
+                    issuerID,
                     reason));
 
             //logger.debug(method + "CS_CLIENT_ACCESS_SESSION_TERMINATED");
@@ -89,6 +117,8 @@ public class PKIClientSocketListener implements SSLSocketListener {
             logger.debug("- server: " + serverIP);
             logger.debug("- server port: " + serverPort);
             logger.debug("- subject: " + subjectID);
+            logger.debug("- serial: " + certID);
+            logger.debug("- issuer: " + issuerID);
 
         } catch (Exception e) {
             logger.warn("PKIClientSocketListener: " + e.getMessage(), e);
@@ -99,6 +129,9 @@ public class PKIClientSocketListener implements SSLSocketListener {
     public void alertSent(SSLAlertEvent event) {
         String method = "PKIClientSocketListener.alertSent: ";
         logger.debug(method + "begins");
+
+        Auditor auditor = engine.getAuditor();
+
         try {
             SSLSocket socket = event.getSocket();
 
@@ -111,7 +144,9 @@ public class PKIClientSocketListener implements SSLSocketListener {
             String clientIP;
             String serverIP;
             String serverPort;
-            String subjectID;
+            String subjectID = "SYSTEM";
+            String certID = null;
+            String issuerID = null;
 
             if (description == SSLAlertDescription.CLOSE_NOTIFY.getID()) {
 
@@ -121,12 +156,16 @@ public class PKIClientSocketListener implements SSLSocketListener {
                 serverIP = (String)info.get("serverIP");
                 serverPort = (String)info.get("serverPort");
                 subjectID = (String)info.get("subjectID");
+                certID = (String) info.get("certID");
+                issuerID = (String) info.get("issuerID");
 
                 auditEvent = ClientAccessSessionTerminatedEvent.createEvent(
                         clientIP,
                         serverIP,
                         serverPort,
                         subjectID,
+                        certID,
+                        issuerID,
                         reason);
 
             } else {
@@ -140,29 +179,37 @@ public class PKIClientSocketListener implements SSLSocketListener {
                 serverPort = Integer.toString(socket.getPort());
 
                 SSLSecurityStatus status = socket.getStatus();
-/*
+
                 X509Certificate peerCertificate = status.getPeerCertificate();
-                Principal subjectDN = peerCertificate == null ? null : peerCertificate.getSubjectDN();
-                subjectID = subjectDN == null ? "" : subjectDN.toString();
-*/
-                subjectID = "SYSTEM";
+                if (peerCertificate != null) {
+                    Principal subjectDN = peerCertificate.getSubjectDN();
+                    subjectID = subjectDN == null ? "SYSTEM" :subjectDN.toString();
+                    BigInteger serial = peerCertificate.getSerialNumber();
+                    certID = serial == null ? null : serial.toString();
+                    Principal issuerDN = peerCertificate.getIssuerDN();
+                    issuerID = issuerDN == null ? null : issuerDN.toString();
+                }
 
                 auditEvent = ClientAccessSessionEstablishEvent.createFailureEvent(
                         clientIP,
                         serverIP,
                         serverPort,
                         subjectID,
+                        certID,
+                        issuerID,
                         reason);
 
             }
 
-            signedAuditLogger.log(auditEvent);
+            auditor.log(auditEvent);
 
             logger.debug("PKIClientSocketListener: SSL alert sent:");
             logger.debug("- reason: " + reason);
             logger.debug("- client: " + clientIP);
             logger.debug("- server: " + serverIP);
             logger.debug("- subject: " + subjectID);
+            logger.debug("- serial: " + certID);
+            logger.debug("- issuer: " + issuerID);            
             logger.debug("- server port: " + serverPort);
 
         } catch (Exception e) {
@@ -174,6 +221,9 @@ public class PKIClientSocketListener implements SSLSocketListener {
     public void handshakeCompleted(SSLHandshakeCompletedEvent event) {
         String method = "PKIClientSocketListener.handshakeCompleted: ";
         logger.debug(method + "begins");
+
+        Auditor auditor = engine.getAuditor();
+
         try {
             SSLSocket socket = event.getSocket();
 
@@ -184,18 +234,27 @@ public class PKIClientSocketListener implements SSLSocketListener {
             String serverPort = Integer.toString(socket.getPort());
 
             SSLSecurityStatus status = socket.getStatus();
-/*
+
             X509Certificate peerCertificate = status.getPeerCertificate();
-            Principal subjectDN = peerCertificate == null ? null : peerCertificate.getSubjectDN();
-            String subjectID = subjectDN == null ? "" : subjectDN.toString();
-*/
             String subjectID = "SYSTEM";
+            String certID = null;
+            String issuerID = null;
+            if (peerCertificate != null) {
+                Principal subjectDN = peerCertificate.getSubjectDN();
+                subjectID = subjectDN == null ? "SYSTEM" :subjectDN.toString();
+                BigInteger serial = peerCertificate.getSerialNumber();
+                certID = serial == null ? null : serial.toString();
+                Principal issuerDN = peerCertificate.getIssuerDN();
+                issuerID = issuerDN == null ? null : issuerDN.toString();
+            }
 
             logger.debug("PKIClientSocketListener: Handshake completed:");
             logger.debug("- client: " + clientIP);
             logger.debug("- server: " + serverIP);
             logger.debug("- server port: " + serverPort);
             logger.debug("- subject: " + subjectID);
+            logger.debug("- serial: " + certID);
+            logger.debug("- issuer: " + issuerID);
 
             // store socket info in socketInfos map
             Map<String,Object> info = new HashMap<>();
@@ -203,13 +262,17 @@ public class PKIClientSocketListener implements SSLSocketListener {
             info.put("serverIP", serverIP);
             info.put("serverPort", serverPort);
             info.put("subjectID", subjectID);
+            info.put("certID", certID);
+            info.put("issuerID", issuerID);
             socketInfos.put(socket, info);
 
-            signedAuditLogger.log(ClientAccessSessionEstablishEvent.createSuccessEvent(
+            auditor.log(ClientAccessSessionEstablishEvent.createSuccessEvent(
                     clientIP,
                     serverIP,
                     serverPort,
-                    subjectID));
+                    subjectID,
+                    certID,
+                    issuerID));
 
         } catch (Exception e) {
             logger.warn("PKIClientSocketListener: " + e.getMessage(), e);

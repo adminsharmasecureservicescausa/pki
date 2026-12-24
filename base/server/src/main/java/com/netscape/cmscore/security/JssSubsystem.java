@@ -46,7 +46,7 @@ import java.util.Locale;
 import java.util.StringTokenizer;
 import java.util.Vector;
 
-import org.dogtag.util.cert.CertUtil;
+import org.dogtagpki.util.cert.CertUtil;
 import org.mozilla.jss.CryptoManager;
 import org.mozilla.jss.InitializationValues;
 import org.mozilla.jss.NicknameConflictException;
@@ -59,7 +59,6 @@ import org.mozilla.jss.asn1.SET;
 import org.mozilla.jss.crypto.AlreadyInitializedException;
 import org.mozilla.jss.crypto.CryptoStore;
 import org.mozilla.jss.crypto.CryptoToken;
-import org.mozilla.jss.crypto.InternalCertificate;
 import org.mozilla.jss.crypto.KeyPairAlgorithm;
 import org.mozilla.jss.crypto.KeyPairGeneratorSpi.Usage;
 import org.mozilla.jss.crypto.NoSuchItemOnTokenException;
@@ -67,16 +66,23 @@ import org.mozilla.jss.crypto.ObjectNotFoundException;
 import org.mozilla.jss.crypto.PQGParamGenException;
 import org.mozilla.jss.crypto.PQGParams;
 import org.mozilla.jss.crypto.PrivateKey;
+import org.mozilla.jss.crypto.Signature;
 import org.mozilla.jss.crypto.SignatureAlgorithm;
-import org.mozilla.jss.crypto.TokenCertificate;
 import org.mozilla.jss.crypto.TokenException;
 import org.mozilla.jss.crypto.X509Certificate;
+import org.mozilla.jss.netscape.security.extensions.AuthInfoAccessExtension;
 import org.mozilla.jss.netscape.security.util.Cert;
+import org.mozilla.jss.netscape.security.util.CertPrettyPrint;
+import org.mozilla.jss.netscape.security.util.DerOutputStream;
+import org.mozilla.jss.netscape.security.util.DerValue;
 import org.mozilla.jss.netscape.security.util.Utils;
 import org.mozilla.jss.netscape.security.x509.AlgIdDSA;
 import org.mozilla.jss.netscape.security.x509.AlgorithmId;
 import org.mozilla.jss.netscape.security.x509.BasicConstraintsExtension;
+import org.mozilla.jss.netscape.security.x509.CertificateAlgorithmId;
 import org.mozilla.jss.netscape.security.x509.CertificateExtensions;
+import org.mozilla.jss.netscape.security.x509.GeneralName;
+import org.mozilla.jss.netscape.security.x509.URIName;
 import org.mozilla.jss.netscape.security.x509.X500Name;
 import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 import org.mozilla.jss.netscape.security.x509.X509CertInfo;
@@ -93,11 +99,11 @@ import org.mozilla.jss.util.Password;
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.common.Constants;
 import com.netscape.certsrv.common.NameValuePairs;
-import com.netscape.certsrv.security.ICryptoSubsystem;
 import com.netscape.certsrv.security.KeyCertData;
 import com.netscape.cmscore.apps.CMS;
+import com.netscape.cmscore.apps.CMSEngine;
+import com.netscape.cmscore.apps.EngineConfig;
 import com.netscape.cmscore.base.ConfigStore;
-import com.netscape.cmscore.cert.CertPrettyPrint;
 import com.netscape.cmscore.cert.CertUtils;
 import com.netscape.cmscore.util.Debug;
 import com.netscape.cmsutil.crypto.CryptoUtil;
@@ -106,33 +112,28 @@ import netscape.ldap.util.DN;
 
 /**
  * Subsystem for initializing JSS
- * <P>
- *
- * @version $Revision$ $Date$
  */
-public final class JssSubsystem implements ICryptoSubsystem {
+public final class JssSubsystem {
 
-    public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(JssSubsystem.class);
+    public static final org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(JssSubsystem.class);
 
     public static final String ID = "jss";
 
-    private static final String mId = ID;
+    protected CMSEngine engine;
     protected JssSubsystemConfig config;
     private boolean mInited = false;
     private CryptoManager mCryptoManager = null;
     private SecureRandom random;
     private String obscureMethod = "zeroes";
 
-    private static JssSubsystem mInstance = new JssSubsystem();
     private Hashtable<String, X509Certificate[]> mNicknameMapCertsTable = new Hashtable<>();
-    private Hashtable<String, X509Certificate[]> mNicknameMapUserCertsTable =
-            new Hashtable<>();
+    private Hashtable<String, X509Certificate[]> mNicknameMapUserCertsTable = new Hashtable<>();
 
     private FileInputStream devRandomInputStream = null;
 
     // This date format is to format the date string of the certificate in such a way as
     // May 01, 1999 01:55:55.
-    private static SimpleDateFormat mFormatter = new SimpleDateFormat("MMMMM dd, yyyy HH:mm:ss");
+    private SimpleDateFormat mFormatter = new SimpleDateFormat("MMMMM dd, yyyy HH:mm:ss");
 
     // SSL related variables.
 
@@ -158,7 +159,7 @@ public final class JssSubsystem implements ICryptoSubsystem {
                     "TLS_DHE_RSA_WITH_AES_256_CBC_SHA";
 
     /* list of all ciphers JSS supports */
-    private static final SSLCipher ciphers[] = {
+    private static final SSLCipher[] ciphers = {
             SSLCipher.SSL2_RC4_128_WITH_MD5,
             SSLCipher.SSL2_RC4_128_EXPORT40_WITH_MD5,
             SSLCipher.SSL2_RC2_128_CBC_WITH_MD5,
@@ -179,20 +180,6 @@ public final class JssSubsystem implements ICryptoSubsystem {
     static {
 
         /* set ssl cipher string names. */
-        /* disallowing SSL2 ciphers to be turned on
-        mCipherNames.put(Constants.PR_SSL2_RC4_128_WITH_MD5,
-            Integer.valueOf(SSLSocket.SSL2_RC4_128_WITH_MD5));
-        mCipherNames.put(Constants.PR_SSL2_RC4_128_EXPORT40_WITH_MD5,
-            Integer.valueOf(SSLSocket.SSL2_RC4_128_EXPORT40_WITH_MD5));
-        mCipherNames.put(Constants.PR_SSL2_RC2_128_CBC_WITH_MD5,
-            Integer.valueOf(SSLSocket.SSL2_RC2_128_CBC_WITH_MD5));
-        mCipherNames.put(Constants.PR_SSL2_RC2_128_CBC_EXPORT40_WITH_MD5,
-            Integer.valueOf(SSLSocket.SSL2_RC2_128_CBC_EXPORT40_WITH_MD5));
-        mCipherNames.put(Constants.PR_SSL2_DES_64_CBC_WITH_MD5,
-            Integer.valueOf(SSLSocket.SSL2_DES_64_CBC_WITH_MD5));
-        mCipherNames.put(Constants.PR_SSL2_DES_192_EDE3_CBC_WITH_MD5,
-            Integer.valueOf(SSLSocket.SSL2_DES_192_EDE3_CBC_WITH_MD5));
-        */
         mCipherNames.put(Constants.PR_SSL3_RSA_WITH_NULL_MD5,
                 Integer.valueOf(SSLSocket.SSL3_RSA_WITH_NULL_MD5));
         mCipherNames.put(Constants.PR_SSL3_RSA_EXPORT_WITH_RC4_40_MD5,
@@ -219,18 +206,14 @@ public final class JssSubsystem implements ICryptoSubsystem {
                 Integer.valueOf(SSLSocket.TLS_RSA_EXPORT1024_WITH_DES_CBC_SHA));
     }
 
-    public static JssSubsystem getInstance() {
-        return mInstance;
-    }
-
     /**
      * Constructs a Security service subsystem.
      */
-    private JssSubsystem() {
+    public JssSubsystem() {
     }
 
     public String getId() {
-        return mId;
+        return ID;
     }
 
     public void setId(String id) throws EBaseException {
@@ -238,8 +221,27 @@ public final class JssSubsystem implements ICryptoSubsystem {
 
     }
 
-    // Add entropy to the 'default' RNG token
-    @Override
+    public CMSEngine getCMSEngine() {
+        return engine;
+    }
+
+    public void setCMSEngine(CMSEngine engine) {
+        this.engine = engine;
+    }
+
+    /**
+     * Adds the specified number of bits of entropy from the system
+     * entropy generator to the RNG of the default PKCS#11 RNG token.
+     * The default token is set using the modutil command.
+     * Note that the system entropy generator (usually /dev/random)
+     * will block until sufficient entropy is collected.
+     *
+     * @param bits number of bits of entropy
+     * @exception org.mozilla.jss.util.NotImplementedException If the Crypto device does not support
+     *                adding entropy
+     * @exception TokenException If there was some other problem with the Crypto device
+     * @exception IOException If there was a problem reading from the /dev/random
+     */
     public void addEntropy(int bits)
             throws org.mozilla.jss.util.NotImplementedException,
             IOException,
@@ -305,7 +307,7 @@ public final class JssSubsystem implements ICryptoSubsystem {
         } catch (AlreadyInitializedException e) {
             // do nothing
         } catch (Exception e) {
-            String[] params = { mId, e.toString() };
+            String[] params = { ID, e.toString() };
             EBaseException ex = new EBaseException(CMS.getUserMessage("CMS_BASE_CREATE_SERVICE_FAILED", params));
 
             String message = CMS.getLogMessage("CMSCORE_SECURITY_GENERAL_ERROR", ex.getMessage());
@@ -318,7 +320,7 @@ public final class JssSubsystem implements ICryptoSubsystem {
             mCryptoManager = CryptoManager.getInstance();
             initSSL();
         } catch (NotInitializedException e) {
-            String[] params = { mId, e.toString() };
+            String[] params = { ID, e.toString() };
             EBaseException ex = new EBaseException(CMS.getUserMessage("CMS_BASE_CREATE_SERVICE_FAILED", params));
 
             String message = CMS.getLogMessage("CMSCORE_SECURITY_GENERAL_ERROR", ex.getMessage());
@@ -330,19 +332,12 @@ public final class JssSubsystem implements ICryptoSubsystem {
         // by default use PK11SecureRandom from JSS
         // see https://www.dogtagpki.org/wiki/Random_Number_Generator
 
-        RandomConfig randomConfig = config.getRandomConfig();
-        logger.debug("JssSubsystem: random:");
-
-        String algorithm = randomConfig.getAlgorithm();
-        logger.debug("JssSubsystem: - algorithm: " + algorithm);
-
-        String provider = randomConfig.getProvider();
-        logger.debug("JssSubsystem: - provider: " + provider);
+        SecureRandomConfig secureRandomConfig = config.getSecureRandomConfig();
 
         try {
             // wrap random number generator with PKISecureRandom for audit
-            SecureRandom random = SecureRandom.getInstance(algorithm, provider);
-            this.random = new PKISecureRandom(random);
+            SecureRandom random = SecureRandomFactory.create(secureRandomConfig);
+            this.random = new PKISecureRandom(engine, random);
 
         } catch (GeneralSecurityException e) {
             throw new EBaseException(e);
@@ -357,6 +352,11 @@ public final class JssSubsystem implements ICryptoSubsystem {
 
     public SecureRandom getRandomNumberGenerator() {
         return random;
+    }
+
+    public String generateSalt() {
+        SecureRandom rnd = getRandomNumberGenerator();
+        return Integer.toString(rnd.nextInt());
     }
 
     public void obscureBytes(byte[] memory) {
@@ -401,12 +401,20 @@ public final class JssSubsystem implements ICryptoSubsystem {
         Arrays.fill(memory, (char) 0);
     }
 
-    @Override
+    /**
+     * Retrieves the SSL cipher version.
+     *
+     * @return cipher version (i.e. "cipherdomestic")
+     */
     public String getCipherVersion() throws EBaseException {
         return "cipherdomestic";
     }
 
-    @Override
+    /**
+     * Retrieves the cipher preferences.
+     *
+     * @return cipher preferences (i.e. "rc4export,rc2export,...")
+     */
     public String getCipherPreferences() throws EBaseException {
         String cipherpref = "";
 
@@ -424,7 +432,11 @@ public final class JssSubsystem implements ICryptoSubsystem {
         return sslConfig == null ? "ECDHE" : sslConfig.getECType(certType);
     }
 
-    @Override
+    /**
+     * Checks if fortezza is enabled.
+     *
+     * @return "true" if fortezza is enabled
+     */
     public String isCipherFortezza() throws EBaseException {
         // we always display fortezza suites.
         // too much work to display tokens/certs corresponding to the
@@ -442,7 +454,12 @@ public final class JssSubsystem implements ICryptoSubsystem {
         }
     }
 
-    @Override
+    /**
+     * Sets the current SSL cipher preferences.
+     *
+     * @param cipherPrefs cipher preferences (i.e. "rc4export,rc2export,...")
+     * @exception EBaseException failed to set cipher preferences
+     */
     public void setCipherPreferences(String cipherPrefs)
             throws EBaseException {
         if (sslConfig != null) {
@@ -539,7 +556,12 @@ public final class JssSubsystem implements ICryptoSubsystem {
         }
     }
 
-    @Override
+    /**
+     * Retrieves the token name of the internal (software) token.
+     *
+     * @return the token name
+     * @exception EBaseException failed to retrieve token name
+     */
     public String getInternalTokenName() throws EBaseException {
         CryptoToken c = mCryptoManager.getInternalKeyStorageToken();
         String name = "";
@@ -547,7 +569,7 @@ public final class JssSubsystem implements ICryptoSubsystem {
         try {
             name = c.getName();
         } catch (TokenException e) {
-            String[] params = { mId, e.toString() };
+            String[] params = { ID, e.toString() };
             EBaseException ex = new EBaseException(
                     CMS.getUserMessage("CMS_BASE_CREATE_SERVICE_FAILED", params));
 
@@ -558,7 +580,12 @@ public final class JssSubsystem implements ICryptoSubsystem {
         return name;
     }
 
-    @Override
+    /**
+     * Retrieves a list of currently registered token names.
+     *
+     * @return list of token names
+     * @exception EBaseException failed to retrieve token list
+     */
     public String getTokenList() throws EBaseException {
         StringBuffer tokenList = new StringBuffer();
 
@@ -579,7 +606,7 @@ public final class JssSubsystem implements ICryptoSubsystem {
                 tokenList.append(c.getName());
             }
         } catch (TokenException e) {
-            String[] params = { mId, e.toString() };
+            String[] params = { ID, e.toString() };
             EBaseException ex = new EBaseException(
                     CMS.getUserMessage("CMS_BASE_CREATE_SERVICE_FAILED", params));
 
@@ -592,7 +619,13 @@ public final class JssSubsystem implements ICryptoSubsystem {
         return tokenList.append("," + CryptoUtil.INTERNAL_TOKEN_NAME).toString();
     }
 
-    @Override
+    /**
+     * Checks if the given token is logged in.
+     *
+     * @param name token name
+     * @return true if token is logged in
+     * @exception EBaseException failed to login
+     */
     public boolean isTokenLoggedIn(String name) throws EBaseException {
         try {
             CryptoToken ctoken = CryptoUtil.getKeyStorageToken(name);
@@ -604,7 +637,13 @@ public final class JssSubsystem implements ICryptoSubsystem {
         }
     }
 
-    @Override
+    /**
+     * Logs into token.
+     *
+     * @param tokenName name of the token
+     * @param pwd token password
+     * @exception EBaseException failed to login
+     */
     public void loggedInToken(String tokenName, String pwd) throws EBaseException {
         Password clk = new Password(pwd.toCharArray());
         try {
@@ -618,27 +657,38 @@ public final class JssSubsystem implements ICryptoSubsystem {
         }
     }
 
-    @Override
+    /**
+     * Retrieves subject name of the certificate that is identified by
+     * the given nickname.
+     *
+     * @param tokenname name of token where the nickname is valid
+     * @param nickname nickname of the certificate
+     * @return subject name
+     * @exception EBaseException failed to get subject name
+     */
     public String getCertSubjectName(String tokenname, String nickname)
             throws EBaseException {
         try {
             return KeyCertUtil.getCertSubjectName(tokenname, nickname);
-        } catch (NoSuchTokenException e) {
+        } catch (NoSuchTokenException | TokenException e) {
             logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_SUBJECT_NAME", e.toString()), e);
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_TOKEN_NOT_FOUND", ""));
         } catch (NotInitializedException e) {
             logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_SUBJECT_NAME", e.toString()), e);
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_CRYPTOMANAGER_UNINITIALIZED"));
-        } catch (TokenException e) {
-            logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_SUBJECT_NAME", e.toString()), e);
-            throw new EBaseException(CMS.getUserMessage("CMS_BASE_TOKEN_NOT_FOUND", ""));
         } catch (CertificateException e) {
             logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_SUBJECT_NAME", e.toString()), e);
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_ERROR", ""));
         }
     }
 
-    @Override
+    /**
+     * Retrieves a list of nicknames of certificates that are
+     * in the installed tokens.
+     *
+     * @return a list of comma-separated nicknames
+     * @exception EBaseException failed to retrieve nicknames
+     */
     public String getAllCerts() throws EBaseException {
         StringBuffer certNames = new StringBuffer();
 
@@ -661,7 +711,7 @@ public final class JssSubsystem implements ICryptoSubsystem {
                 }
             }
         } catch (TokenException e) {
-            String[] params = { mId, e.toString() };
+            String[] params = { ID, e.toString() };
             EBaseException ex = new EBaseException(
                     CMS.getUserMessage("CMS_BASE_CREATE_SERVICE_FAILED", params));
 
@@ -672,7 +722,14 @@ public final class JssSubsystem implements ICryptoSubsystem {
         return certNames.toString();
     }
 
-    @Override
+    /**
+     * Retrieves all certificates. The result list will not
+     * contain the token tag.
+     *
+     * @param name token name
+     * @return list of certificates without token tag
+     * @exception EBaseException failed to retrieve
+     */
     public String getCertListWithoutTokenName(String name) throws EBaseException {
 
         CryptoToken c = null;
@@ -702,7 +759,7 @@ public final class JssSubsystem implements ICryptoSubsystem {
             return certNames.toString();
 
         } catch (Exception e) {
-            String[] params = { mId, e.toString() };
+            String[] params = { ID, e.toString() };
             EBaseException ex = new EBaseException(
                     CMS.getUserMessage("CMS_BASE_CREATE_SERVICE_FAILED", params));
 
@@ -738,7 +795,7 @@ public final class JssSubsystem implements ICryptoSubsystem {
             return certNames.toString();
 
         } catch (Exception e) {
-            String[] params = { mId, e.toString() };
+            String[] params = { ID, e.toString() };
             EBaseException ex = new EBaseException(
                     CMS.getUserMessage("CMS_BASE_CREATE_SERVICE_FAILED", params));
 
@@ -747,7 +804,16 @@ public final class JssSubsystem implements ICryptoSubsystem {
         }
     }
 
-    @Override
+    /**
+     * Retrieves CA's signing algorithm id. If it is DSA algorithm,
+     * algorithm is constructed by reading the parameters
+     * ca.dsaP, ca.dsaQ, ca.dsaG.
+     *
+     * @param algname DSA or RSA
+     * @param store configuration store.
+     * @return algorithm id
+     * @exception EBaseException failed to retrieve algorithm id
+     */
     public AlgorithmId getAlgorithmId(String algname, ConfigStore store)
             throws EBaseException {
         try {
@@ -770,7 +836,14 @@ public final class JssSubsystem implements ICryptoSubsystem {
         }
     }
 
-    @Override
+    /**
+     * Retrieves the signature algorithm of the certificate named
+     * by the given nickname.
+     *
+     * @param nickname nickname of the certificate
+     * @return signature algorithm
+     * @exception EBaseException failed to retrieve signature
+     */
     public String getSignatureAlgorithm(String nickname) throws EBaseException {
         try {
             X509Certificate cert = CryptoManager.getInstance().findCertByNickname(nickname);
@@ -792,7 +865,12 @@ public final class JssSubsystem implements ICryptoSubsystem {
         }
     }
 
-    @Override
+    /**
+     * Retrieves the key pair based on the given nickname.
+     *
+     * @param nickname nickname of the public key
+     * @exception EBaseException failed to retrieve key pair
+     */
     public KeyPair getKeyPair(String nickname) throws EBaseException {
         try {
             X509Certificate cert = CryptoManager.getInstance().findCertByNickname(nickname);
@@ -812,13 +890,30 @@ public final class JssSubsystem implements ICryptoSubsystem {
         }
     }
 
-    @Override
+    /**
+     * Generates a key pair based on the given parameters.
+     *
+     * @param token token where key is generated
+     * @param alg key algorithm
+     * @param keySize key size
+     * @return key pair
+     * @exception EBaseException failed to generate key pair
+     */
     public KeyPair getKeyPair(CryptoToken token, String alg,
             int keySize) throws EBaseException {
         return getKeyPair(token, alg, keySize, null);
     }
 
-    @Override
+    /**
+     * Generates a key pair based on the given parameters.
+     *
+     * @param token token where key is generated
+     * @param alg key algorithm
+     * @param keySize key size
+     * @param pqg pqg parameters if DSA key, otherwise null
+     * @return key pair
+     * @exception EBaseException failed to generate key pair
+     */
     public KeyPair getKeyPair(CryptoToken token, String alg,
             int keySize, PQGParams pqg) throws EBaseException {
 
@@ -831,8 +926,7 @@ public final class JssSubsystem implements ICryptoSubsystem {
         }
 
         try {
-            KeyPair kp = KeyCertUtil.generateKeyPair(token, kpAlg, keySize, pqg);
-            return kp;
+            return KeyCertUtil.generateKeyPair(token, kpAlg, keySize, pqg);
         } catch (InvalidParameterException e) {
             logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_KEY_PAIR", e.toString()), e);
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_INVALID_KEYSIZE_PARAMS",
@@ -853,7 +947,12 @@ public final class JssSubsystem implements ICryptoSubsystem {
         }
     }
 
-    @Override
+    /**
+     * Checks if the given dn is a valid distinguished name.
+     *
+     * @param dn distinguished name
+     * @exception EBaseException failed to check
+     */
     public void isX500DN(String dn) throws EBaseException {
         try {
             new X500Name(dn); // check for errors
@@ -863,7 +962,14 @@ public final class JssSubsystem implements ICryptoSubsystem {
         }
     }
 
-    @Override
+    /**
+     * Generates certificate request from the given key pair.
+     *
+     * @param subjectName subject name to use in the request
+     * @param kp key pair that contains public key material
+     * @return certificate request in base-64 encoded format
+     * @exception EBaseException failed to generate request
+     */
     public String getCertRequest(String subjectName, KeyPair kp)
             throws EBaseException {
         try {
@@ -892,7 +998,14 @@ public final class JssSubsystem implements ICryptoSubsystem {
         }
     }
 
-    @Override
+    /**
+     * Imports certificate into the server.
+     *
+     * @param b64E certificate in mime-64 encoded format
+     * @param nickname nickname for the importing certificate
+     * @param certType certificate type
+     * @exception EBaseException failed to import certificate
+     */
     public void importCert(String b64E, String nickname, String certType)
             throws EBaseException {
         try {
@@ -922,7 +1035,13 @@ public final class JssSubsystem implements ICryptoSubsystem {
         }
     }
 
-    @Override
+    /**
+     * Generates a key pair based on the given parameters.
+     *
+     * @param properties key parameters
+     * @return key pair
+     * @exception EBaseException failed to generate key pair
+     */
     public KeyPair getKeyPair(KeyCertData properties) throws EBaseException {
         String tokenName = CryptoUtil.INTERNAL_TOKEN_NAME;
         String keyType = "RSA";
@@ -945,13 +1064,16 @@ public final class JssSubsystem implements ICryptoSubsystem {
         } catch (NotInitializedException | NoSuchTokenException e) {
             throw new EBaseException("Unable to find token: " + tokenName, e);
         }
-
-        KeyPair pair = getKeyPair(token, keyType, keyLength);
-
-        return pair;
+        return getKeyPair(token, keyType, keyLength);
     }
 
-    @Override
+    /**
+     * Generates an ECC key pair based on the given parameters.
+     *
+     * @param properties key parameters
+     * @return key pair
+     * @exception EBaseException failed to generate key pair
+     */
     public KeyPair getECCKeyPair(KeyCertData properties) throws EBaseException {
         String tokenName = CryptoUtil.INTERNAL_TOKEN_NAME;
         String keyCurve = "nistp521";
@@ -972,18 +1094,23 @@ public final class JssSubsystem implements ICryptoSubsystem {
         } catch (NotInitializedException | NoSuchTokenException e) {
             throw new EBaseException("Unable to find token: " + tokenName, e);
         }
-
-        KeyPair pair = getECCKeyPair(token, keyCurve, certType);
-
-        return pair;
+        return getECCKeyPair(token, keyCurve, certType);
     }
 
-    @Override
-    public KeyPair getECCKeyPair(CryptoToken token, String keyCurve, String certType) throws EBaseException {
+    /**
+     * Generates an ECC key pair based on the given parameters.
+     *
+     * @param token token name
+     * @param curveName curve name
+     * @param certType type of cert(sslserver etc..)
+     * @return key pair
+     * @exception EBaseException failed to generate key pair
+     */
+    public KeyPair getECCKeyPair(CryptoToken token, String curveName, String certType) throws EBaseException {
         KeyPair pair = null;
 
-        if ((keyCurve == null) || (keyCurve.equals("")))
-            keyCurve = "nistp521";
+        if ((curveName == null) || (curveName.equals("")))
+            curveName = "nistp521";
 
         String ectype = getECType(certType);
 
@@ -993,7 +1120,7 @@ public final class JssSubsystem implements ICryptoSubsystem {
 
             pair = CryptoUtil.generateECCKeyPair(
                     token,
-                    keyCurve,
+                    curveName,
                     usages,
                     usagesMask);
 
@@ -1001,17 +1128,13 @@ public final class JssSubsystem implements ICryptoSubsystem {
             logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_GET_ECC_KEY", e.toString()), e);
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_CRYPTOMANAGER_UNINITIALIZED"));
 
-        } catch (NoSuchTokenException e) {
+        } catch (NoSuchTokenException | TokenException e) {
             logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_GET_ECC_KEY", e.toString()), e);
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_TOKEN_NOT_FOUND", ""));
 
         } catch (NoSuchAlgorithmException e) {
             logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_GET_ECC_KEY", e.toString()), e);
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_NO_SUCH_ALGORITHM", e.toString()));
-
-        } catch (TokenException e) {
-            logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_GET_ECC_KEY", e.toString()), e);
-            throw new EBaseException(CMS.getUserMessage("CMS_BASE_TOKEN_NOT_FOUND", ""));
 
         } catch (Exception e) {
             throw new EBaseException(e);
@@ -1020,7 +1143,14 @@ public final class JssSubsystem implements ICryptoSubsystem {
         return pair;
     }
 
-    @Override
+    /**
+     * Imports certificate into the server.
+     *
+     * @param signedCert certificate
+     * @param nickname nickname for the importing certificate
+     * @param certType certificate type
+     * @exception EBaseException failed to import certificate
+     */
     public void importCert(X509CertImpl signedCert, String nickname,
             String certType) throws EBaseException {
 
@@ -1032,7 +1162,7 @@ public final class JssSubsystem implements ICryptoSubsystem {
         } catch (TokenException e) {
             logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_IMPORT_CERT", e.toString()), e);
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_TOKEN_NOT_FOUND", ""));
-        } catch (CertificateEncodingException e) {
+        } catch (CertificateException e) {
             logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_IMPORT_CERT", e.toString()), e);
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_ENCODE_CERT_FAILED"));
         } catch (UserCertConflictException e) {
@@ -1044,9 +1174,6 @@ public final class JssSubsystem implements ICryptoSubsystem {
         } catch (NoSuchItemOnTokenException e) {
             logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_IMPORT_CERT", e.toString()), e);
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_ITEM_NOT_FOUND_ON_TOKEN"));
-        } catch (CertificateException e) {
-            logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_IMPORT_CERT", e.toString()), e);
-            throw new EBaseException(CMS.getUserMessage("CMS_BASE_ENCODE_CERT_FAILED"));
         }
     }
 
@@ -1065,23 +1192,17 @@ public final class JssSubsystem implements ICryptoSubsystem {
             // fingerprint is using MD5 hash
 
             return results;
-        } catch (CertificateException e) {
-            logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_CERT_INFO", e.toString()), e);
-            throw new EBaseException(CMS.getUserMessage("CMS_BASE_DECODE_CERT_FAILED"));
-        } catch (IOException e) {
+        } catch (CertificateException | IOException e) {
             logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_CERT_INFO", e.toString()), e);
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_DECODE_CERT_FAILED"));
         }
     }
 
-    @Override
     public void deleteUserCert(String nickname, String serialno, String issuername)
             throws EBaseException {
         try {
             X509Certificate cert = getCertificate(nickname, serialno, issuername);
-            if (cert instanceof TokenCertificate) {
-                TokenCertificate tcert = (TokenCertificate) cert;
-
+            if (cert instanceof PK11Cert tcert) {
                 logger.debug("*** deleting this token cert");
                 tcert.getOwningToken().getCryptoStore().deleteCert(tcert);
                 logger.debug("*** finish deleting this token cert");
@@ -1105,7 +1226,6 @@ public final class JssSubsystem implements ICryptoSubsystem {
         }
     }
 
-    @Override
     public void deleteRootCert(String nickname, String serialno,
             String issuername) throws EBaseException {
         int index = nickname.indexOf(":");
@@ -1114,41 +1234,37 @@ public final class JssSubsystem implements ICryptoSubsystem {
             nickname = nickname.substring(index + 1);
         }
         try {
-            if (mNicknameMapCertsTable != null) {
-                X509Certificate[] certs = mNicknameMapCertsTable.get(nickname);
+            X509Certificate[] certs = mNicknameMapCertsTable.get(nickname);
 
-                if (certs == null) {
-                    EBaseException e = new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_NOT_FOUND"));
+            if (certs == null) {
+                EBaseException e = new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_NOT_FOUND"));
 
-                    logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_DELETE_CA_CERT", e.toString()));
-                    throw e;
-                }
-                for (int i = 0; i < certs.length; i++) {
-                    X509Certificate cert = certs[i];
-                    X509CertImpl impl = new X509CertImpl(cert.getEncoded());
-                    String num = impl.getSerialNumber().toString();
-                    String issuer = impl.getIssuerName().toString();
-                    logger.debug("*** num " + num);
-                    logger.debug("*** issuer " + issuer);
-                    if (num.equals(serialno) && issuername.equals(issuer)) {
-                        logger.debug("*** removing root cert");
-                        if (cert instanceof TokenCertificate) {
-                            TokenCertificate tcert = (TokenCertificate) cert;
+                logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_DELETE_CA_CERT", e.toString()));
+                throw e;
+            }
+            for (int i = 0; i < certs.length; i++) {
+                X509Certificate cert = certs[i];
+                X509CertImpl impl = new X509CertImpl(cert.getEncoded());
+                String num = impl.getSerialNumber().toString();
+                String issuer = impl.getIssuerName().toString();
+                logger.debug("*** num " + num);
+                logger.debug("*** issuer " + issuer);
+                if (num.equals(serialno) && issuername.equals(issuer)) {
+                    logger.debug("*** removing root cert");
+                    if (cert instanceof PK11Cert tcert) {
+                        logger.debug("*** deleting this token cert");
+                        tcert.getOwningToken().getCryptoStore().deleteCert(tcert);
+                        logger.debug("*** finish deleting this token cert");
+                    } else {
+                        CryptoToken token = CryptoManager.getInstance().getInternalKeyStorageToken();
+                        CryptoStore store = token.getCryptoStore();
 
-                            logger.debug("*** deleting this token cert");
-                            tcert.getOwningToken().getCryptoStore().deleteCert(tcert);
-                            logger.debug("*** finish deleting this token cert");
-                        } else {
-                            CryptoToken token = CryptoManager.getInstance().getInternalKeyStorageToken();
-                            CryptoStore store = token.getCryptoStore();
-
-                            logger.debug("*** deleting this interna cert");
-                            store.deleteCert(cert);
-                            logger.debug("*** removing this interna cert");
-                        }
-                        mNicknameMapCertsTable.remove(nickname);
-                        break;
+                        logger.debug("*** deleting this interna cert");
+                        store.deleteCert(cert);
+                        logger.debug("*** removing this interna cert");
                     }
+                    mNicknameMapCertsTable.remove(nickname);
+                    break;
                 }
             }
 
@@ -1167,17 +1283,11 @@ public final class JssSubsystem implements ICryptoSubsystem {
         }
     }
 
-    @Override
     public NameValuePairs getRootCerts() throws EBaseException {
         NameValuePairs nvps = new NameValuePairs();
         try {
             Enumeration<CryptoToken> enums = mCryptoManager.getAllTokens();
-            if (mNicknameMapCertsTable != null) {
-                mNicknameMapCertsTable.clear();
-            } else {
-                logger.error("JssSubsystem::getRootCerts() - mNicknameMapCertsTable is null");
-                throw new EBaseException("JssSubsystem::getRootCerts() - mNicknameMapCertsTable is null");
-            }
+            mNicknameMapCertsTable.clear();
 
             // a temp hashtable with vectors
             Hashtable<String, Vector<X509Certificate>> vecTable = new Hashtable<>();
@@ -1204,7 +1314,7 @@ public final class JssSubsystem implements ICryptoSubsystem {
 
                         try {
                             Vector<X509Certificate> v;
-                            if (vecTable.containsKey(nickname) == true) {
+                            if (vecTable.containsKey(nickname)) {
                                 v = vecTable.get(nickname);
                             } else {
                                 v = new Vector<>();
@@ -1222,9 +1332,7 @@ public final class JssSubsystem implements ICryptoSubsystem {
                         nvps.put(nickname + "," + serialno, issuer);
                         logger.trace("getRootCerts: nickname=" + nickname + ", serialno=" +
                                 serialno + ", issuer=" + issuer);
-                        continue;
                     } catch (NotInitializedException e) {
-                        continue;
                     }
                 }
                 // convert hashtable of vectors to hashtable of arrays
@@ -1248,7 +1356,6 @@ public final class JssSubsystem implements ICryptoSubsystem {
 
     }
 
-    @Override
     public NameValuePairs getUserCerts() throws EBaseException {
         NameValuePairs nvps = new NameValuePairs();
         try {
@@ -1287,9 +1394,7 @@ public final class JssSubsystem implements ICryptoSubsystem {
                     } catch (ObjectNotFoundException e) {
                         logger.trace("JssSubsystem getUserCerts: cant find private key "
                                 + list[i].getNickname());
-                        continue;
                     } catch (NotInitializedException e) {
-                        continue;
                     }
                 }
             }
@@ -1302,10 +1407,12 @@ public final class JssSubsystem implements ICryptoSubsystem {
 
     }
 
-    /*
-     * get all certificates on all tokens for Certificate Database Management
+    /**
+     * Gets all certificates on all tokens for Certificate Database Management.
+     *
+     * @return all certificates
+     * @exception EBaseException failed to retrieve certificates
      */
-    @Override
     public NameValuePairs getAllCertsManage() throws EBaseException {
 
         /*
@@ -1314,13 +1421,7 @@ public final class JssSubsystem implements ICryptoSubsystem {
          */
 
         NameValuePairs pairs = getCACerts();
-
-        if (mNicknameMapUserCertsTable != null) {
-            mNicknameMapUserCertsTable.clear();
-        } else {
-            logger.error("JssSubsystem:: getAllCertsManage() : mNicknameMapCertsTable is null");
-            throw new EBaseException("JssSubsystem:: getAllCertsManage() : mNicknameMapCertsTable is null");
-        }
+        mNicknameMapUserCertsTable.clear();
 
         try {
             Enumeration<CryptoToken> enums = mCryptoManager.getAllTokens();
@@ -1367,9 +1468,6 @@ public final class JssSubsystem implements ICryptoSubsystem {
         } catch (NotInitializedException e) {
             logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_GET_ALL_CERT", e.toString()), e);
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_CRYPTOMANAGER_UNINITIALIZED"));
-            // } catch (CertificateException e) {
-            //    logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_GET_ALL_CERT", e.toString()), e);
-            //   throw new EBaseException(BaseResources.CERT_ERROR);
         } catch (TokenException e) {
             logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_GET_ALL_CERT", e.toString()), e);
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_ERROR", ""));
@@ -1378,11 +1476,15 @@ public final class JssSubsystem implements ICryptoSubsystem {
         return pairs;
     }
 
-    @Override
+    /**
+     * Gets all CA certificates on all tokens.
+     *
+     * @return all CA certificates
+     * @exception EBaseException failed to retrieve certificates
+     */
     public NameValuePairs getCACerts() throws EBaseException {
         NameValuePairs pairs = new NameValuePairs();
 
-        //InternalCertificate[] certs;
         X509Certificate[] certs;
 
         try {
@@ -1392,10 +1494,6 @@ public final class JssSubsystem implements ICryptoSubsystem {
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_CRYPTOMANAGER_UNINITIALIZED"));
         }
 
-        if (mNicknameMapCertsTable == null) {
-            logger.error("JssSubsystem::getCACerts() - " + "mNicknameMapCertsTable is null!");
-            throw new EBaseException("JssSubsystem::getCACerts() - mNicknameMapCertsTable is null");
-        }
         mNicknameMapCertsTable.clear();
 
         // a temp hashtable with vectors
@@ -1407,7 +1505,7 @@ public final class JssSubsystem implements ICryptoSubsystem {
             /* build a table of our own */
             Vector<X509Certificate> v;
 
-            if (vecTable.containsKey(nickname) == true) {
+            if (vecTable.containsKey(nickname)) {
                 v = vecTable.get(nickname);
             } else {
                 v = new Vector<>();
@@ -1435,11 +1533,7 @@ public final class JssSubsystem implements ICryptoSubsystem {
             X509Certificate[] value = mNicknameMapCertsTable.get(nickname);
 
             for (int i = 0; i < value.length; i++) {
-                InternalCertificate icert = null;
-
-                if (value[i] instanceof InternalCertificate)
-                    icert = (InternalCertificate) value[i];
-                else {
+                if (!(value[i] instanceof PK11Cert icert)) {
                     logger.trace("cert is not an InternalCertificate");
                     logger.trace("nickname: " + nickname + "  index " + i);
                     logger.trace("cert: " + value[i]);
@@ -1468,54 +1562,55 @@ public final class JssSubsystem implements ICryptoSubsystem {
                 } catch (CertificateException e) {
                     logger.warn("JssSubsystem: " +
                             CMS.getLogMessage("CMSCORE_SECURITY_GET_CA_CERT_FOR", nickname, e.toString()), e);
-                    // allow it to continue with other certs even if one blows
-                    // up
-                    //            throw new EBaseException(BaseResources.CERT_ERROR);
+                    // allow it to continue with other certs even if one blows up
                 }
             }
         }
         return pairs;
     }
 
-    @Override
+    /**
+     * Trusts a certificate for all available purposes.
+     *
+     * @param nickname nickname of the certificate
+     * @param date certificate's not before
+     * @param trust "Trust" or other
+     * @exception EBaseException failed to trust certificate
+     */
     public void trustCert(String nickname, String date, String trust) throws
             EBaseException {
         try {
-            if (mNicknameMapCertsTable != null) {
-                X509Certificate[] certs = mNicknameMapCertsTable.get(nickname);
+            X509Certificate[] certs = mNicknameMapCertsTable.get(nickname);
 
-                if (certs == null) {
-                    EBaseException e = new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_NOT_FOUND"));
+            if (certs == null) {
+                EBaseException e = new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_NOT_FOUND"));
 
-                    logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_TRUST_CERT", e.toString()));
-                    throw e;
-                }
-                for (int i = 0; i < certs.length; i++) {
-                    X509Certificate cert = certs[i];
-                    X509CertImpl certImpl = new X509CertImpl(cert.getEncoded());
-                    Date notAfter = certImpl.getNotAfter();
-                    Date qualifier = mFormatter.parse(date);
+                logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_TRUST_CERT", e.toString()));
+                throw e;
+            }
+            for (int i = 0; i < certs.length; i++) {
+                X509Certificate cert = certs[i];
+                X509CertImpl certImpl = new X509CertImpl(cert.getEncoded());
+                Date notAfter = certImpl.getNotAfter();
+                Date qualifier = mFormatter.parse(date);
 
-                    if (notAfter.equals(qualifier)) {
-                        if (cert instanceof InternalCertificate) {
-                            if (trust.equals("Trust")) {
-                                int trustflag = PK11Cert.TRUSTED_CA |
-                                        PK11Cert.TRUSTED_CLIENT_CA |
-                                        PK11Cert.VALID_CA;
+                if (notAfter.equals(qualifier)) {
+                    if (cert instanceof PK11Cert internalCertificate) {
+                        if (trust.equals("Trust")) {
+                            int trustflag = PK11Cert.TRUSTED_CA |
+                                    PK11Cert.TRUSTED_CLIENT_CA |
+                                    PK11Cert.VALID_CA;
 
-                                ((InternalCertificate) cert).setSSLTrust(trustflag);
-                            } else
-                                ((InternalCertificate) cert).setSSLTrust(PK11Cert.VALID_CA);
-                            break;
-                        }
-                        throw new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_ERROR", ""));
+                            internalCertificate.setSSLTrust(trustflag);
+                        } else
+                            internalCertificate.setSSLTrust(PK11Cert.VALID_CA);
+                        break;
                     }
+                    throw new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_ERROR", ""));
                 }
             }
-        } catch (ParseException e) {
-            logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_TRUST_CERT", e.toString()), e);
-            throw new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_ERROR", e.toString()));
-        } catch (CertificateException e) {
+
+        } catch (ParseException | CertificateException e) {
             logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_TRUST_CERT", e.toString()), e);
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_ERROR", e.toString()));
         }
@@ -1532,37 +1627,34 @@ public final class JssSubsystem implements ICryptoSubsystem {
      */
     public void deleteCACert(String nickname, String notAfterTime) throws EBaseException {
         try {
-            if (mNicknameMapCertsTable != null) {
-                X509Certificate[] certs = mNicknameMapCertsTable.get(nickname);
+            X509Certificate[] certs = mNicknameMapCertsTable.get(nickname);
 
-                if (certs == null) {
-                    EBaseException e = new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_NOT_FOUND"));
+            if (certs == null) {
+                EBaseException e = new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_NOT_FOUND"));
 
-                    logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_DELETE_CA_CERT", e.toString()));
-                    throw e;
-                }
-                for (int i = 0; i < certs.length; i++) {
-                    X509Certificate cert = certs[i];
-                    X509CertImpl certImpl = new X509CertImpl(cert.getEncoded());
-                    Date notAfter = certImpl.getNotAfter();
-                    Date qualifier = mFormatter.parse(notAfterTime);
+                logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_DELETE_CA_CERT", e.toString()));
+                throw e;
+            }
+            for (int i = 0; i < certs.length; i++) {
+                X509Certificate cert = certs[i];
+                X509CertImpl certImpl = new X509CertImpl(cert.getEncoded());
+                Date notAfter = certImpl.getNotAfter();
+                Date qualifier = mFormatter.parse(notAfterTime);
 
-                    if (notAfter.equals(qualifier)) {
-                        if (cert instanceof TokenCertificate) {
-                            TokenCertificate tcert = (TokenCertificate) cert;
+                if (notAfter.equals(qualifier)) {
+                    if (cert instanceof PK11Cert tcert) {
+                        tcert.getOwningToken().getCryptoStore().deleteCert(tcert);
+                    } else {
+                        CryptoToken token = CryptoManager.getInstance().getInternalKeyStorageToken();
+                        CryptoStore store = token.getCryptoStore();
 
-                            tcert.getOwningToken().getCryptoStore().deleteCert(tcert);
-                        } else {
-                            CryptoToken token = CryptoManager.getInstance().getInternalKeyStorageToken();
-                            CryptoStore store = token.getCryptoStore();
-
-                            store.deleteCert(cert);
-                        }
-                        mNicknameMapCertsTable.remove(nickname);
-                        break;
+                        store.deleteCert(cert);
                     }
+                    mNicknameMapCertsTable.remove(nickname);
+                    break;
                 }
             }
+
         } catch (NotInitializedException e) {
             logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_DELETE_CERT", e.toString()), e);
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_CRYPTOMANAGER_UNINITIALIZED"));
@@ -1572,44 +1664,35 @@ public final class JssSubsystem implements ICryptoSubsystem {
         } catch (NoSuchItemOnTokenException e) {
             logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_DELETE_CERT", e.toString()), e);
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_ITEM_NOT_FOUND_ON_TOKEN"));
-        } catch (ParseException e) {
-            logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_DELETE_CERT", e.toString()), e);
-            throw new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_ERROR", e.toString()));
-        } catch (CertificateException e) {
+        } catch (ParseException | CertificateException e) {
             logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_DELETE_CERT", e.toString()), e);
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_ERROR", e.toString()));
         }
     }
 
     /**
-     * Delete any certificate from the any token.
+     * Delete certificate of the given nickname.
      *
      * @param nickname The nickname of the certificate.
      * @param notAfterTime The notAfter of the certificate. It is possible to get multiple
      *            certificates under the same nickname. If one of the certificates match the notAfterTime,
      *            then the certificate will get deleted. The format of the notAfterTime has to be
      *            in "MMMMM dd, yyyy HH:mm:ss" format.
+     * @exception EBaseException failed to delete certificate
      */
-    @Override
     public void deleteCert(String nickname, String notAfterTime) throws EBaseException {
         boolean isUserCert = false;
         X509Certificate[] certs = null;
 
         try {
-            if (mNicknameMapCertsTable != null) {
-                certs = mNicknameMapCertsTable.get(nickname);
-            }
+            certs = mNicknameMapCertsTable.get(nickname);
 
             if (certs == null) {
-                if (mNicknameMapUserCertsTable != null) {
-                    certs = mNicknameMapUserCertsTable.get(nickname);
-                    if (certs != null) {
-                        logger.debug("in mNicknameMapUserCertsTable, isUserCert is true");
-                        isUserCert = true;
-                    }
-
-                } else
-                    logger.warn("mNicknameMapUserCertsTable is null");
+                certs = mNicknameMapUserCertsTable.get(nickname);
+                if (certs != null) {
+                    logger.debug("in mNicknameMapUserCertsTable, isUserCert is true");
+                    isUserCert = true;
+                }
             }
 
             if (certs == null) {
@@ -1625,9 +1708,7 @@ public final class JssSubsystem implements ICryptoSubsystem {
                 Date qualifier = mFormatter.parse(notAfterTime);
 
                 if (notAfter.equals(qualifier)) {
-                    if (cert instanceof TokenCertificate) {
-                        TokenCertificate tcert = (TokenCertificate) cert;
-
+                    if (cert instanceof PK11Cert tcert) {
                         tcert.getOwningToken().getCryptoStore().deleteCert(tcert);
                     } else {
                         CryptoToken token = CryptoManager.getInstance().getInternalKeyStorageToken();
@@ -1635,7 +1716,7 @@ public final class JssSubsystem implements ICryptoSubsystem {
 
                         store.deleteCert(cert);
                     }
-                    if (isUserCert == true) {
+                    if (isUserCert) {
                         mNicknameMapUserCertsTable.remove(nickname);
                     } else {
                         mNicknameMapCertsTable.remove(nickname);
@@ -1653,33 +1734,33 @@ public final class JssSubsystem implements ICryptoSubsystem {
         } catch (NoSuchItemOnTokenException e) {
             logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_DELETE_CERT", e.toString()), e);
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_ITEM_NOT_FOUND_ON_TOKEN"));
-        } catch (ParseException e) {
-            logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_DELETE_CERT", e.toString()), e);
-            throw new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_ERROR", e.toString()));
-        } catch (CertificateException e) {
+        } catch (ParseException | CertificateException e) {
             logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_DELETE_CERT", e.toString()), e);
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_ERROR", e.toString()));
         }
     }
 
-    @Override
+    /**
+     * Deletes certificate of the given nickname.
+     *
+     * @param nickname nickname of the certificate
+     * @param pathname path where a copy of the deleted certificate is stored
+     * @exception EBaseException failed to delete certificate
+     */
     public void deleteTokenCertificate(String nickname, String pathname) throws EBaseException {
-        try {
+        String suffix = "." + System.currentTimeMillis();
+
+        try (PrintStream stream = new PrintStream(new FileOutputStream(pathname + suffix))) {
             X509Certificate cert = CryptoManager.getInstance().findCertByNickname(nickname);
             Principal principal = cert.getSubjectDN();
             DN dn = new DN(principal.getName());
             BigInteger serialno = cert.getSerialNumber();
-            String suffix = "." + System.currentTimeMillis();
             String b64E = Utils.base64encode(cert.getEncoded(), true);
-            PrintStream stream = new PrintStream(new FileOutputStream(pathname + suffix));
 
             stream.println(Cert.HEADER);
             stream.print(b64E);
             stream.println(Cert.FOOTER);
-            stream.close();
-            if (cert instanceof TokenCertificate) {
-                TokenCertificate tcert = (TokenCertificate) cert;
-
+            if (cert instanceof PK11Cert tcert) {
                 tcert.getOwningToken().getCryptoStore().deleteCert(tcert);
             } else
                 throw new EBaseException(CMS.getUserMessage("CMS_BASE_NOT_TOKEN_CERT"));
@@ -1712,25 +1793,26 @@ public final class JssSubsystem implements ICryptoSubsystem {
         } catch (TokenException e) {
             logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_DELETE_CERT", e.toString()), e);
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_TOKEN_NOT_FOUND", ""));
-        } catch (NoSuchItemOnTokenException e) {
+        } catch (NoSuchItemOnTokenException | ObjectNotFoundException e) {
             logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_DELETE_CERT", e.toString()), e);
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_ITEM_NOT_FOUND_ON_TOKEN"));
         } catch (NotInitializedException e) {
             logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_DELETE_CERT", e.toString()), e);
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_CRYPTOMANAGER_UNINITIALIZED"));
-        } catch (ObjectNotFoundException e) {
-            logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_DELETE_CERT", e.toString()), e);
-            throw new EBaseException(CMS.getUserMessage("CMS_BASE_ITEM_NOT_FOUND_ON_TOKEN"));
-        } catch (CertificateEncodingException e) {
-            logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_DELETE_CERT", e.toString()), e);
-            throw new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_ERROR", e.toString()));
-        } catch (IOException e) {
+        } catch (CertificateEncodingException | IOException e) {
             logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_DELETE_CERT", e.toString()), e);
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_ERROR", e.toString()));
         }
     }
 
-    @Override
+    /**
+     * Retrieves the subject DN of the certificate identified by
+     * the nickname.
+     *
+     * @param nickname nickname of the certificate
+     * @return subject distinguished name
+     * @exception EBaseException failed to retrieve subject DN
+     */
     public String getSubjectDN(String nickname) throws EBaseException {
         try {
             X509Certificate cert = CryptoManager.getInstance().findCertByNickname(nickname);
@@ -1752,20 +1834,19 @@ public final class JssSubsystem implements ICryptoSubsystem {
         }
     }
 
-    @Override
     public void setRootCertTrust(String nickname, String serialno,
             String issuerName, String trust) throws EBaseException {
 
         X509Certificate cert = getCertificate(nickname, serialno, issuerName);
-        if (cert instanceof InternalCertificate) {
+        if (cert instanceof PK11Cert internalCertificate) {
             if (trust.equals("trust")) {
                 int trustflag = PK11Cert.TRUSTED_CA |
                         PK11Cert.TRUSTED_CLIENT_CA |
                         PK11Cert.VALID_CA;
 
-                ((InternalCertificate) cert).setSSLTrust(trustflag);
+                internalCertificate.setSSLTrust(trustflag);
             } else {
-                ((InternalCertificate) cert).setSSLTrust(PK11Cert.VALID_CA);
+                internalCertificate.setSSLTrust(PK11Cert.VALID_CA);
             }
         }
     }
@@ -1809,7 +1890,6 @@ public final class JssSubsystem implements ICryptoSubsystem {
         return null;
     }
 
-    @Override
     public String getRootCertTrustBit(String nickname, String serialno,
             String issuerName) throws EBaseException {
         int index = nickname.indexOf(":");
@@ -1836,8 +1916,7 @@ public final class JssSubsystem implements ICryptoSubsystem {
             }
 
             String trust = "U";
-            if (certs[i] instanceof InternalCertificate) {
-                InternalCertificate icert = (InternalCertificate) certs[i];
+            if (certs[i] instanceof PK11Cert icert) {
                 int flag = icert.getSSLTrust();
                 if ((PK11Cert.TRUSTED_CLIENT_CA & flag) == PK11Cert.TRUSTED_CLIENT_CA)
                     trust = "T";
@@ -1856,7 +1935,6 @@ public final class JssSubsystem implements ICryptoSubsystem {
         }
     }
 
-    @Override
     public String getCertPrettyPrint(String nickname, String serialno,
             String issuerName, Locale locale) throws EBaseException {
         int index = nickname.indexOf(":");
@@ -1898,7 +1976,6 @@ public final class JssSubsystem implements ICryptoSubsystem {
         }
     }
 
-    @Override
     public String getCertPrettyPrintAndFingerPrint(String nickname, String serialno,
             String issuerName, Locale locale) throws EBaseException {
         int index = nickname.indexOf(":");
@@ -1930,7 +2007,7 @@ public final class JssSubsystem implements ICryptoSubsystem {
                 fingerPrint = CertUtils.getFingerPrints(impl.getEncoded());
             }
 
-            if (print == null || fingerPrint == "") {
+            if (print == null || fingerPrint.isEmpty()) {
                 return null;
             }
             return print.toString(locale) + "\n" + "Certificate Fingerprints:" + '\n' + fingerPrint;
@@ -1949,14 +2026,21 @@ public final class JssSubsystem implements ICryptoSubsystem {
         }
     }
 
-    @Override
+    /**
+     * Retrieves certificate in pretty-print format by the nickname.
+     *
+     * @param nickname nickname of certificate
+     * @param date not after of the returned certificate must be date
+     * @param locale user locale
+     * @return certificate in pretty-print format
+     * @exception EBaseException failed to retrieve certificate
+     */
     public String getCertPrettyPrint(String nickname, String date,
             Locale locale) throws EBaseException {
         try {
             X509Certificate[] certs = CryptoManager.getInstance().findCertsByNickname(nickname);
 
-            if ((certs == null || certs.length == 0) &&
-                    mNicknameMapCertsTable != null) {
+            if (certs == null || certs.length == 0) {
                 certs = mNicknameMapCertsTable.get(nickname);
             }
             if (certs == null) {
@@ -1987,16 +2071,20 @@ public final class JssSubsystem implements ICryptoSubsystem {
         } catch (TokenException e) {
             logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_PRINT_CERT", e.toString()), e);
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_TOKEN_NOT_FOUND", ""));
-        } catch (CertificateException e) {
-            logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_PRINT_CERT", e.toString()), e);
-            throw new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_ERROR", e.toString()));
-        } catch (ParseException e) {
+        } catch (CertificateException | ParseException e) {
             logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_PRINT_CERT", e.toString()), e);
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_ERROR", e.toString()));
         }
     }
 
-    @Override
+    /**
+     * Retrieves the certificate in the pretty print format.
+     *
+     * @param b64E certificate in mime-64 encoded format
+     * @param locale end user locale
+     * @return certificate in pretty-print format
+     * @exception EBaseException failed to retrieve certificate
+     */
     public String getCertPrettyPrint(String b64E, Locale locale) throws EBaseException {
         try {
             try {
@@ -2012,7 +2100,7 @@ public final class JssSubsystem implements ICryptoSubsystem {
 
                 String noHeader = CertUtils.stripCertBrackets(b64E);
                 String normalized = CertUtils.normalizeCertStr(noHeader);
-                byte data[] = Utils.base64decode(normalized);
+                byte[] data = Utils.base64decode(normalized);
 
                 ContentInfo ci = (ContentInfo)
                         ASN1Util.decode(ContentInfo.getTemplate(), data);
@@ -2053,7 +2141,94 @@ public final class JssSubsystem implements ICryptoSubsystem {
         }
     }
 
-    @Override
+    public X509CertImpl signCert(
+            java.security.PrivateKey privateKey,
+            X509CertInfo certInfo,
+            SignatureAlgorithm sigAlg)
+            throws NoSuchTokenException, EBaseException, NotInitializedException {
+
+        try (DerOutputStream out = new DerOutputStream()) {
+
+            CertificateAlgorithmId sId = (CertificateAlgorithmId) certInfo.get(X509CertInfo.ALGORITHM_ID);
+            AlgorithmId sigAlgId = (AlgorithmId) sId.get(CertificateAlgorithmId.ALGORITHM);
+
+            org.mozilla.jss.crypto.PrivateKey priKey = (org.mozilla.jss.crypto.PrivateKey) privateKey;
+            CryptoToken token = priKey.getOwningToken();
+
+            DerOutputStream tmp = new DerOutputStream();
+            certInfo.encode(tmp);
+
+            Signature signer = token.getSignatureContext(sigAlg);
+
+            signer.initSign(priKey);
+            signer.update(tmp.toByteArray());
+            byte[] signed = signer.sign();
+
+            sigAlgId.encode(tmp);
+            tmp.putBitString(signed);
+
+            out.write(DerValue.tag_Sequence, tmp);
+
+            X509CertImpl signedCert = new X509CertImpl(out.toByteArray());
+
+            return signedCert;
+
+        } catch (IOException e) {
+            throw new EBaseException(CMS.getUserMessage("CMS_BASE_SIGNED_FAILED", e.toString()));
+
+        } catch (NoSuchAlgorithmException e) {
+            throw new EBaseException(CMS.getUserMessage("CMS_BASE_ALG_NOT_SUPPORTED", e.toString()));
+
+        } catch (TokenException e) {
+            throw new EBaseException(CMS.getUserMessage("CMS_BASE_TOKEN_ERROR_1", e.toString()));
+
+        } catch (SignatureException e) {
+            logger.error("JssSubsystem: "+ e.getMessage(), e);
+            engine.checkForAndAutoShutdown();
+            throw new EBaseException(CMS.getUserMessage("CMS_BASE_SIGNED_FAILED", e.toString()));
+
+        } catch (InvalidKeyException e) {
+            throw new EBaseException(CMS.getUserMessage("CMS_BASE_INVALID_KEY_1", e.toString()));
+
+        } catch (CertificateException e) {
+            throw new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_ERROR", e.toString()));
+        }
+    }
+
+    public void setAuthInfoAccess(
+            CertificateExtensions ext,
+            KeyCertData properties
+            ) throws Exception {
+
+        String aia = properties.getAIA();
+        if (aia == null || !aia.equals(Constants.TRUE)) {
+            return;
+        }
+
+        EngineConfig config = engine.getConfig();
+        String hostname = config.getHostname();
+        String port = engine.getEENonSSLPort();
+
+        AuthInfoAccessExtension aiaExt = new AuthInfoAccessExtension(false);
+        if (hostname != null && port != null) {
+            String location = "http://" + hostname + ":" + port + "/ca/ocsp";
+            GeneralName ocspName = new GeneralName(new URIName(location));
+            aiaExt.addAccessDescription(AuthInfoAccessExtension.METHOD_OCSP, ocspName);
+        }
+
+        ext.set(AuthInfoAccessExtension.NAME, aiaExt);
+    }
+
+    /**
+     * Signs the certificate template into the given data and returns
+     * a signed certificate.
+     *
+     * @param data data that contains certificate template
+     * @param certType certificate type
+     * @param priKey CA signing key
+     * @return certificate
+     * @exception EBaseException failed to sign certificate template
+     */
     public X509CertImpl getSignedCert(KeyCertData data, String certType, java.security.PrivateKey priKey)
             throws EBaseException {
         CertificateInfo cert = null;
@@ -2077,24 +2252,43 @@ public final class JssSubsystem implements ICryptoSubsystem {
 
         try {
             certInfo = cert.getCertInfo();
+
+            CertificateExtensions exts = (CertificateExtensions) certInfo.get(X509CertInfo.EXTENSIONS);
+            KeyCertData keyCertData = cert.getProperties();
+            setAuthInfoAccess(exts, keyCertData);
+
             SignatureAlgorithm sigAlg = (SignatureAlgorithm) data.get(Constants.PR_SIGNATURE_ALGORITHM);
 
-            signedCert = KeyCertUtil.signCert(priKey, certInfo, sigAlg);
+            signedCert = signCert(priKey, certInfo, sigAlg);
+
         } catch (NoSuchTokenException e) {
             logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_SIGN_CERT", e.toString()), e);
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_TOKEN_NOT_FOUND", ""));
+
         } catch (NotInitializedException e) {
             logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_SIGN_CERT", e.toString()), e);
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_CRYPTOMANAGER_UNINITIALIZED"));
+
         } catch (PQGParamGenException e) {
             logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_SIGN_CERT", e.toString()), e);
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_PQG_GEN_FAILED"));
+
+        } catch (Exception e) {
+            logger.error("JssSubsystem: Unable to sign certificate: " + e.getMessage(), e);
+            throw new EBaseException("Unable to sign certificate: " + e.getMessage(), e);
         }
 
         return signedCert;
     }
 
-    @Override
+    /**
+     * Checks to see if the certificate of the given nickname is a
+     * CA certificate.
+     *
+     * @param fullNickname nickname of the certificate to check
+     * @return true if it is a CA certificate
+     * @exception EBaseException failed to check
+     */
     public boolean isCACert(String fullNickname) throws EBaseException {
         try {
             X509Certificate cert = mCryptoManager.findCertByNickname(fullNickname);
@@ -2123,10 +2317,7 @@ public final class JssSubsystem implements ICryptoSubsystem {
         } catch (ObjectNotFoundException e) {
             logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_IS_CA_CERT", e.toString()), e);
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_NOT_FOUND"));
-        } catch (TokenException e) {
-            logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_IS_CA_CERT", e.toString()), e);
-            throw new EBaseException(CMS.getUserMessage("CMS_BASE_TOKEN_ERROR"));
-        } catch (CertificateEncodingException e) {
+        } catch (TokenException | CertificateEncodingException e) {
             logger.error("JssSubsystem: " + CMS.getLogMessage("CMSCORE_SECURITY_IS_CA_CERT", e.toString()), e);
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_TOKEN_ERROR"));
         } catch (CertificateException e) {
@@ -2138,7 +2329,15 @@ public final class JssSubsystem implements ICryptoSubsystem {
         }
     }
 
-    @Override
+    /**
+     * Retrieves extensions of the certificate that is identified by
+     * the given nickname.
+     *
+     * @param tokenname name of token where the nickname is valid
+     * @param nickname nickname of the certificate
+     * @return certificate extensions
+     * @exception EBaseException failed to get extensions
+     */
     public CertificateExtensions getExtensions(String tokenname, String nickname)
             throws EBaseException {
         try {
@@ -2161,27 +2360,50 @@ public final class JssSubsystem implements ICryptoSubsystem {
         }
     }
 
-    @Override
+    /**
+     * Checks if the given base-64 encoded string contains an extension
+     * or a sequence of extensions.
+     *
+     * @param ext extension or sequence of extension encoded in base-64
+     * @exception EBaseException failed to check encoding
+     */
     public void checkCertificateExt(String ext) throws EBaseException {
         KeyCertUtil.checkCertificateExt(ext);
     }
 
     public void checkKeyLength(String keyType, int keyLength, String certType, int minRSAKeyLen) throws EBaseException {
-        //	KeyCertUtil.checkKeyLength(keyType, keyLength, certType, minRSAKeyLen);
     }
 
-    @Override
+    /**
+     * Retrieves PQG parameters based on key size.
+     *
+     * @param keysize key size
+     * @return pqg parameters
+     */
     public PQGParams getPQG(int keysize) {
         return KeyCertUtil.getPQG(keysize);
     }
 
-    @Override
+    /**
+     * Retrieves PQG parameters based on key size.
+     *
+     * @param keysize key size
+     * @param store configuration store
+     * @return pqg parameters
+     */
     public PQGParams getCAPQG(int keysize, ConfigStore store)
             throws EBaseException {
         return KeyCertUtil.getCAPQG(keysize, store);
     }
 
-    @Override
+    /**
+     * Retrieves extensions of the certificate that is identified by
+     * the given nickname.
+     *
+     * @param tokenname token name
+     * @param nickname nickname
+     * @return certificate extensions
+     */
     public CertificateExtensions getCertExtensions(String tokenname, String nickname)
             throws NotInitializedException, TokenException, ObjectNotFoundException,
 
@@ -2189,7 +2411,7 @@ public final class JssSubsystem implements ICryptoSubsystem {
         return KeyCertUtil.getExtensions(tokenname, nickname);
     }
 
-    public static void main(String args[]) throws Exception {
+    public static void main(String[] args) throws Exception {
 
         JssSubsystem jss = new JssSubsystem();
 

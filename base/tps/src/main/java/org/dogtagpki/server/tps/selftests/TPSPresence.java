@@ -21,10 +21,11 @@ package org.dogtagpki.server.tps.selftests;
 import java.security.PublicKey;
 import java.util.Locale;
 
+import org.dogtagpki.server.tps.TPSEngine;
 import org.dogtagpki.server.tps.TPSSubsystem;
 
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.logging.ILogEventListener;
+import com.netscape.certsrv.logging.LogEventListener;
 import com.netscape.certsrv.selftests.EDuplicateSelfTestException;
 import com.netscape.certsrv.selftests.EInvalidSelfTestException;
 import com.netscape.certsrv.selftests.EMissingSelfTestException;
@@ -151,9 +152,9 @@ public class TPSPresence extends SelfTest {
      * @exception Exception self test exception
      */
     @Override
-    public void runSelfTest(ILogEventListener logger) throws Exception {
+    public void runSelfTest(LogEventListener logger) throws Exception {
 
-        org.dogtagpki.server.tps.TPSEngine engine = org.dogtagpki.server.tps.TPSEngine.getInstance();
+        TPSEngine engine = TPSEngine.getInstance();
         TPSSubsystem tps = (TPSSubsystem) engine.getSubsystem(tpsSubId);
         if (tps == null) {
             // log that the TPS is not installed

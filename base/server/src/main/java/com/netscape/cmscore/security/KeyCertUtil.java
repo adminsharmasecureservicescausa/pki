@@ -50,18 +50,15 @@ import org.mozilla.jss.asn1.ASN1Util;
 import org.mozilla.jss.asn1.BIT_STRING;
 import org.mozilla.jss.asn1.SEQUENCE;
 import org.mozilla.jss.crypto.CryptoToken;
-import org.mozilla.jss.crypto.InternalCertificate;
 import org.mozilla.jss.crypto.KeyPairAlgorithm;
 import org.mozilla.jss.crypto.KeyPairGenerator;
 import org.mozilla.jss.crypto.NoSuchItemOnTokenException;
 import org.mozilla.jss.crypto.ObjectNotFoundException;
 import org.mozilla.jss.crypto.PQGParamGenException;
 import org.mozilla.jss.crypto.PQGParams;
-import org.mozilla.jss.crypto.Signature;
 import org.mozilla.jss.crypto.SignatureAlgorithm;
 import org.mozilla.jss.crypto.TokenException;
 import org.mozilla.jss.crypto.X509Certificate;
-import org.mozilla.jss.netscape.security.extensions.AuthInfoAccessExtension;
 import org.mozilla.jss.netscape.security.extensions.ExtendedKeyUsageExtension;
 import org.mozilla.jss.netscape.security.extensions.NSCertTypeExtension;
 import org.mozilla.jss.netscape.security.extensions.OCSPNoCheckExtension;
@@ -78,15 +75,12 @@ import org.mozilla.jss.netscape.security.x509.AlgIdDSA;
 import org.mozilla.jss.netscape.security.x509.AlgorithmId;
 import org.mozilla.jss.netscape.security.x509.AuthorityKeyIdentifierExtension;
 import org.mozilla.jss.netscape.security.x509.BasicConstraintsExtension;
-import org.mozilla.jss.netscape.security.x509.CertificateAlgorithmId;
 import org.mozilla.jss.netscape.security.x509.CertificateExtensions;
 import org.mozilla.jss.netscape.security.x509.Extension;
 import org.mozilla.jss.netscape.security.x509.Extensions;
-import org.mozilla.jss.netscape.security.x509.GeneralName;
 import org.mozilla.jss.netscape.security.x509.KeyIdentifier;
 import org.mozilla.jss.netscape.security.x509.KeyUsageExtension;
 import org.mozilla.jss.netscape.security.x509.SubjectKeyIdentifierExtension;
-import org.mozilla.jss.netscape.security.x509.URIName;
 import org.mozilla.jss.netscape.security.x509.X500Name;
 import org.mozilla.jss.netscape.security.x509.X500Signer;
 import org.mozilla.jss.netscape.security.x509.X509CertImpl;
@@ -100,8 +94,6 @@ import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.common.Constants;
 import com.netscape.certsrv.security.KeyCertData;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.apps.CMSEngine;
-import com.netscape.cmscore.apps.EngineConfig;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.cert.CertUtils;
 import com.netscape.cmscore.dbs.BigIntegerMapper;
@@ -166,10 +158,10 @@ public class KeyCertUtil {
             tokenList.append(c.getName());
         }
 
-        if (tokenList.length() == 0)
+        if (tokenList.length() == 0) {
             return CryptoUtil.INTERNAL_TOKEN_NAME;
-        else
-            return (tokenList.toString() + "," + CryptoUtil.INTERNAL_TOKEN_NAME);
+        }
+        return (tokenList.toString() + "," + CryptoUtil.INTERNAL_TOKEN_NAME);
     }
 
     public static String base64Encode(byte[] bytes) throws IOException {
@@ -229,55 +221,6 @@ public class KeyCertUtil {
         X509CertImpl impl = new X509CertImpl(cert.getEncoded());
 
         return impl.getSubjectName().getName();
-    }
-
-    public static X509CertImpl signCert(PrivateKey privateKey, X509CertInfo certInfo,
-            SignatureAlgorithm sigAlg)
-            throws NoSuchTokenException, EBaseException, NotInitializedException {
-        CMSEngine engine = CMS.getCMSEngine();
-        try (DerOutputStream out = new DerOutputStream()) {
-            CertificateAlgorithmId sId = (CertificateAlgorithmId)
-                    certInfo.get(X509CertInfo.ALGORITHM_ID);
-            AlgorithmId sigAlgId =
-                    (AlgorithmId) sId.get(CertificateAlgorithmId.ALGORITHM);
-
-            org.mozilla.jss.crypto.PrivateKey priKey =
-                    (org.mozilla.jss.crypto.PrivateKey) privateKey;
-            CryptoToken token = priKey.getOwningToken();
-
-            DerOutputStream tmp = new DerOutputStream();
-
-            certInfo.encode(tmp);
-
-            Signature signer = token.getSignatureContext(sigAlg);
-
-            signer.initSign(priKey);
-            signer.update(tmp.toByteArray());
-            byte signed[] = signer.sign();
-
-            sigAlgId.encode(tmp);
-            tmp.putBitString(signed);
-
-            out.write(DerValue.tag_Sequence, tmp);
-
-            X509CertImpl signedCert = new X509CertImpl(out.toByteArray());
-
-            return signedCert;
-        } catch (IOException e) {
-            throw new EBaseException(CMS.getUserMessage("CMS_BASE_SIGNED_FAILED", e.toString()));
-        } catch (NoSuchAlgorithmException e) {
-            throw new EBaseException(CMS.getUserMessage("CMS_BASE_ALG_NOT_SUPPORTED", e.toString()));
-        } catch (TokenException e) {
-            throw new EBaseException(CMS.getUserMessage("CMS_BASE_TOKEN_ERROR_1", e.toString()));
-        } catch (SignatureException e) {
-            logger.error("CertKeyUtil.signCert: "+ e.getMessage(), e);
-            engine.checkForAndAutoShutdown();
-            throw new EBaseException(CMS.getUserMessage("CMS_BASE_SIGNED_FAILED", e.toString()));
-        } catch (InvalidKeyException e) {
-            throw new EBaseException(CMS.getUserMessage("CMS_BASE_INVALID_KEY_1", e.toString()));
-        } catch (CertificateException e) {
-            throw new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_ERROR", e.toString()));
-        }
     }
 
     public static SignatureAlgorithm getSigningAlgorithm(String keyType) {
@@ -447,16 +390,15 @@ public class KeyCertUtil {
 
         if (pqg == null) {
             return kpGen.genKeyPair();
-        } else {
-            // DSA
-            KeyPair kp = null;
-
-            do {
-                // 602548 NSS bug - to overcome it, we use isBadDSAKeyPair
-                kp = kpGen.genKeyPair();
-            } while (isBadDSAKeyPair(kp));
-            return kp;
         }
+        // DSA
+        KeyPair kp = null;
+
+        do {
+            // 602548 NSS bug - to overcome it, we use isBadDSAKeyPair
+            kp = kpGen.genKeyPair();
+        } while (isBadDSAKeyPair(kp));
+        return kp;
     }
 
     /**
@@ -626,8 +568,8 @@ public class KeyCertUtil {
         byte b[] = b64E.getBytes();
         X509Certificate cert = getInternalCertificate(b, nickname, certType);
 
-        if (cert instanceof InternalCertificate) {
-            setTrust(certType, (InternalCertificate) cert);
+        if (cert instanceof PK11Cert) {
+            setTrust(certType, (PK11Cert) cert);
         }
         return cert;
     }
@@ -640,8 +582,8 @@ public class KeyCertUtil {
 
         X509Certificate cert = getInternalCertificate(b, nickname, certType);
 
-        if (cert instanceof InternalCertificate) {
-            setTrust(certType, (InternalCertificate) cert);
+        if (cert instanceof PK11Cert) {
+            setTrust(certType, (PK11Cert) cert);
         }
         return cert;
     }
@@ -677,7 +619,7 @@ public class KeyCertUtil {
         return cert;
     }
 
-    public static void setTrust(String certType, InternalCertificate inCert) {
+    public static void setTrust(String certType, PK11Cert inCert) {
         if (certType.equals(Constants.PR_CA_SIGNING_CERT)) {
             int flag = PK11Cert.VALID_CA |
                     PK11Cert.TRUSTED_CA |
@@ -947,32 +889,6 @@ public class KeyCertUtil {
             ExtendedKeyUsageExtension ocspExt =
                     new ExtendedKeyUsageExtension(false, oidSet);
             ext.set(ExtendedKeyUsageExtension.NAME, ocspExt);
-        }
-    }
-
-    public static void setAuthInfoAccess(KeyPair keypair,
-            CertificateExtensions ext, KeyCertData properties) throws IOException,
-            NoSuchAlgorithmException, InvalidKeyException {
-        String aia = properties.getAIA();
-
-        if ((aia != null) && (aia.equals(Constants.TRUE))) {
-            CMSEngine engine = CMS.getCMSEngine();
-            EngineConfig cs = engine.getConfig();
-            String hostname;
-            try {
-                hostname = cs.getHostname();
-            } catch (Exception e) {
-                throw new RuntimeException(e);
-            }
-            String port = engine.getEENonSSLPort();
-            AuthInfoAccessExtension aiaExt = new AuthInfoAccessExtension(false);
-            if (hostname != null && port != null) {
-                String location = "http://" + hostname + ":" + port + "/ca/ocsp";
-                GeneralName ocspName = new GeneralName(new URIName(location));
-                aiaExt.addAccessDescription(AuthInfoAccessExtension.METHOD_OCSP, ocspName);
-            }
-
-            ext.set(AuthInfoAccessExtension.NAME, aiaExt);
         }
     }
 

@@ -17,12 +17,8 @@
 // --- END COPYRIGHT BLOCK ---
 package com.netscape.cms.servlet.base;
 
-import java.io.IOException;
 import java.lang.reflect.Method;
 import java.net.URI;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -31,7 +27,7 @@ import java.util.Map;
 
 import javax.servlet.ServletContext;
 import javax.servlet.http.HttpServletRequest;
-import javax.ws.rs.FormParam;
+import javax.servlet.http.HttpServletResponse;
 import javax.ws.rs.core.CacheControl;
 import javax.ws.rs.core.Context;
 import javax.ws.rs.core.EntityTag;
@@ -44,6 +40,8 @@ import javax.ws.rs.core.UriInfo;
 
 import com.netscape.certsrv.base.PKIException;
 import com.netscape.certsrv.util.JSONSerializer;
+import com.netscape.certsrv.util.Param;
+import com.netscape.cmscore.apps.CMSEngine;
 
 /**
  * Base class for CMS RESTful resources
@@ -85,20 +83,6 @@ public class PKIService {
 
     @Context
     protected ServletContext servletContext;
-
-    public static Path bannerFile = Paths.get(getInstanceDir(), "conf", "banner.txt");
-
-    public static String getInstanceDir() {
-        return System.getProperty("catalina.base");  // provided by Tomcat
-    }
-
-    public static boolean isBannerEnabled() {
-        return Files.exists(bannerFile);
-    }
-
-    public static String getBanner() throws IOException {
-        return new String(Files.readAllBytes(bannerFile), "UTF-8").trim();
-    }
 
     /**
      * Return a match for a candidate media type (which may be a wildcard)
@@ -178,7 +162,7 @@ public class PKIService {
         }
 
         if (responseFormat == null) {
-            throw new PKIException(Response.Status.NOT_ACCEPTABLE);
+            throw new PKIException(HttpServletResponse.SC_NOT_ACCEPTABLE, "Not Acceptable");
         }
 
         return responseFormat;
@@ -213,13 +197,13 @@ public class PKIService {
             if (MediaType.APPLICATION_XML_TYPE.isCompatible(responseFormat)) {
                 Method method = clazz.getMethod("toXML");
                 response = method.invoke(response);
-                logger.info("PKIService: XML response:\n" + response);
+                logger.debug("PKIService: XML response:\n" + response);
 
             } else if (MediaType.APPLICATION_JSON_TYPE.isCompatible(responseFormat)) {
                 // TODO: enable support for JSON
                 // Method method = clazz.getMethod("toJSON");
                 // response = method.invoke(response);
-                // logger.info("PKIService: JSON response:\n" + response);
+                // logger.debug("PKIService: JSON response:\n" + response);
             }
 
         } catch (NoSuchMethodException e) {
@@ -245,12 +229,12 @@ public class PKIService {
 
         try {
             if (MediaType.APPLICATION_XML_TYPE.isCompatible(requestFormat)) {
-                logger.info("PKIService: XML request:\n" + request);
+                logger.debug("PKIService: XML request:\n" + request);
                 Method method = clazz.getMethod("fromXML", String.class);
                 return (T) method.invoke(null, request);
 
             } else if (MediaType.APPLICATION_JSON_TYPE.isCompatible(requestFormat)) {
-                logger.info("PKIService: JSON request:\n" + request);
+                logger.debug("PKIService: JSON request:\n" + request);
                 return JSONSerializer.fromJSON((String) request, clazz);
             }
 
@@ -325,7 +309,7 @@ public class PKIService {
     }
 
     /**
-     * Get the values of the fields annotated with @FormParam.
+     * Get the values of the fields annotated with @Param.
      */
     public Map<String, String> getParams(Object object) {
 
@@ -333,7 +317,7 @@ public class PKIService {
 
         // for each fields in the object
         for (Method method : object.getClass().getMethods()) {
-            FormParam element = method.getAnnotation(FormParam.class);
+            Param element = method.getAnnotation(Param.class);
             if (element == null) continue;
 
             String name = element.value();
@@ -352,5 +336,9 @@ public class PKIService {
         }
 
         return map;
+    }
+
+    public CMSEngine getCMSEngine() {
+        return (CMSEngine) servletContext.getAttribute("engine");
     }
 }

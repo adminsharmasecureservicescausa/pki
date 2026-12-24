@@ -26,18 +26,19 @@ import java.io.StringWriter;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
-import org.dogtagpki.cli.CommandCLI;
 import org.dogtagpki.common.ConfigClient;
 import org.dogtagpki.common.ConfigData;
 
+import com.netscape.certsrv.client.PKIClient;
 import com.netscape.certsrv.util.JSONSerializer;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 import com.netscape.cmstools.config.ConfigCLI;
 
 /**
  * @author Endi S. Dewata
  */
-public class ConfigModifyCLI extends CommandCLI {
+public class ConfigModifyCLI extends SubsystemCommandCLI {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(ConfigModifyCLI.class);
 
@@ -55,6 +56,9 @@ public class ConfigModifyCLI extends CommandCLI {
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
+
         Option option = new Option(null, "input", true, "Input file containing general properties.");
         option.setArgName("file");
         options.addOption(option);
@@ -97,7 +101,8 @@ public class ConfigModifyCLI extends CommandCLI {
         MainCLI mainCLI = (MainCLI) getRoot();
         mainCLI.init();
 
-        ConfigClient configClient = configCLI.getConfigClient();
+        PKIClient client = getPKIClient();
+        ConfigClient configClient = configCLI.getConfigClient(client);
         configData = configClient.updateConfig(configData);
 
         MainCLI.printMessage("Updated configuration");

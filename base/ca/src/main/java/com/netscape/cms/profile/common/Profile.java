@@ -36,8 +36,6 @@ import com.netscape.certsrv.profile.EDeferException;
 import com.netscape.certsrv.profile.EProfileException;
 import com.netscape.certsrv.profile.ERejectException;
 import com.netscape.certsrv.request.RequestStatus;
-import com.netscape.cms.logging.Logger;
-import com.netscape.cms.logging.SignedAuditLogger;
 import com.netscape.cms.profile.constraint.PolicyConstraint;
 import com.netscape.cms.profile.def.PolicyDefault;
 import com.netscape.cms.profile.updater.ProfileUpdater;
@@ -71,26 +69,14 @@ import com.netscape.cmscore.request.Request;
 public abstract class Profile {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(Profile.class);
-    protected static Logger signedAuditLogger = SignedAuditLogger.getLogger();
 
-    public static final String PROP_ENABLE = "enable";
-    public static final String PROP_ENABLE_BY = "enableBy";
-    public static final String PROP_IS_RENEWAL = "renewal";
-    public static final String PROP_XML_OUTPUT = "xmlOutput";
-    public static final String PROP_VISIBLE = "visible";
     public static final String PROP_INPUT_LIST = "list";
     public static final String PROP_OUTPUT_LIST = "list";
     public static final String PROP_UPDATER_LIST = "list";
-    public static final String PROP_POLICY_LIST = "list";
-    public static final String PROP_DEFAULT = "default";
-    public static final String PROP_CONSTRAINT = "constraint";
     public static final String PROP_INPUT = "input";
     public static final String PROP_OUTPUT = "output";
     public static final String PROP_CLASS_ID = "class_id";
-    public static final String PROP_INSTANCE_ID = "instance_id";
     public static final String PROP_PARAMS = "params";
-    public static final String PROP_NAME = "name";
-    public static final String PROP_DESC = "desc";
     public static final String PROP_NO_DEFAULT = "noDefaultImpl";
     public static final String PROP_NO_CONSTRAINT = "noConstraintImpl";
     public static final String PROP_GENERIC_EXT_DEFAULT = "genericExtDefaultImpl";
@@ -117,7 +103,7 @@ public abstract class Profile {
 
     public boolean isEnable() {
         try {
-            return mConfig.getBoolean(PROP_ENABLE, false);
+            return mConfig.getEnable();
         } catch (EBaseException e) {
             return false;
         }
@@ -128,14 +114,14 @@ public abstract class Profile {
      */
     public String isRenewal() {
         try {
-            return mConfig.getString(PROP_IS_RENEWAL, "false");
+            return mConfig.getRenewal();
         } catch (EBaseException e) {
             return "false";
         }
     }
 
     public void setRenewal(boolean renewal) {
-        mConfig.putBoolean(PROP_IS_RENEWAL, renewal);
+        mConfig.setRenewal(renewal);
     }
 
     /**
@@ -143,14 +129,14 @@ public abstract class Profile {
      */
     public String isXmlOutput() {
         try {
-            return mConfig.getString(PROP_XML_OUTPUT, "false");
+            return mConfig.getXmlOutput();
         } catch (EBaseException e) {
             return "false";
         }
     }
 
     public void setXMLOutput(boolean xmlOutput) {
-        mConfig.putBoolean(PROP_XML_OUTPUT, xmlOutput);
+        mConfig.setXMLOutput(xmlOutput);
     }
 
     /**
@@ -161,7 +147,7 @@ public abstract class Profile {
      */
     public String getApprovedBy() {
         try {
-            return mConfig.getString(PROP_ENABLE_BY, "");
+            return mConfig.getEnableBy();
         } catch (EBaseException e) {
             return "";
         }
@@ -213,12 +199,12 @@ public abstract class Profile {
      */
     public void setAuthenticatorId(String id) {
         mAuthInstanceId = id;
-        mConfig.putString("auth." + PROP_INSTANCE_ID, id);
+        mConfig.setAuthenticatorID(id);
     }
 
     public void setAuthzAcl(String id) {
         mAuthzAcl = id;
-        mConfig.putString("authz.acl", id);
+        mConfig.setAuthzAcl(id);
     }
 
     public String getAuthzAcl() {
@@ -263,21 +249,22 @@ public abstract class Profile {
 
         // handle profile authentication plugins
         try {
-            mAuthInstanceId = profileConfig.getString("auth." + PROP_INSTANCE_ID, null);
-            mAuthzAcl = profileConfig.getString("authz.acl", "");
+            mAuthInstanceId = profileConfig.getAuthenticatorID();
+            mAuthzAcl = profileConfig.getAuthzAcl();
         } catch (EBaseException e) {
             logger.warn("Profile: authentication class not found " + e.getMessage(), e);
         }
 
         // handle profile input plugins
-        ConfigStore inputStore = profileConfig.getSubStore("input", ConfigStore.class);
+        ProfileInputsConfig inputStore = profileConfig.getProfileInputsConfig();
         String input_list = inputStore.getString(PROP_INPUT_LIST, "");
         StringTokenizer input_st = new StringTokenizer(input_list, ",");
 
         while (input_st.hasMoreTokens()) {
             String input_id = input_st.nextToken();
-            String inputClassId = inputStore.getString(input_id + "." +
-                    PROP_CLASS_ID);
+
+            ProfileInputConfig inputConfig = inputStore.getProfileInputConfig(input_id);
+            String inputClassId = inputConfig.getString(PROP_CLASS_ID);
             PluginInfo inputInfo = registry.getPluginInfo("profileInput", inputClassId);
             String inputClass = inputInfo.getClassName();
 
@@ -290,22 +277,21 @@ public abstract class Profile {
                 throw new EBaseException(e.toString());
             }
 
-            ConfigStore inputConfig = inputStore.getSubStore(input_id, ConfigStore.class);
             input.init(this, inputConfig);
             mInputs.put(input_id, input);
             mInputIds.addElement(input_id);
         }
 
         // handle profile output plugins
-        ConfigStore outputStore = profileConfig.getSubStore("output", ConfigStore.class);
+        ProfileOutputsConfig outputStore = profileConfig.getProfileOutputsConfig();
         String output_list = outputStore.getString(PROP_OUTPUT_LIST, "");
         StringTokenizer output_st = new StringTokenizer(output_list, ",");
 
         while (output_st.hasMoreTokens()) {
             String output_id = output_st.nextToken();
 
-            String outputClassId = outputStore.getString(output_id + "." +
-                    PROP_CLASS_ID);
+            ProfileOutputConfig outputConfig = outputStore.getProfileOutputConfig(output_id);
+            String outputClassId = outputConfig.getString(PROP_CLASS_ID);
             PluginInfo outputInfo = registry.getPluginInfo("profileOutput", outputClassId);
             String outputClass = outputInfo.getClassName();
 
@@ -319,7 +305,7 @@ public abstract class Profile {
                         outputClass + " " + e.getMessage(), e);
                 throw new EBaseException(e.toString());
             }
-            ConfigStore outputConfig = outputStore.getSubStore(output_id, ConfigStore.class);
+
             output.init(outputConfig);
             mOutputs.put(output_id, output);
             mOutputIds.addElement(output_id);
@@ -355,27 +341,27 @@ public abstract class Profile {
         }
 
         // handle profile policy plugins
-        ConfigStore policySetStore = profileConfig.getSubStore("policyset", ConfigStore.class);
-        String setlist = policySetStore.getString("list", "");
+        ProfilePolicySetsConfig policySetStore = profileConfig.getPolicySetsConfig();
+        String setlist = policySetStore.getList();
         StringTokenizer st = new StringTokenizer(setlist, ",");
 
         while (st.hasMoreTokens()) {
             String setId = st.nextToken();
 
-            ConfigStore policyStore = policySetStore.getSubStore(setId, ConfigStore.class);
-            String list = policyStore.getString(PROP_POLICY_LIST, "");
+            ProfilePolicySetConfig policyStore = policySetStore.getPolicySetConfig(setId);
+            String list = policyStore.getList();
             StringTokenizer st1 = new StringTokenizer(list, ",");
 
             while (st1.hasMoreTokens()) {
                 String id = st1.nextToken();
 
-                String defaultRoot = id + "." + PROP_DEFAULT;
-                String defaultClassId = policyStore.getString(defaultRoot + "." +
-                        PROP_CLASS_ID);
+                ProfilePolicyConfig policyConfig = policyStore.getPolicyConfig(id);
 
-                String constraintRoot = id + "." + PROP_CONSTRAINT;
-                String constraintClassId =
-                        policyStore.getString(constraintRoot + "." + PROP_CLASS_ID);
+                PolicyDefaultConfig defaultConfig = policyConfig.getPolicyDefaultConfig();
+                String defaultClassId = defaultConfig.getClassID();
+
+                PolicyConstraintConfig constraintConfig = policyConfig.getPolicyConstraintConfig();
+                String constraintClassId = constraintConfig.getClassID();
 
                 createProfilePolicy(setId, id, defaultClassId,
                         constraintClassId, false);
@@ -471,11 +457,11 @@ public abstract class Profile {
             return;
         }
         try {
-            ConfigStore policySetSubStore = mConfig.getSubStore("policyset", ConfigStore.class);
-            ConfigStore policySubStore = policySetSubStore.getSubStore(setId, ConfigStore.class);
+            ProfilePolicySetsConfig policySetSubStore = mConfig.getPolicySetsConfig();
+            ProfilePolicySetConfig policySubStore = policySetSubStore.getPolicySetConfig(setId);
 
-            policySubStore.removeSubStore(policyId);
-            String list = policySubStore.getString(PROP_POLICY_LIST, null);
+            policySubStore.removePolicyConfig(policyId);
+            String list = policySubStore.getList();
             StringTokenizer st = new StringTokenizer(list, ",");
             String newlist = "";
             StringBuffer sb = new StringBuffer();
@@ -491,9 +477,9 @@ public abstract class Profile {
             newlist = sb.toString();
             if (!newlist.equals("")) {
                 newlist = newlist.substring(0, newlist.length() - 1);
-                policySubStore.putString(PROP_POLICY_LIST, newlist);
+                policySubStore.setList(newlist);
             } else {
-                policySetSubStore.removeSubStore(setId);
+                policySetSubStore.removePolicySetConfig(setId);
             }
 
             int size = policies.size();
@@ -506,7 +492,7 @@ public abstract class Profile {
                     policies.removeElementAt(i);
                     if (size == 1) {
                         mPolicySet.remove(setId);
-                        String setlist = policySetSubStore.getString(PROP_POLICY_LIST, null);
+                        String setlist = policySetSubStore.getList();
                         StringTokenizer st1 = new StringTokenizer(setlist, ",");
                         String newlist1 = "";
 
@@ -518,7 +504,7 @@ public abstract class Profile {
                         }
                         if (!newlist1.equals(""))
                             newlist1 = newlist1.substring(0, newlist1.length() - 1);
-                        policySetSubStore.putString(PROP_POLICY_LIST, newlist1);
+                        policySetSubStore.setList(newlist1);
                     }
                     break;
                 }
@@ -556,8 +542,10 @@ public abstract class Profile {
      */
     public void deleteProfileInput(String inputId) throws EProfileException {
         try {
-            mConfig.removeSubStore("input." + inputId);
-            String list = mConfig.getString("input." + PROP_INPUT_LIST, null);
+            ProfileInputsConfig inputsConfig = mConfig.getProfileInputsConfig();
+            inputsConfig.removeProfileInputConfig(inputId);
+
+            String list = inputsConfig.getString(PROP_INPUT_LIST, null);
             StringTokenizer st = new StringTokenizer(list, ",");
             String newlist = "";
             StringBuffer sb = new StringBuffer();
@@ -586,7 +574,7 @@ public abstract class Profile {
             }
 
             mInputs.remove(inputId);
-            mConfig.putString("input." + PROP_INPUT_LIST, newlist);
+            inputsConfig.putString(PROP_INPUT_LIST, newlist);
             mConfig.putString("lastModified",
                     Long.toString(new Date().getTime()));
             mConfig.commit(false);
@@ -614,8 +602,10 @@ public abstract class Profile {
      */
     public void deleteProfileOutput(String outputId) throws EProfileException {
         try {
-            mConfig.removeSubStore("output." + outputId);
-            String list = mConfig.getString("output." + PROP_OUTPUT_LIST, null);
+            ProfileOutputsConfig outputsConfig = mConfig.getProfileOutputsConfig();
+            outputsConfig.removeProfileOutputConfig(outputId);
+
+            String list = outputsConfig.getString(PROP_OUTPUT_LIST, null);
             StringTokenizer st = new StringTokenizer(list, ",");
             String newlist = "";
             StringBuffer sb = new StringBuffer();
@@ -644,7 +634,7 @@ public abstract class Profile {
             }
 
             mOutputs.remove(outputId);
-            mConfig.putString("output." + PROP_OUTPUT_LIST, newlist);
+            outputsConfig.putString(PROP_OUTPUT_LIST, newlist);
             mConfig.putString("lastModified",
                     Long.toString(new Date().getTime()));
             mConfig.commit(false);
@@ -683,8 +673,8 @@ public abstract class Profile {
             NameValuePairs nvps, boolean createConfig)
 
     throws EProfileException {
-        ConfigStore outputStore = mConfig.getSubStore("output", ConfigStore.class);
 
+        ProfileOutputsConfig outputsConfig = mConfig.getProfileOutputsConfig();
         PluginInfo outputInfo = registry.getPluginInfo("profileOutput", outputId);
 
         if (outputInfo == null) {
@@ -707,8 +697,9 @@ public abstract class Profile {
         } else {
             logger.debug("Profile: initing " + id + " output");
 
-            logger.debug("Profile: outputStore " + outputStore);
-            output.init(outputStore);
+            ProfileOutputConfig outputConfig = outputsConfig.getProfileOutputConfig(outputId);
+            logger.debug("Profile: output: " + outputConfig);
+            output.init(outputConfig);
 
             mOutputs.put(id, output);
             mOutputIds.addElement(id);
@@ -718,11 +709,11 @@ public abstract class Profile {
             String list = null;
 
             try {
-                list = outputStore.getString(PROP_OUTPUT_LIST, null);
+                list = outputsConfig.getString(PROP_OUTPUT_LIST, null);
             } catch (EBaseException e) {
             }
             if (list == null || list.equals("")) {
-                outputStore.putString(PROP_OUTPUT_LIST, id);
+                outputsConfig.putString(PROP_OUTPUT_LIST, id);
             } else {
                 StringTokenizer st1 = new StringTokenizer(list, ",");
 
@@ -733,17 +724,16 @@ public abstract class Profile {
                         throw new EProfileException("Duplicate output id: " + id);
                     }
                 }
-                outputStore.putString(PROP_OUTPUT_LIST, list + "," + id);
+                outputsConfig.putString(PROP_OUTPUT_LIST, list + "," + id);
             }
-            String prefix = id + ".";
 
-            outputStore.putString(prefix + "name",
-                    outputInfo.getName(Locale.getDefault()));
-            outputStore.putString(prefix + "class_id", outputId);
+            ProfileOutputConfig outputConfig = outputsConfig.getProfileOutputConfig(id);
+            outputConfig.putString("name", outputInfo.getName(Locale.getDefault()));
+            outputConfig.putString("class_id", outputId);
 
             for (String name : nvps.keySet()) {
 
-                outputStore.putString(prefix + "params." + name, nvps.get(name));
+                outputConfig.putString("params." + name, nvps.get(name));
                 try {
                     if (output != null) {
                         output.setConfig(name, nvps.get(name));
@@ -783,8 +773,8 @@ public abstract class Profile {
     public ProfileInput createProfileInput(String id, String inputId,
             NameValuePairs nvps, boolean createConfig)
             throws EProfileException {
-        ConfigStore inputStore = mConfig.getSubStore("input", ConfigStore.class);
 
+        ProfileInputsConfig inputsConfig = mConfig.getProfileInputsConfig();
         PluginInfo inputInfo = registry.getPluginInfo("profileInput", inputId);
 
         if (inputInfo == null) {
@@ -808,8 +798,9 @@ public abstract class Profile {
         } else {
             logger.debug("Profile: initing " + id + " input");
 
-            logger.debug("Profile: inputStore " + inputStore);
-            input.init(this, inputStore);
+            ProfileInputConfig inputConfig = inputsConfig.getProfileInputConfig(inputId);
+            logger.debug("Profile: input: " + inputConfig);
+            input.init(this, inputConfig);
 
             mInputs.put(id, input);
             mInputIds.addElement(id);
@@ -819,11 +810,11 @@ public abstract class Profile {
             String list = null;
 
             try {
-                list = inputStore.getString(PROP_INPUT_LIST, null);
+                list = inputsConfig.getString(PROP_INPUT_LIST, null);
             } catch (EBaseException e) {
             }
             if (list == null || list.equals("")) {
-                inputStore.putString(PROP_INPUT_LIST, id);
+                inputsConfig.putString(PROP_INPUT_LIST, id);
             } else {
                 StringTokenizer st1 = new StringTokenizer(list, ",");
 
@@ -834,17 +825,16 @@ public abstract class Profile {
                         throw new EProfileException("Duplicate input id: " + id);
                     }
                 }
-                inputStore.putString(PROP_INPUT_LIST, list + "," + id);
+                inputsConfig.putString(PROP_INPUT_LIST, list + "," + id);
             }
-            String prefix = id + ".";
 
-            inputStore.putString(prefix + "name",
-                    inputInfo.getName(Locale.getDefault()));
-            inputStore.putString(prefix + "class_id", inputId);
+            ProfileInputConfig inputConfig = inputsConfig.getProfileInputConfig(id);
+            inputConfig.putString("name", inputInfo.getName(Locale.getDefault()));
+            inputConfig.putString("class_id", inputId);
 
             for (String name : nvps.keySet()) {
 
-                inputStore.putString(prefix + "params." + name, nvps.get(name));
+                inputConfig.putString("params." + name, nvps.get(name));
                 try {
                     if (input != null) {
                         input.setConfig(name, nvps.get(name));
@@ -898,7 +888,8 @@ public abstract class Profile {
 
         Vector<ProfilePolicy> policies = mPolicySet.get(setId);
 
-        ConfigStore policyStore = mConfig.getSubStore("policyset." + setId, ConfigStore.class);
+        ProfilePolicySetsConfig policySetsStore = mConfig.getPolicySetsConfig();
+        ProfilePolicySetConfig policyStore = policySetsStore.getPolicySetConfig(setId);
         if (policies == null) {
             policies = new Vector<>();
             mPolicySet.put(setId, policies);
@@ -915,13 +906,13 @@ public abstract class Profile {
                     }
                     setlist.append(k);
                 }
-                mConfig.putString("policyset.list", setlist.toString());
+                policySetsStore.setList(setlist.toString());
             }
         } else {
             String ids = null;
 
             try {
-                ids = policyStore.getString(PROP_POLICY_LIST, "");
+                ids = policyStore.getList();
             } catch (Exception ee) {
             }
 
@@ -953,10 +944,9 @@ public abstract class Profile {
         }
 
         // Now make sure we aren't trying to add a policy that already exists
-        ConfigStore policySetStore = mConfig.getSubStore("policyset", ConfigStore.class);
         String setlist = null;
         try {
-            setlist = policySetStore.getString("list", "");
+            setlist = policySetsStore.getList();
         } catch (Exception e) {
         }
         StringTokenizer st = new StringTokenizer(setlist, ",");
@@ -969,11 +959,11 @@ public abstract class Profile {
             if (!sId.equals(setId)) {
                 continue;
             }
-            ConfigStore pStore = policySetStore.getSubStore(sId, ConfigStore.class);
+            ProfilePolicySetConfig pStore = policySetsStore.getPolicySetConfig(sId);
 
             String list = null;
             try {
-                list = pStore.getString(PROP_POLICY_LIST, "");
+                list = pStore.getList();
             } catch (Exception e) {
                 logger.warn("can't get policy id list!");
             }
@@ -983,11 +973,12 @@ public abstract class Profile {
             while (st1.hasMoreTokens()) {
                 String curId = st1.nextToken();
 
-                String defaultRoot = curId + "." + PROP_DEFAULT;
+                ProfilePolicyConfig policyConfig = pStore.getPolicyConfig(curId);
+                PolicyDefaultConfig defaultConfig = policyConfig.getPolicyDefaultConfig();
+
                 String curDefaultClassId = null;
                 try {
-                    curDefaultClassId = pStore.getString(defaultRoot + "." +
-                            PROP_CLASS_ID);
+                    curDefaultClassId = defaultConfig.getClassID();
                 } catch (Exception e) {
                     logger.warn("can't get default plugin id!");
                 }
@@ -1018,8 +1009,7 @@ public abstract class Profile {
                 }
             }
         }
-        String defaultRoot = id + "." + PROP_DEFAULT;
-        String constraintRoot = id + "." + PROP_CONSTRAINT;
+        ProfilePolicyConfig policyConfig = policyStore.getPolicyConfig(id);
         PluginInfo defInfo = registry.getPluginInfo("defaultPolicy", defaultClassId);
 
         if (defInfo == null) {
@@ -1041,8 +1031,8 @@ public abstract class Profile {
         if (def == null) {
             logger.warn("Profile: failed to create " + defaultClass);
         } else {
-            ConfigStore defStore = policyStore.getSubStore(defaultRoot, ConfigStore.class);
-            def.init(engineConfig, defStore);
+            PolicyDefaultConfig defaultConfig = policyConfig.getPolicyDefaultConfig();
+            def.init(engineConfig, defaultConfig);
             logger.debug(method + " default class initialized.");
         }
 
@@ -1066,8 +1056,8 @@ public abstract class Profile {
         if (constraint == null) {
             logger.warn(method + " failed to create " + constraintClass);
         } else {
-            ConfigStore conStore = policyStore.getSubStore(constraintRoot, ConfigStore.class);
-            constraint.init(conStore);
+            PolicyConstraintConfig constraintConfig = policyConfig.getPolicyConstraintConfig();
+            constraint.init(constraintConfig);
             policy = new ProfilePolicy(id, def, constraint);
             policies.addElement(policy);
             logger.debug(method + " constraint class initialized.");
@@ -1078,22 +1068,23 @@ public abstract class Profile {
             String list = null;
 
             try {
-                list = policyStore.getString(PROP_POLICY_LIST, null);
+                list = policyStore.getList();
             } catch (EBaseException e) {
             }
             if (list == null || list.equals("")) {
-                policyStore.putString(PROP_POLICY_LIST, id);
+                policyStore.setList(id);
             } else {
-                policyStore.putString(PROP_POLICY_LIST, list + "," + id);
+                policyStore.setList(list + "," + id);
             }
-            policyStore.putString(id + ".default.name",
-                    defInfo.getName(Locale.getDefault()));
-            policyStore.putString(id + ".default.class_id",
-                    defaultClassId);
-            policyStore.putString(id + ".constraint.name",
-                    conInfo.getName(Locale.getDefault()));
-            policyStore.putString(id + ".constraint.class_id",
-                    constraintClassId);
+
+            PolicyDefaultConfig defaultConfig = policyConfig.getPolicyDefaultConfig();
+            defaultConfig.setDefaultName(defInfo.getName(Locale.getDefault()));
+            defaultConfig.setClassID(defaultClassId);
+
+            PolicyConstraintConfig constraintConfig = policyConfig.getPolicyConstraintConfig();
+            constraintConfig.setConstraintName(conInfo.getName(Locale.getDefault()));
+            constraintConfig.setClassID(constraintClassId);
+
             try {
                 mConfig.putString("lastModified",
                         Long.toString(new Date().getTime()));
@@ -1142,7 +1133,7 @@ public abstract class Profile {
      */
     public boolean isVisible() {
         try {
-            return mConfig.getBoolean(PROP_VISIBLE, false);
+            return mConfig.getVisible();
         } catch (EBaseException e) {
             return false;
         }
@@ -1153,8 +1144,8 @@ public abstract class Profile {
      *
      * @param v end-user profile or not
      */
-    public void setVisible(boolean v) {
-        mConfig.putBoolean(PROP_VISIBLE, v);
+    public void setVisible(boolean visible) {
+        mConfig.setVisible(visible);
     }
 
     /**
@@ -1165,7 +1156,7 @@ public abstract class Profile {
      */
     public String getName(Locale locale) {
         try {
-            return mConfig.getString(PROP_NAME, "");
+            return mConfig.getProfileName();
         } catch (EBaseException e) {
             return "";
         }
@@ -1178,7 +1169,7 @@ public abstract class Profile {
      * @param name profile name
      */
     public void setName(Locale locale, String name) {
-        mConfig.putString(PROP_NAME, name);
+        mConfig.setProfileName(name);
     }
 
     /**
@@ -1201,7 +1192,7 @@ public abstract class Profile {
      */
     public String getDescription(Locale locale) {
         try {
-            return mConfig.getString(PROP_DESC, "");
+            return mConfig.getDescription();
         } catch (EBaseException e) {
             return "";
         }
@@ -1214,7 +1205,7 @@ public abstract class Profile {
      * @param desc profile description
      */
     public void setDescription(Locale locale, String desc) {
-        mConfig.putString(PROP_DESC, desc);
+        mConfig.setDescription(desc);
     }
 
     /**
@@ -1259,15 +1250,18 @@ public abstract class Profile {
      */
     public void populate(Request request)
             throws EProfileException {
-        String method = "Profile: populate: ";
+
+        logger.info("Profile: Applying default policies for " + mId);
+
         String setId = getPolicySetId(request);
         Vector<ProfilePolicy> policies = getPolicies(setId);
-        logger.debug(method + "policy setid =" + setId);
+        logger.info("Profile: - " + setId);
 
         for (int i = 0; i < policies.size(); i++) {
             ProfilePolicy policy = policies.elementAt(i);
-
-            policy.getDefault().populate(request);
+            PolicyDefault policyDefault = policy.getDefault();
+            logger.info("Profile:   - " + policyDefault.getName(null));
+            policyDefault.populate(request);
         }
     }
 

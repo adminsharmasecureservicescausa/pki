@@ -6,45 +6,16 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
 
-from __future__ import absolute_import
-from __future__ import print_function
-import getopt
+import argparse
+import inspect
 import logging
 import os
-import sys
+import textwrap
 
 import pki.cli
 import pki.server
-import pki.server.instance
+import pki.server.cli.db
 import pki.server.cli.subsystem
-
-# TODO: auto-populate this map from /usr/share/pki/acme/database
-DATABASE_CLASSES = {
-    'ds': 'org.dogtagpki.acme.database.DSDatabase',
-    'in-memory': 'org.dogtagpki.acme.database.InMemoryDatabase',
-    'ldap': 'org.dogtagpki.acme.database.LDAPDatabase',
-    'openldap': 'org.dogtagpki.acme.database.OpenLDAPDatabase',
-    'postgresql': 'org.dogtagpki.acme.database.PostgreSQLDatabase'
-}
-
-DATABASE_TYPES = {value: key for key, value in DATABASE_CLASSES.items()}
-
-# TODO: auto-populate this map from /usr/share/pki/acme/issuer
-ISSUER_CLASSES = {
-    'nss': 'org.dogtagpki.acme.issuer.NSSIssuer',
-    'pki': 'org.dogtagpki.acme.issuer.PKIIssuer'
-}
-
-ISSUER_TYPES = {value: key for key, value in ISSUER_CLASSES.items()}
-
-# TODO: auto-populate this map from /usr/share/pki/acme/realm
-REALM_CLASSES = {
-    'ds': 'org.dogtagpki.acme.realm.DSRealm',
-    'in-memory': 'org.dogtagpki.acme.realm.InMemoryRealm',
-    'postgresql': 'org.dogtagpki.acme.realm.PostgreSQLRealm'
-}
-
-REALM_TYPES = {value: key for key, value in REALM_CLASSES.items()}
 
 logger = logging.getLogger(__name__)
 
@@ -56,8 +27,10 @@ class ACMECLI(pki.cli.CLI):
 
         self.add_module(ACMECreateCLI())
         self.add_module(ACMERemoveCLI())
+
         self.add_module(pki.server.cli.subsystem.SubsystemDeployCLI(self))
         self.add_module(pki.server.cli.subsystem.SubsystemUndeployCLI(self))
+        self.add_module(pki.server.cli.subsystem.SubsystemRedeployCLI(self))
 
         self.add_module(ACMEMetadataCLI())
         self.add_module(ACMEDatabaseCLI())
@@ -70,8 +43,31 @@ class ACMECreateCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('create', 'Create ACME subsystem')
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '--force',
+            action='store_true')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+
     def print_help(self):
-        print('Usage: pki-server acme-create [OPTIONS] [name]')
+        print('Usage: pki-server acme-create [OPTIONS]')
         print()
         print('  -i, --instance <instance ID>       Instance ID (default: pki-tomcat).')
         print('      --force                        Force creation.')
@@ -80,71 +76,35 @@ class ACMECreateCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=', 'database=', 'issuer=',
-                'force',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        name = 'acme'
-        instance_name = 'pki-tomcat'
-        force = False
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--force':
-                force = True
+        instance_name = args.instance
+        force = args.force
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        if len(args) > 0:
-            name = args[0]
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             raise Exception('Invalid instance: %s' % instance_name)
 
         instance.load()
 
-        acme_conf_dir = os.path.join(instance.conf_dir, name)
-        instance.makedirs(acme_conf_dir, force=force)
-
-        acme_share_dir = os.path.join(pki.server.PKIServer.SHARE_DIR, 'acme')
-
-        database_template = os.path.join(acme_share_dir, 'conf', 'database.conf')
-        database_conf = os.path.join(acme_conf_dir, 'database.conf')
-        instance.copy(database_template, database_conf, force=force)
-
-        issuer_template = os.path.join(acme_share_dir, 'conf', 'issuer.conf')
-        issuer_conf = os.path.join(acme_conf_dir, 'issuer.conf')
-        instance.copy(issuer_template, issuer_conf, force=force)
-
-        realm_template = os.path.join(acme_share_dir, 'conf', 'realm.conf')
-        realm_conf = os.path.join(acme_conf_dir, 'realm.conf')
-        instance.copy(realm_template, realm_conf, force=force)
+        subsystem = pki.server.subsystem.ACMESubsystem(instance)
+        subsystem.create(force=force)
+        subsystem.create_conf(force=force)
+        subsystem.create_logs(force=force)
 
 
 class ACMERemoveCLI(pki.cli.CLI):
@@ -152,74 +112,122 @@ class ACMERemoveCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('remove', 'Remove ACME subsystem')
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '--remove-conf',
+            action='store_true')
+        self.parser.add_argument(
+            '--remove-logs',
+            action='store_true')
+        self.parser.add_argument(
+            '--force',
+            action='store_true')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+
     def print_help(self):
-        print('Usage: pki-server acme-remove [OPTIONS] [name]')
+        print('Usage: pki-server acme-remove [OPTIONS]')
         print()
         print('  -i, --instance <instance ID>       Instance ID (default: pki-tomcat).')
+        print('      --remove-conf                  Remove config folder.')
+        print('      --remove-logs                  Remove logs folder.')
         print('      --force                        Force removal.')
         print('  -v, --verbose                      Run in verbose mode.')
         print('      --debug                        Run in debug mode.')
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'force',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        name = 'acme'
-        instance_name = 'pki-tomcat'
-        force = False
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--force':
-                force = True
+        instance_name = args.instance
+        remove_conf = args.remove_conf
+        remove_logs = args.remove_logs
+        force = args.force
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        if len(args) > 0:
-            name = args[0]
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             raise Exception('Invalid instance: %s' % instance_name)
 
         instance.load()
 
-        acme_conf_dir = os.path.join(instance.conf_dir, name)
-        logger.info('Removing %s', acme_conf_dir)
-        pki.util.rmtree(acme_conf_dir, force=force)
+        subsystem = pki.server.subsystem.ACMESubsystem(instance)
+
+        if remove_logs:
+            subsystem.remove_logs(force=force)
+
+        if remove_conf:
+            subsystem.remove_conf(force=force)
+
+        subsystem.remove(force=force)
 
 
 class ACMEDeployCLI(pki.cli.CLI):
 
     def __init__(self):
         super().__init__('deploy', 'Deploy ACME subsystem')
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '--wait',
+            action='store_true')
+        self.parser.add_argument(
+            '--max-wait',
+            type=int,
+            default=60)
+        self.parser.add_argument(
+            '--timeout',
+            type=int)
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'name',
+            nargs='?')
 
     def print_help(self):
         print('Usage: pki-server acme-deploy [OPTIONS] [name]')
@@ -233,57 +241,28 @@ class ACMEDeployCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'wait', 'max-wait=', 'timeout=',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        name = 'acme'
-        instance_name = 'pki-tomcat'
-        wait = False
-        max_wait = 60
-        timeout = None
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--wait':
-                wait = True
+        instance_name = args.instance
+        wait = args.wait
+        max_wait = args.max_wait
+        timeout = args.timeout
+        name = args.name
 
-            elif o == '--max-wait':
-                max_wait = int(a)
-
-            elif o == '--timeout':
-                timeout = int(a)
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        if len(args) > 0:
-            name = args[0]
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             raise Exception('Invalid instance: %s' % instance_name)
@@ -295,7 +274,6 @@ class ACMEDeployCLI(pki.cli.CLI):
         doc_base = os.path.join(pki.server.PKIServer.SHARE_DIR,
                                 'acme/webapps/acme')
 
-        logger.info('Deploying %s webapp', name)
         instance.deploy_webapp(
             name,
             descriptor,
@@ -310,6 +288,39 @@ class ACMEUndeployCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('undeploy', 'Undeploy ACME subsystem')
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '--wait',
+            action='store_true')
+        self.parser.add_argument(
+            '--max-wait',
+            type=int,
+            default=60)
+        self.parser.add_argument(
+            '--timeout',
+            type=int)
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'name',
+            nargs='?')
+
     def print_help(self):
         print('Usage: pki-server acme-undeploy [OPTIONS] [name]')
         print()
@@ -322,64 +333,34 @@ class ACMEUndeployCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'wait', 'max-wait=', 'timeout=',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        name = 'acme'
-        instance_name = 'pki-tomcat'
-        wait = False
-        max_wait = 60
-        timeout = None
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--wait':
-                wait = True
+        instance_name = args.instance
+        wait = args.wait
+        max_wait = args.max_wait
+        timeout = args.timeout
+        name = args.name
 
-            elif o == '--max-wait':
-                max_wait = int(a)
-
-            elif o == '--timeout':
-                timeout = int(a)
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        if len(args) > 0:
-            name = args[0]
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             raise Exception('Invalid instance: %s' % instance_name)
 
         instance.load()
 
-        logger.info('Undeploying %s webapp', name)
         instance.undeploy_webapp(
             name,
             wait=wait,
@@ -401,6 +382,26 @@ class ACMEMetadataShowCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('show', 'Show ACME metadata configuration')
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+
     def print_help(self):
         print('Usage: pki-server acme-metadata-show [OPTIONS]')
         print()
@@ -410,40 +411,24 @@ class ACMEMetadataShowCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
+        instance_name = args.instance
 
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             raise Exception('Invalid instance: %s' % instance_name)
@@ -484,6 +469,26 @@ class ACMEMetadataModifyCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('mod', 'Modify ACME metadata configuration')
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+
     def print_help(self):
         print('Usage: pki-server acme-metadata-mod [OPTIONS]')
         print()
@@ -493,40 +498,24 @@ class ACMEMetadataModifyCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
+        instance_name = args.instance
 
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             raise Exception('Invalid instance: %s' % instance_name)
@@ -583,14 +572,122 @@ class ACMEDatabaseCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('database', 'ACME database management commands')
 
+        self.add_module(ACMEDatabaseInitCLI())
         self.add_module(ACMEDatabaseShowCLI())
         self.add_module(ACMEDatabaseModifyCLI())
+
+        self.add_module(ACMEDatabaseIndexCLI())
+
+
+class ACMEDatabaseInitCLI(pki.cli.CLI):
+    '''
+    Initialize ACME database
+    '''
+
+    help = '''\
+        Usage: pki-server acme-database-init [OPTIONS]
+
+          -i, --instance <instance ID>       Instance ID (default: pki-tomcat)
+              --ds-backend                   DS backend (default: userroot)
+              --skip-reindex                 Skip database reindex.
+          -v, --verbose                      Run in verbose mode.
+              --debug                        Run in debug mode.
+              --help                         Show help message.
+    '''
+
+    def __init__(self):
+        super().__init__(
+            'init',
+            inspect.cleandoc(self.__class__.__doc__).format())
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '--ds-backend',
+            default='userroot')
+        self.parser.add_argument(
+            '--skip-reindex',
+            action='store_true')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+
+    def print_help(self):
+        print(textwrap.dedent(self.__class__.help).format())
+
+    def execute(self, argv, args=None):
+
+        if not args:
+            args = self.parser.parse_args(args=argv)
+
+        if args.help:
+            self.print_help()
+            return
+
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
+
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
+
+        instance_name = args.instance
+        subsystem_name = self.parent.parent.name
+
+        instance = pki.server.PKIServerFactory.create(instance_name)
+        if not instance.exists():
+            raise Exception('Invalid instance: %s' % instance_name)
+
+        instance.load()
+
+        subsystem = instance.get_subsystem(subsystem_name)
+
+        if not subsystem:
+            raise Exception('No %s subsystem in instance %s' %
+                            (subsystem_name.upper(), instance_name))
+
+        subsystem.init_database(
+            ds_backend=args.ds_backend,
+            skip_reindex=args.skip_reindex)
 
 
 class ACMEDatabaseShowCLI(pki.cli.CLI):
 
     def __init__(self):
         super().__init__('show', 'Show ACME database configuration')
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
 
     def print_help(self):
         print('Usage: pki-server acme-database-show [OPTIONS]')
@@ -601,40 +698,24 @@ class ACMEDatabaseShowCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
+        instance_name = args.instance
 
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             raise Exception('Invalid instance: %s' % instance_name)
@@ -650,7 +731,7 @@ class ACMEDatabaseShowCLI(pki.cli.CLI):
 
         database_class = config.get('class')
 
-        database_type = DATABASE_TYPES.get(database_class)
+        database_type = pki.server.subsystem.ACME_DATABASE_TYPES.get(database_class)
         print('  Database Type: %s' % database_type)
 
         if database_type in ['ds', 'ldap', 'openldap']:
@@ -708,84 +789,79 @@ class ACMEDatabaseModifyCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('mod', 'Modify ACME database configuration')
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument('--type')
+        self.parser.add_argument(
+            '-D',
+            action='append')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+
     def print_help(self):
         print('Usage: pki-server acme-database-mod [OPTIONS]')
         print()
         print('  -i, --instance <instance ID>       Instance ID (default: pki-tomcat).')
         print('      --type <type>                  Database type: {0}'
-              .format(', '.join(DATABASE_TYPES.values())))
+              .format(', '.join(pki.server.subsystem.ACME_DATABASE_TYPES.values())))
         print('      -D<name>=<value>               Set property value.')
         print('  -v, --verbose                      Run in verbose mode.')
         print('      --debug                        Run in debug mode.')
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:vD:', [
-                'instance=', 'type=',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
-        database_type = None
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
+
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
+
+        instance_name = args.instance
+
+        database_type = args.type
+        if database_type not in pki.server.subsystem.ACME_DATABASE_TYPES.values():
+            raise Exception('Invalid database type: {0}'.format(database_type))
+
         props = {}
+        for param in args.D:
+            parts = param.split('=', 1)
+            name = parts[0]
+            value = parts[1]
+            props[name] = value
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
-
-            elif o == '--type':
-                database_type = a
-                if database_type not in DATABASE_TYPES.values():
-                    raise Exception('Invalid database type: {0}'.format(database_type))
-
-            elif o == '-D':
-                parts = a.split('=', 1)
-                name = parts[0]
-                value = parts[1]
-                props[name] = value
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             raise Exception('Invalid instance: %s' % instance_name)
 
         instance.load()
 
-        acme_conf_dir = os.path.join(instance.conf_dir, 'acme')
-        database_conf = os.path.join(acme_conf_dir, 'database.conf')
-        config = {}
-
-        if database_type:
-            # if --type is specified, load the database.conf template
-            source = '/usr/share/pki/acme/database/{0}/database.conf'.format(database_type)
-        else:
-            # otherwise, load the database.conf from the instance
-            source = database_conf
-
-        logger.info('Loading %s', source)
-        pki.util.load_properties(source, config)
+        subsystem = pki.server.subsystem.ACMESubsystem(instance)
+        config = subsystem.get_database_config(database_type=database_type)
 
         # if --type or -D is specified, use silent mode
         if database_type or props:
@@ -795,7 +871,7 @@ class ACMEDatabaseModifyCLI(pki.cli.CLI):
                 logger.info('- %s: %s', name, value)
                 pki.util.set_property(config, name, value)
 
-            instance.store_properties(database_conf, config)
+            subsystem.update_database_config(config)
             return
 
         # otherwise, use interactive mode
@@ -810,16 +886,19 @@ class ACMEDatabaseModifyCLI(pki.cli.CLI):
         print()
         print(
             'Enter the type of the database. '
-            'Available types: %s.' % ', '.join(DATABASE_TYPES.values()))
-        database_type = DATABASE_TYPES.get(database_class)
+            'Available types: %s.' % ', '.join(pki.server.subsystem.ACME_DATABASE_TYPES.values()))
+        database_type = pki.server.subsystem.ACME_DATABASE_TYPES.get(database_class)
         orig_database_type = database_type
 
         database_type = pki.util.read_text(
             '  Database Type',
-            options=DATABASE_TYPES.values(),
+            options=pki.server.subsystem.ACME_DATABASE_TYPES.values(),
             default=database_type,
             required=True)
-        pki.util.set_property(config, 'class', DATABASE_CLASSES.get(database_type))
+        pki.util.set_property(
+            config,
+            'class',
+            pki.server.subsystem.ACME_DATABASE_CLASSES.get(database_type))
 
         if orig_database_type != database_type:
             source = '/usr/share/pki/acme/database/{0}/database.conf'.format(database_type)
@@ -911,7 +990,94 @@ class ACMEDatabaseModifyCLI(pki.cli.CLI):
                 '  Password', default=password, password=True, required=True)
             pki.util.set_property(config, 'password', password)
 
-        instance.store_properties(database_conf, config)
+        subsystem.update_database_config(config)
+
+
+class ACMEDatabaseIndexCLI(pki.cli.CLI):
+
+    def __init__(self):
+        super().__init__('index', 'ACME database index management commands')
+
+        self.add_module(ACMEDatabaseIndexRebuildCLI())
+
+
+class ACMEDatabaseIndexRebuildCLI(pki.cli.CLI):
+    '''
+    Rebuild ACME database indexes
+    '''
+
+    help = '''\
+        Usage: pki-server acme-database-index-rebuild [OPTIONS]
+
+          -i, --instance <instance ID>       Instance ID (default: pki-tomcat)
+              --ds-backend                   DS backend (default: userroot)
+          -v, --verbose                      Run in verbose mode.
+              --debug                        Run in debug mode.
+              --help                         Show help message.
+    '''
+
+    def __init__(self):
+        super().__init__(
+            'rebuild',
+            inspect.cleandoc(self.__class__.__doc__).format())
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '--ds-backend',
+            default='userroot')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+
+    def print_help(self):
+        print(textwrap.dedent(self.__class__.help).format())
+
+    def execute(self, argv, args=None):
+
+        if not args:
+            args = self.parser.parse_args(args=argv)
+
+        if args.help:
+            self.print_help()
+            return
+
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
+
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
+
+        instance_name = args.instance
+        subsystem_name = self.parent.parent.parent.name
+
+        instance = pki.server.PKIServerFactory.create(instance_name)
+        if not instance.exists():
+            raise Exception('Invalid instance: %s' % instance_name)
+
+        instance.load()
+
+        subsystem = instance.get_subsystem(subsystem_name)
+
+        if not subsystem:
+            raise Exception('No %s subsystem in instance %s' %
+                            (subsystem_name.upper(), instance_name))
+
+        subsystem.rebuild_indexes(ds_backend=args.ds_backend)
 
 
 class ACMEIssuerCLI(pki.cli.CLI):
@@ -928,6 +1094,26 @@ class ACMEIssuerShowCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('show', 'Show ACME issuer configuration')
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+
     def print_help(self):
         print('Usage: pki-server acme-issuer-show [OPTIONS]')
         print()
@@ -937,40 +1123,24 @@ class ACMEIssuerShowCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
+        instance_name = args.instance
 
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             raise Exception('Invalid instance: %s' % instance_name)
@@ -986,7 +1156,7 @@ class ACMEIssuerShowCLI(pki.cli.CLI):
 
         issuer_class = config.get('class')
 
-        issuer_type = ISSUER_TYPES.get(issuer_class)
+        issuer_type = pki.server.subsystem.ACME_ISSUER_TYPES.get(issuer_class)
         print('  Issuer Type: %s' % issuer_type)
 
         if issuer_type == 'nss':
@@ -1025,90 +1195,93 @@ class ACMEIssuerShowCLI(pki.cli.CLI):
             if profile:
                 print('  Certificate Profile: %s' % profile)
 
+            authority_id = config.get('authority-id')
+            if authority_id:
+                print('  Authority ID: %s' % authority_id)
+
+            authority_dn = config.get('authority-dn')
+            if authority_dn:
+                print('  Authority DN: %s' % authority_dn)
+
 
 class ACMEIssuerModifyCLI(pki.cli.CLI):
 
     def __init__(self):
         super().__init__('mod', 'Modify ACME issuer configuration')
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument('--type')
+        self.parser.add_argument(
+            '-D',
+            action='append')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+
     def print_help(self):
         print('Usage: pki-server acme-issuer-mod [OPTIONS]')
         print()
         print('  -i, --instance <instance ID>       Instance ID (default: pki-tomcat).')
         print('      --type <type>                  Issuer type: {0}'
-              .format(', '.join(ISSUER_TYPES.values())))
+              .format(', '.join(pki.server.subsystem.ACME_ISSUER_TYPES.values())))
         print('      -D<name>=<value>               Set property value.')
         print('  -v, --verbose                      Run in verbose mode.')
         print('      --debug                        Run in debug mode.')
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:vD:', [
-                'instance=', 'type=',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
-        issuer_type = None
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
+
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
+
+        instance_name = args.instance
+
+        issuer_type = args.type
+        if issuer_type not in pki.server.subsystem.ACME_ISSUER_TYPES.values():
+            raise Exception('Invalid issuer type: {0}'.format(issuer_type))
+
         props = {}
+        for param in args.D:
+            parts = param.split('=', 1)
+            name = parts[0]
+            value = parts[1]
+            props[name] = value
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
-
-            elif o == '--type':
-                issuer_type = a
-                if issuer_type not in ISSUER_TYPES.values():
-                    raise Exception('Invalid issuer type: {0}'.format(issuer_type))
-
-            elif o == '-D':
-                parts = a.split('=', 1)
-                name = parts[0]
-                value = parts[1]
-                props[name] = value
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             raise Exception('Invalid instance: %s' % instance_name)
 
         instance.load()
 
-        acme_conf_dir = os.path.join(instance.conf_dir, 'acme')
-        issuer_conf = os.path.join(acme_conf_dir, 'issuer.conf')
-        config = {}
-
-        if issuer_type:
-            # if --type is specified, load the issuer.conf template
-            source = '/usr/share/pki/acme/issuer/{0}/issuer.conf'.format(issuer_type)
-        else:
-            # otherwise, load the issuer.conf from the instance
-            source = issuer_conf
-
-        logger.info('Loading %s', source)
-        pki.util.load_properties(source, config)
+        subsystem = pki.server.subsystem.ACMESubsystem(instance)
+        config = subsystem.get_issuer_config(issuer_type=issuer_type)
 
         # if --type or -D is specified, use silent mode
         if issuer_type or props:
@@ -1118,7 +1291,7 @@ class ACMEIssuerModifyCLI(pki.cli.CLI):
                 logger.info('- %s: %s', name, value)
                 pki.util.set_property(config, name, value)
 
-            instance.store_properties(issuer_conf, config)
+            subsystem.update_issuer_config(config)
             return
 
         # otherwise, use interactive mode
@@ -1133,16 +1306,19 @@ class ACMEIssuerModifyCLI(pki.cli.CLI):
         print()
         print(
             'Enter the type of the certificate issuer. '
-            'Available types: %s.' % ', '.join(ISSUER_TYPES.values()))
-        issuer_type = ISSUER_TYPES.get(issuer_class)
+            'Available types: %s.' % ', '.join(pki.server.subsystem.ACME_ISSUER_TYPES.values()))
+        issuer_type = pki.server.subsystem.ACME_ISSUER_TYPES.get(issuer_class)
         orig_issuer_type = issuer_type
 
         issuer_type = pki.util.read_text(
             '  Issuer Type',
-            options=ISSUER_TYPES.values(),
+            options=pki.server.subsystem.ACME_ISSUER_TYPES.values(),
             default=issuer_type,
             required=True)
-        pki.util.set_property(config, 'class', ISSUER_CLASSES.get(issuer_type))
+        pki.util.set_property(
+            config,
+            'class',
+            pki.server.subsystem.ACME_ISSUER_CLASSES.get(issuer_type))
 
         if orig_issuer_type != issuer_type:
             source = '/usr/share/pki/acme/issuer/{0}/issuer.conf'.format(issuer_type)
@@ -1212,7 +1388,26 @@ class ACMEIssuerModifyCLI(pki.cli.CLI):
             profile = pki.util.read_text('  Certificate Profile', default=profile, required=True)
             pki.util.set_property(config, 'profile', profile)
 
-        instance.store_properties(issuer_conf, config)
+            print()
+            print('Enter ID of the authority for issuing ACME certificates '
+                  '(empty for main CA, subCA ID otherwise).')
+            authority_id = config.get('authority-id')
+            authority_id = pki.util.read_text(
+                '  Authority ID', default=authority_id, required=True)
+            if authority_id:
+                pki.util.set_property(config, 'authority-id', authority_id)
+
+            if not authority_id:
+                print()
+                print('Enter DN of the authority for issuing ACME certificates '
+                      '(empty for main CA, subCA DN otherwise).')
+                authority_dn = config.get('authority-dn')
+                authority_dn = pki.util.read_text(
+                    '  Authority ID', default=authority_id, required=True)
+                if authority_dn:
+                    pki.util.set_property(config, 'authority-dn', authority_dn)
+
+        subsystem.update_issuer_config(config)
 
 
 class ACMERealmCLI(pki.cli.CLI):
@@ -1220,14 +1415,110 @@ class ACMERealmCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('realm', 'ACME realm management commands')
 
+        self.add_module(ACMERealmInitCLI())
         self.add_module(ACMERealmShowCLI())
         self.add_module(ACMERealmModifyCLI())
+
+
+class ACMERealmInitCLI(pki.cli.CLI):
+    '''
+    Initialize ACME realm
+    '''
+
+    help = '''\
+        Usage: pki-server acme-realm-init [OPTIONS]
+
+          -i, --instance <instance ID>       Instance ID (default: pki-tomcat)
+          -v, --verbose                      Run in verbose mode.
+              --debug                        Run in debug mode.
+              --help                         Show help message.
+    '''
+
+    def __init__(self):
+        super().__init__(
+            'init',
+            inspect.cleandoc(self.__class__.__doc__).format())
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+
+    def print_help(self):
+        print(textwrap.dedent(self.__class__.help).format())
+
+    def execute(self, argv, args=None):
+
+        if not args:
+            args = self.parser.parse_args(args=argv)
+
+        if args.help:
+            self.print_help()
+            return
+
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
+
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
+
+        instance_name = args.instance
+        subsystem_name = self.parent.parent.name
+
+        instance = pki.server.PKIServerFactory.create(instance_name)
+        if not instance.exists():
+            raise Exception('Invalid instance: %s' % instance_name)
+
+        instance.load()
+
+        subsystem = instance.get_subsystem(subsystem_name)
+
+        if not subsystem:
+            raise Exception('No %s subsystem in instance %s' %
+                            (subsystem_name.upper(), instance_name))
+
+        subsystem.init_realm()
 
 
 class ACMERealmShowCLI(pki.cli.CLI):
 
     def __init__(self):
         super().__init__('show', 'Show ACME realm configuration')
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
 
     def print_help(self):
         print('Usage: pki-server acme-realm-show [OPTIONS]')
@@ -1238,40 +1529,24 @@ class ACMERealmShowCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
+        instance_name = args.instance
 
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             raise Exception('Invalid instance: %s' % instance_name)
@@ -1287,7 +1562,7 @@ class ACMERealmShowCLI(pki.cli.CLI):
 
         realm_class = config.get('class')
 
-        realm_type = REALM_TYPES.get(realm_class)
+        realm_type = pki.server.subsystem.ACME_REALM_TYPES.get(realm_class)
         print('  Realm Type: %s' % realm_type)
 
         if realm_type == 'in-memory':
@@ -1355,84 +1630,79 @@ class ACMERealmModifyCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('mod', 'Modify ACME realm configuration')
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument('--type')
+        self.parser.add_argument(
+            '-D',
+            action='append')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+
     def print_help(self):
         print('Usage: pki-server acme-realm-mod [OPTIONS]')
         print()
         print('  -i, --instance <instance ID>       Instance ID (default: pki-tomcat).')
         print('      --type <type>                  Realm type: {0}'
-              .format(', '.join(REALM_TYPES.values())))
+              .format(', '.join(pki.server.subsystem.ACME_REALM_TYPES.values())))
         print('      -D<name>=<value>               Set property value.')
         print('  -v, --verbose                      Run in verbose mode.')
         print('      --debug                        Run in debug mode.')
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:vD:', [
-                'instance=', 'type=',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
-        realm_type = None
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
+
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
+
+        instance_name = args.instance
+
+        realm_type = args.type
+        if realm_type not in pki.server.subsystem.ACME_REALM_TYPES.values():
+            raise Exception('Invalid realm type: {0}'.format(realm_type))
+
         props = {}
+        for param in args.D:
+            parts = param.split('=', 1)
+            name = parts[0]
+            value = parts[1]
+            props[name] = value
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
-
-            elif o == '--type':
-                realm_type = a
-                if realm_type not in REALM_TYPES.values():
-                    raise Exception('Invalid realm type: {0}'.format(realm_type))
-
-            elif o == '-D':
-                parts = a.split('=', 1)
-                name = parts[0]
-                value = parts[1]
-                props[name] = value
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             raise Exception('Invalid instance: %s' % instance_name)
 
         instance.load()
 
-        acme_conf_dir = os.path.join(instance.conf_dir, 'acme')
-        realm_conf = os.path.join(acme_conf_dir, 'realm.conf')
-        config = {}
-
-        if realm_type:
-            # if --type is specified, load the realm.conf template
-            source = '/usr/share/pki/acme/realm/{0}/realm.conf'.format(realm_type)
-        else:
-            # otherwise, load the realm.conf from the instance
-            source = realm_conf
-
-        logger.info('Loading %s', source)
-        pki.util.load_properties(source, config)
+        subsystem = pki.server.subsystem.ACMESubsystem(instance)
+        config = subsystem.get_realm_config(realm_type=realm_type)
 
         # if --type or -D is specified, use silent mode
         if realm_type or props:
@@ -1442,7 +1712,7 @@ class ACMERealmModifyCLI(pki.cli.CLI):
                 logger.info('- %s: %s', name, value)
                 pki.util.set_property(config, name, value)
 
-            instance.store_properties(realm_conf, config)
+            subsystem.update_realm_config(config)
             return
 
         # otherwise, use interactive mode
@@ -1457,16 +1727,19 @@ class ACMERealmModifyCLI(pki.cli.CLI):
         print()
         print(
             'Enter the type of the realm. '
-            'Available types: %s.' % ', '.join(REALM_TYPES.values()))
-        realm_type = REALM_TYPES.get(realm_class)
+            'Available types: %s.' % ', '.join(pki.server.subsystem.ACME_REALM_TYPES.values()))
+        realm_type = pki.server.subsystem.ACME_REALM_TYPES.get(realm_class)
         orig_realm_type = realm_type
 
         realm_type = pki.util.read_text(
             '  Realm Type',
-            options=REALM_TYPES.values(),
+            options=pki.server.subsystem.ACME_REALM_TYPES.values(),
             default=realm_type,
             required=True)
-        pki.util.set_property(config, 'class', REALM_CLASSES.get(realm_type))
+        pki.util.set_property(
+            config,
+            'class',
+            pki.server.subsystem.ACME_REALM_CLASSES.get(realm_type))
 
         if orig_realm_type != realm_type:
             source = '/usr/share/pki/acme/realm/{0}/realm.conf'.format(realm_type)
@@ -1575,4 +1848,4 @@ class ACMERealmModifyCLI(pki.cli.CLI):
                 '  Password', default=password, password=True, required=True)
             pki.util.set_property(config, 'password', password)
 
-        instance.store_properties(realm_conf, config)
+        subsystem.update_realm_config(config)

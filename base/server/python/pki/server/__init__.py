@@ -1,6 +1,7 @@
 # Authors:
 #     Endi S. Dewata <edewata@redhat.com>
 #     Dinesh Prasanth M K <dmoluguw@redhat.com>
+#     Marco Fargetta <mfargett@redhat.com>
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -32,11 +33,13 @@ import pathlib
 import pwd
 import re
 import requests
+import selinux
 import shutil
+import socket
 import subprocess
+import sys
 import tempfile
 import time
-import socket
 
 import ldap
 import ldap.filter
@@ -51,11 +54,23 @@ import pki.util
 from pki.keyring import Keyring
 import pki.server.subsystem
 
+seobject = None
+if selinux.is_selinux_enabled():
+    try:
+        import seobject
+    except ImportError:
+        # TODO: Fedora 22 has an incomplete Python 3 package
+        # sepolgen is missing.
+        if sys.version_info.major == 2:
+            raise
+
 SYSCONFIG_DIR = '/etc/sysconfig'
 ETC_SYSTEMD_DIR = '/etc/systemd'
 LIB_SYSTEMD_DIR = '/lib/systemd'
+FAPOLICY_RULES_PATH = '/etc/fapolicyd/rules.d'
 
-SUBSYSTEM_TYPES = ['ca', 'kra', 'ocsp', 'tks', 'tps']
+
+SUBSYSTEM_TYPES = ['ca', 'kra', 'ocsp', 'tks', 'tps', 'acme', 'est']
 
 DEFAULT_DIR_MODE = 0o0770
 DEFAULT_FILE_MODE = 0o0660
@@ -64,6 +79,19 @@ DEFAULT_LINK_MODE = 0o0777
 SCHEMA_FILES = [
     '/usr/share/pki/server/database/ds/schema.ldif'
 ]
+
+DEFAULT_INSTANCE_NAME = 'pki-tomcat'
+
+DEFAULT_TOMCAT_PORT = 8005
+DEFAULT_TOMCAT_HTTP_PORT = 8080
+DEFAULT_TOMCAT_HTTPS_PORT = 8443
+DEFAULT_TOMCAT_AJP_PORT = 8009
+
+PKI_INSTANCE_SELINUX_CONTEXT = 'pki_tomcat_var_lib_t'
+PKI_LOG_SELINUX_CONTEXT = 'pki_tomcat_log_t'
+PKI_CFG_SELINUX_CONTEXT = 'pki_tomcat_etc_rw_t'
+PKI_CERTDB_SELINUX_CONTEXT = 'pki_tomcat_cert_t'
+PKI_PORT_SELINUX_CONTEXT = 'http_port_t'
 
 logger = logging.getLogger(__name__)
 
@@ -76,16 +104,25 @@ class Tomcat(object):
     CONF_DIR = '/etc/tomcat'
     LIB_DIR = '/usr/share/java/tomcat'
     SHARE_DIR = '/usr/share/tomcat'
-    EXECUTABLE = '/usr/sbin/tomcat'
+    OLD_EXECUTABLE = '/usr/sbin/tomcat'
+    EXECUTABLE = '/usr/share/tomcat/bin/catalina.sh'
     UNIT_FILE = '/lib/systemd/system/tomcat@.service'
+    SERVER_XML = CONF_DIR + '/server.xml'
     TOMCAT_CONF = CONF_DIR + '/tomcat.conf'
 
     @classmethod
     def get_version(cls):
-        # run "tomcat version"
-        output = subprocess.check_output([Tomcat.EXECUTABLE, 'version'])
+
+        if os.path.exists(Tomcat.EXECUTABLE):
+            cmd = [Tomcat.EXECUTABLE, 'version']
+        else:
+            cmd = [Tomcat.OLD_EXECUTABLE, 'version']
+
+        logger.debug('Command: %s', ' '.join(cmd))
+        output = subprocess.check_output(cmd)
         output = output.decode('utf-8')
 
+        logger.debug('output get_version: %s', output)
         # find "Server version: Apache Tomcat/<version>"
         match = re.search(
             r'^Server version: *.*/(.+)$',
@@ -121,6 +158,14 @@ class PKIServer(object):
         self.user = user
         self.group = group
 
+        # The standard conf dir at /var/lib/pki/<instance>/conf
+        # will be an actual folder (i.e. not a link).
+        self._conf_dir = None
+
+        # The standard logs dir at /var/lib/pki/<instance>/logs
+        # will be an actual folder (i.e. not a link).
+        self._logs_dir = None
+
         self.config = {}
         self.passwords = {}
         self.subsystems = {}
@@ -154,6 +199,18 @@ class PKIServer(object):
         return os.path.join(self.base_dir, 'conf')
 
     @property
+    def actual_conf_dir(self):
+        return self._conf_dir if self._conf_dir else self.conf_dir
+
+    @actual_conf_dir.setter
+    def actual_conf_dir(self, value):
+        self._conf_dir = value
+
+    @property
+    def certs_dir(self):
+        return os.path.join(self.conf_dir, 'certs')
+
+    @property
     def lib_dir(self):
         return os.path.join(self.base_dir, 'lib')
 
@@ -166,8 +223,16 @@ class PKIServer(object):
         return os.path.join(self.common_dir, 'lib')
 
     @property
-    def log_dir(self):
+    def logs_dir(self):
         return os.path.join(self.base_dir, 'logs')
+
+    @property
+    def actual_logs_dir(self):
+        return self._logs_dir if self._logs_dir else self.logs_dir
+
+    @actual_logs_dir.setter
+    def actual_logs_dir(self, value):
+        self._logs_dir = value
 
     @property
     def temp_dir(self):
@@ -242,6 +307,10 @@ class PKIServer(object):
         return os.path.join(self.conf_dir, 'jss.conf')
 
     @property
+    def fapolicy_rule_file(self):
+        return os.path.join(FAPOLICY_RULES_PATH, '61-pki-{}.rules'.format(self.name))
+
+    @property
     def ca_cert(self):
         return os.path.join(self.nssdb_dir, 'ca.crt')
 
@@ -249,7 +318,17 @@ class PKIServer(object):
         return self.exists()
 
     def exists(self):
-        return os.path.exists(self.base_dir)
+        '''
+        Check whether the PKI server instance exists.
+
+        This method checks the bin folder under the instance's base folder.
+        If the folder exists the method will return True, otherwise False.
+
+        The instance's base folder itself is not a reliable indicator since
+        there might be files (e.g. config files, logs) left in the folder
+        after removing an instance.
+        '''
+        return os.path.isdir(self.bin_dir)
 
     def validate(self):
         if not self.exists():
@@ -264,62 +343,107 @@ class PKIServer(object):
     def export_ca_cert(self):
 
         server_config = self.get_server_config()
-        connector = server_config.get_connector('Secure')
+        connector = server_config.get_https_connector()
 
         if connector is None:
             # HTTPS connector not configured, skip
             return
 
         sslhost = server_config.get_sslhost(connector)
-        sslcert = server_config.get_sslcert(sslhost)
 
-        keystore_type = sslcert.get('certificateKeystoreType')
-        keystore_provider = sslcert.get('certificateKeystoreProvider')
+        if sslhost is None:
+            raise Exception('Missing SSL host')
 
-        if keystore_type == 'pkcs11' and keystore_provider == 'Mozilla-JSS':
+        sslcerts = server_config.get_sslcerts(sslhost)
 
-            # export CA cert from NSS database
+        if not sslcerts:
+            raise Exception('Missing SSL certificate')
 
-            token = pki.nssdb.INTERNAL_TOKEN_NAME
-            nickname = self.get_sslserver_cert_nickname()
+        for sslcert in sslcerts:
+            keystore_type = sslcert.get('certificateKeystoreType')
+            keystore_provider = sslcert.get('certificateKeystoreProvider')
 
-            if nickname is None:
-                return
+            if keystore_type == 'pkcs11' and keystore_provider == 'Mozilla-JSS':
 
-            if ':' in nickname:
-                parts = nickname.split(':', 1)
-                token = parts[0]
-                nickname = parts[1]
+                # export CA cert from NSS database
 
-            nssdb = self.open_nssdb(token=token)
-            try:
-                nssdb.extract_ca_cert(self.ca_cert, nickname)
-            finally:
-                nssdb.close()
+                token = pki.nssdb.INTERNAL_TOKEN_NAME
+                nickname = sslcert.get('certificateKeyAlias')
 
-        # TODO: handle other types of HTTP connector
+                if nickname is None:
+                    continue
+
+                if ':' in nickname:
+                    parts = nickname.split(':', 1)
+                    token = parts[0]
+                    nickname = parts[1]
+
+                # Build a chain containing the certificate we're trying to
+                # export. OpenSSL gets confused if we don't have a key for
+                # the end certificate: rh-bz#1246371
+
+                # Ensure HSM token password is available (e.g. from
+                # keyring when password.conf does not exist)
+                if not pki.nssdb.internal_token(token):
+                    self.get_token_password(token)
+
+                nssdb = self.open_nssdb()
+                try:
+                    nssdb.export_cert_bundle(
+                        nickname,
+                        token=token,
+                        output_file=self.ca_cert)
+                finally:
+                    nssdb.close()
+
+            # TODO: handle other types of HTTP connector
+
+    def cert_file(self, cert_id):
+        '''
+        Compute name of certificate under instance certs folder.
+        '''
+        return os.path.join(self.certs_dir, cert_id + '.crt')
+
+    def csr_file(self, cert_id):
+        '''
+        Compute name of CSR under instance certs folder.
+        '''
+        return os.path.join(self.certs_dir, cert_id + '.csr')
 
     def create_catalina_policy(self):
 
         logger.info('Creating catalina.policy')
 
+        # add "do not edit" warning
         filename = '/usr/share/pki/server/conf/catalina.policy'
         logger.info('Appending %s', filename)
         with open(filename, 'r', encoding='utf-8') as f:
             content = f.read()
 
+        # add Tomcat's default policy
         filename = '/usr/share/tomcat/conf/catalina.policy'
+        new_filename = '/etc/tomcat/catalina.policy'
+
+        if os.path.exists(filename):
+            logger.debug('Using original filename')
+        else:
+            logger.debug('Using new filename')
+            filename = new_filename
+
         logger.info('Appending %s', filename)
+
         with open(filename, 'r', encoding='utf-8') as f:
             content += f.read()
 
         content += '\n\n'
 
+        # add PKI's default policy
         filename = '/usr/share/pki/server/conf/pki.policy'
         logger.info('Appending %s', filename)
         with open(filename, 'r', encoding='utf-8') as f:
             content += f.read()
 
+        # generate policies for libraries in <instance>/common/lib
         for root, _, filenames in os.walk(self.common_lib_dir):
             for filename in filenames:
                 filepath = os.path.join(root, filename)
@@ -330,6 +454,7 @@ grant codeBase "file:%s" {
 };
 ''' % filepath
 
+        # add admin's custom policy
         filename = '%s/custom.policy' % self.conf_dir
         if os.path.exists(filename):
             logger.info('Appending %s', filename)
@@ -337,6 +462,7 @@ grant codeBase "file:%s" {
             with open(filename, 'r', encoding='utf-8') as f:
                 content += f.read()
 
+        # store everything into <instance>/conf/catalina.policy
         filename = '%s/catalina.policy' % self.conf_dir
         logger.info('Storing %s', filename)
         with open(filename, 'w', encoding='utf-8') as f:
@@ -357,11 +483,11 @@ grant codeBase "file:%s" {
 
         protocol = 'https'
         hostname = socket.getfqdn()
-        port = server_config.get_secure_port()
+        port = server_config.get_https_port()
 
         if port is None:
             protocol = 'http'
-            port = server_config.get_unsecure_port()
+            port = server_config.get_http_port()
 
         connection = pki.client.PKIConnection(
             protocol=protocol,
@@ -486,7 +612,9 @@ grant codeBase "file:%s" {
             with_jdb=False,
             with_gdb=False,
             with_valgrind=False,
-            agentpath=None):
+            agentpath=None,
+            skip_upgrade=False,
+            skip_migration=False):
 
         p = self.execute(
             command,
@@ -494,17 +622,22 @@ grant codeBase "file:%s" {
             with_jdb=with_jdb,
             with_gdb=with_gdb,
             with_valgrind=with_valgrind,
-            agentpath=agentpath)
+            agentpath=agentpath,
+            skip_upgrade=skip_upgrade,
+            skip_migration=skip_migration)
 
         p.wait()
 
+    # pylint: disable=W0613
     def execute(
             self, command,
             as_current_user=False,
             with_jdb=False,
             with_gdb=False,
             with_valgrind=False,
-            agentpath=None):
+            agentpath=None,
+            skip_upgrade=False,
+            skip_migration=False):
 
         logger.debug('Environment variables:')
         for name in self.config:
@@ -519,7 +652,7 @@ grant codeBase "file:%s" {
 
             # switch to systemd user if different from current user
             if current_user != self.user:
-                prefix.extend(['/usr/sbin/runuser', '-u', self.user, '--'])
+                prefix.extend(['runuser', '-u', self.user, '--'])
 
         java_home = self.config.get('JAVA_HOME')
         java_opts = self.config.get('JAVA_OPTS')
@@ -528,7 +661,9 @@ grant codeBase "file:%s" {
         classpath = [
             Tomcat.SHARE_DIR + '/bin/bootstrap.jar',
             Tomcat.SHARE_DIR + '/bin/tomcat-juli.jar',
-            '/usr/lib/java/commons-daemon.jar'
+            '/usr/share/java/ant.jar',
+            '/usr/share/java/ant-launcher.jar',
+            '/usr/lib/jvm/java/lib/tools.jar'
         ]
 
         cmd = prefix
@@ -590,12 +725,23 @@ grant codeBase "file:%s" {
 
         return subprocess.Popen(cmd, env=self.config)
 
+    def chown(self, path):
+
+        if not os.geteuid() == 0:
+            return
+
+        pki.util.chown(path, self.uid, self.gid)
+
     def touch(self, path):
         pathlib.Path(path).touch()
-        os.chown(path, self.uid, self.gid)
+        self.chown(path)
         os.chmod(path, DEFAULT_FILE_MODE)
 
     def makedirs(self, path, exist_ok=None, force=False):
+
+        if os.path.isdir(path) and exist_ok:
+            logger.info('Reusing %s', path)
+            return
 
         logger.info('Creating %s', path)
 
@@ -607,16 +753,28 @@ grant codeBase "file:%s" {
             gid=self.gid,
             force=force)
 
-    def symlink(self, source, dest, force=False):
+    def symlink(self, source, dest, exist_ok=False):
 
-        logger.info('Creating %s', dest)
+        if os.path.islink(dest) and exist_ok:
+            logger.info('Reusing %s', dest)
+            return
+
+        logger.info('Linking %s to %s', dest, source)
 
         pki.util.symlink(
-            source, dest, uid=self.uid, gid=self.gid, force=force)
+            source,
+            dest,
+            uid=self.uid,
+            gid=self.gid,
+            exist_ok=exist_ok)
 
-    def copy(self, source, dest, force=False):
+    def copy(self, source, dest, exist_ok=False, force=False):
 
-        logger.info('Creating %s', dest)
+        if os.path.exists(dest) and exist_ok:
+            logger.info('Reusing %s', dest)
+            return
+
+        logger.info('Copying %s to %s', source, dest)
 
         pki.util.copy(
             source,
@@ -639,14 +797,17 @@ grant codeBase "file:%s" {
             mode=DEFAULT_DIR_MODE,
             force=force)
 
-    def copyfile(self, source, dest, slots=None, params=None, force=False):
+    def copyfile(self, source, dest, params=None, exist_ok=False, force=False):
+
+        if os.path.exists(dest) and exist_ok:
+            logger.info('Reusing %s', dest)
+            return
 
         logger.info('Creating %s', dest)
 
         pki.util.copyfile(
             source,
             dest,
-            slots=slots,
             params=params,
             uid=self.uid,
             gid=self.gid,
@@ -655,163 +816,242 @@ grant codeBase "file:%s" {
 
     def store_properties(self, filename, properties):
         pki.util.store_properties(filename, properties)
-        pki.util.chown(filename, self.uid, self.gid)
+        os.chmod(filename, DEFAULT_FILE_MODE)
+        self.chown(filename)
 
     def create(self, force=False):
 
-        self.makedirs(self.base_dir, force=force)
+        self.makedirs(self.base_dir, exist_ok=True)
 
         bin_dir = os.path.join(Tomcat.SHARE_DIR, 'bin')
-        self.symlink(bin_dir, self.bin_dir, force=force)
+        self.symlink(bin_dir, self.bin_dir, exist_ok=True)
 
-        self.create_conf_dir(force=force)
+        self.create_conf_dir(exist_ok=True)
+        self.create_logs_dir(exist_ok=True)
+        self.create_libs(force=force)
+
+        self.makedirs(self.temp_dir, exist_ok=True)
+        self.makedirs(self.webapps_dir, exist_ok=True)
+        self.makedirs(self.work_dir, exist_ok=True)
+        self.makedirs(self.certs_dir, exist_ok=True)
+
+        self.create_server_xml(exist_ok=True)
+        self.enable_rewrite(exist_ok=True)
 
         catalina_policy = os.path.join(Tomcat.CONF_DIR, 'catalina.policy')
-        self.copy(catalina_policy, self.catalina_policy, force=force)
+        self.copy(
+            catalina_policy,
+            self.catalina_policy,
+            exist_ok=True,
+            force=force)
 
-        catalina_properties = os.path.join(
-            PKIServer.SHARE_DIR, 'server', 'conf', 'catalina.properties')
-        self.symlink(catalina_properties, self.catalina_properties, force=force)
-
-        context_xml = os.path.join(Tomcat.CONF_DIR, 'context.xml')
-        self.symlink(context_xml, self.context_xml, force=force)
-
-        self.create_logging_properties(force=force)
-        self.create_server_xml()
+        self.create_catalina_properties(exist_ok=True)
+        self.create_context_xml(exist_ok=True)
+        self.create_logging_properties(exist_ok=True)
+        self.create_web_xml(exist_ok=True)
 
         # copy /etc/tomcat/tomcat.conf
-        self.copy(Tomcat.TOMCAT_CONF, self.tomcat_conf, force=force)
+        # to /var/lib/pki/<instance>/conf/tomcat.conf
+        self.copy(
+            Tomcat.TOMCAT_CONF,
+            self.tomcat_conf,
+            exist_ok=True,
+            force=force)
 
-        tomcat_conf = pki.PropertyFile(self.tomcat_conf)
+        tomcat_conf = pki.PropertyFile(self.tomcat_conf, quote='"')
         tomcat_conf.read()
 
         # store JAVA_HOME from /usr/share/pki/etc/pki.conf
         java_home = os.getenv('JAVA_HOME')
         tomcat_conf.set('JAVA_HOME', java_home)
 
+        # update CATALINA_BASE
+        tomcat_conf.set('CATALINA_BASE', self.base_dir)
+
         # store current PKI version
         tomcat_conf.set('PKI_VERSION', pki.specification_version())
 
         tomcat_conf.write()
 
-        web_xml = os.path.join(Tomcat.CONF_DIR, 'web.xml')
-        self.symlink(web_xml, self.web_xml, force=force)
+        # copy /var/lib/pki/<instance>/conf/tomcat.conf
+        # to /etc/sysconfig/<type>@<instance>
+        self.copy(
+            self.tomcat_conf,
+            self.service_conf,
+            exist_ok=True,
+            force=force)
 
-        self.create_libs(force=force)
+    def create_conf_dir(self, exist_ok=False):
 
-        self.makedirs(self.temp_dir, force=force)
-        self.makedirs(self.webapps_dir, force=force)
-        self.makedirs(self.work_dir, force=force)
-        self.makedirs(self.log_dir, force=force)
+        if self._conf_dir:
 
-        document = etree.parse(self.server_xml, parser)
-        server = document.getroot()
+            # Create /etc/pki/<instance>
+            self.makedirs(self._conf_dir, exist_ok=exist_ok)
 
-        for engine in server.findall('Service/Engine'):
+            # Link /var/lib/pki/<instance>/conf to /etc/pki/<instance>
+            self.symlink(self._conf_dir, self.conf_dir, exist_ok=exist_ok)
+
+            return
+
+        # Create /var/lib/pki/<instance>/conf
+        self.makedirs(self.conf_dir, exist_ok=exist_ok)
+
+    def create_logs_dir(self, exist_ok=False):
+
+        if self._logs_dir:
+
+            # Create /var/log/pki/<instance>
+            self.makedirs(self._logs_dir, exist_ok=exist_ok)
+
+            # Create /var/log/pki/<instance>/backup
+            backup_dir = os.path.join(self._logs_dir, 'backup')
+            self.makedirs(backup_dir, exist_ok=exist_ok)
+
+            # Link /var/lib/pki/<instance>/logs to /var/log/pki/<instance>
+            self.symlink(self._logs_dir, self.logs_dir, exist_ok=exist_ok)
+
+            return
+
+        # Create /var/lib/pki/<instance>/logs
+        self.makedirs(self.logs_dir, exist_ok=exist_ok)
+
+        # Create /var/lib/pki/<instance>/logs/backup
+        backup_dir = os.path.join(self.logs_dir, 'backup')
+        self.makedirs(backup_dir, exist_ok=exist_ok)
+
+    def create_libs(self, force=False):  # pylint: disable=W0613
+
+        lib_dir = os.path.join(PKIServer.SHARE_DIR, 'server', 'lib')
+        self.symlink(lib_dir, self.lib_dir, exist_ok=True)
+
+        self.makedirs(self.common_dir, exist_ok=True)
+
+        common_lib_dir = os.path.join(PKIServer.SHARE_DIR, 'server', 'common', 'lib')
+        self.symlink(common_lib_dir, self.common_lib_dir, exist_ok=True)
+
+    def create_catalina_properties(self, exist_ok=False):
+
+        # Link /var/lib/pki/<instance>/conf/catalina.properties
+        # to /usr/share/pki/server/conf/catalina.properties.
+
+        catalina_properties = os.path.join(
+            PKIServer.SHARE_DIR, 'server', 'conf', 'catalina.properties')
+        self.symlink(catalina_properties, self.catalina_properties, exist_ok=exist_ok)
+
+    def create_context_xml(self, exist_ok=False):
+
+        # Link /var/lib/pki/<instance>/conf/context.xml
+        # to /etc/tomcat/context.xml.
+
+        context_xml = os.path.join(Tomcat.CONF_DIR, 'context.xml')
+        self.symlink(context_xml, self.context_xml, exist_ok=exist_ok)
+
+    def create_logging_properties(self, exist_ok=False):
+
+        # Copy /etc/tomcat/logging.properties
+        # to /var/lib/pki/<instance>/conf/logging.properties.
+
+        logging_properties = os.path.join(Tomcat.CONF_DIR, 'logging.properties')
+        self.copy(
+            logging_properties,
+            self.logging_properties,
+            exist_ok=exist_ok)
+
+    def create_server_xml(self, exist_ok=False):
+
+        # Copy /etc/tomcat/server.xml to <instance>/conf/server.xml
+
+        self.copy(
+            pki.server.Tomcat.SERVER_XML,
+            self.server_xml,
+            exist_ok=exist_ok)
+
+        server_config = self.get_server_config()
+
+        realm_class = 'org.apache.catalina.realm.LockOutRealm'
+        realm = server_config.get_realm(realm_class)
+
+        if realm is not None:
+            logger.info('Removing LockOutRealm')
+            server_config.remove_realm(realm_class)
+
+        resource_name = 'UserDatabase'
+        resource = server_config.get_global_naming_resource(resource_name)
+
+        if resource is not None:
+            logger.info('Removing UserDatabase')
+            server_config.remove_global_naming_resource(resource_name)
+
+        valve_class = 'org.apache.catalina.valves.AccessLogValve'
+        valve = server_config.get_valve(valve_class)
+
+        if valve is not None:
+            logger.info('Updating AccessLogValve')
+            valve.set('pattern', 'common')
+
+        server_config.save()
+
+        self.chown(self.server_xml)
+
+    def enable_rewrite(self, exist_ok=False):
+        '''
+        Rewrite rules are subsystem-specific, but the config is server-wide.
+        So we deploy them as part of the server config, regardless of which
+        subsystem(s) will eventually be deployed.
+        '''
+
+        server_config = self.get_server_config()
+
+        valve_class = 'org.apache.catalina.valves.rewrite.RewriteValve'
+        valve = server_config.get_valve(valve_class)
+
+        if valve is None:
+            logger.info('Adding RewriteValve')
+            server_config.create_valve(valve_class)
+
+        target = os.path.join(
+            PKIServer.SHARE_DIR,
+            'server',
+            'conf',
+            'Catalina',
+            'localhost',
+            'rewrite.config')
+
+        for service in server_config.get_services():
+
+            # https://tomcat.apache.org/tomcat-9.0-doc/config/engine.html
+            engine = service.find('Engine')
             engine_name = engine.get('name')
 
+            # Create <instance>/conf/<engine> folder
             engine_dir = os.path.join(self.conf_dir, engine_name)
-            self.makedirs(engine_dir, force=force)
+            self.makedirs(engine_dir, exist_ok=exist_ok)
 
+            # https://tomcat.apache.org/tomcat-9.0-doc/config/host.html
             for host in engine.findall('Host'):
                 host_name = host.get('name')
 
+                # Create <instance>/conf/<engine>/<host> folder
                 host_dir = os.path.join(engine_dir, host_name)
-                self.makedirs(host_dir, force=force)
+                self.makedirs(host_dir, exist_ok=exist_ok)
 
-        service_conf = os.path.join(SYSCONFIG_DIR, 'tomcat')
-        self.copy(service_conf, self.service_conf, force=force)
+                # Link <instance>/conf/<engine>/<host>/rewrite.config
+                # to /usr/share/pki/server/conf/Catalina/localhost/rewrite.config
 
-        with open(self.service_conf, 'a', encoding='utf-8') as f:
-            print('CATALINA_BASE="%s"' % self.base_dir, file=f)
+                link = os.path.join(host_dir, 'rewrite.config')
+                self.symlink(target, link, exist_ok=exist_ok)
 
-    def create_conf_dir(self, force=False):
+        server_config.save()
 
-        self.makedirs(self.conf_dir, force=force)
+    def create_web_xml(self, exist_ok=False):
 
-    def create_logging_properties(self, force=False):
+        # Link /var/lib/pki/<instance>/conf/web.xml
+        # to /etc/tomcat/web.xml.
 
-        logging_properties = os.path.join(Tomcat.CONF_DIR, 'logging.properties')
-        self.copy(logging_properties, self.logging_properties, force=force)
-
-    def create_server_xml(self):
-
-        server_xml = os.path.join(Tomcat.CONF_DIR, 'server.xml')
-        document = etree.parse(server_xml, parser)
-
-        self.remove_lockout_realm(document)
-        self.remove_default_user_database(document)
-
-        logger.info('Creating %s', self.server_xml)
-        with open(self.server_xml, 'wb') as f:
-            document.write(f, pretty_print=True, encoding='utf-8')
-
-        pki.util.chown(self.server_xml, self.uid, self.gid)
-
-    def remove_lockout_realm(self, document):
-
-        server = document.getroot()
-
-        logger.info('Searching for LockOutRealm')
-        for engine in server.findall('Service/Engine'):
-
-            for realm in engine.findall('Realm'):
-                class_name = realm.get('className')
-
-                if class_name != 'org.apache.catalina.realm.LockOutRealm':
-                    continue
-
-                logger.info('Searching for nested UserDatabase Realm')
-                nested_realm = realm.find('Realm')
-                resource_name = nested_realm.get('resourceName')
-
-                if resource_name != 'UserDatabase':
-                    logger.info('Nested UserDatabase Realm not found')
-                    continue
-
-                logger.info('Removing LockOutRealm')
-                engine.remove(realm)
-
-    def remove_default_user_database(self, document):
-
-        server = document.getroot()
-
-        logger.info('Searching for GlobalNamingResources')
-        global_naming_resources = server.find('GlobalNamingResources')
-
-        if len(global_naming_resources) == 0:
-            logger.info('GlobalNamingResources not found')
-            return
-
-        logger.info('Searching for Resources under GlobalNamingResources')
-        resources = global_naming_resources.findall('Resource')
-
-        if len(resources) == 0:
-            logger.info('No Resources under GlobalNamingResources')
-            return
-
-        logger.info('Searching for UserDatabase Resource')
-
-        user_database = None
-        for resource in resources:
-            name = resource.get('name')
-            if name == 'UserDatabase':
-                user_database = resource
-                break
-
-        if user_database is not None:
-            logger.info('Removing UserDatabase Resource')
-            global_naming_resources.remove(user_database)
-
-    def create_libs(self, force=False):
-
-        lib_dir = os.path.join(PKIServer.SHARE_DIR, 'server', 'lib')
-        self.symlink(lib_dir, self.lib_dir, force=force)
-
-        self.makedirs(self.common_dir, force=force)
-
-        common_lib_dir = os.path.join(PKIServer.SHARE_DIR, 'server', 'common', 'lib')
-        self.symlink(common_lib_dir, self.common_lib_dir, force=force)
+        self.symlink(
+            os.path.join(Tomcat.CONF_DIR, 'web.xml'),
+            self.web_xml,
+            exist_ok=exist_ok)
 
     def create_nssdb(self, force=False):
 
@@ -821,9 +1061,9 @@ grant codeBase "file:%s" {
             logger.warning('NSS database already exists: %s', self.nssdb_dir)
             return
 
-        self.makedirs(self.nssdb_dir, force=force)
+        self.makedirs(self.nssdb_dir, exist_ok=True)
 
-        self.symlink(self.nssdb_dir, self.nssdb_link, force=force)
+        self.symlink(self.nssdb_dir, self.nssdb_link, exist_ok=True)
 
         password = self.passwords.get(pki.nssdb.INTERNAL_TOKEN_NAME)
 
@@ -836,20 +1076,68 @@ grant codeBase "file:%s" {
         finally:
             nssdb.close()
 
-        pki.util.chown(self.nssdb_dir, self.uid, self.gid)
+        self.chown(self.nssdb_dir)
 
-    def open_nssdb(self, token=pki.nssdb.INTERNAL_TOKEN_NAME,
-                   user=None, group=None):
+    def open_nssdb(self, token=pki.nssdb.INTERNAL_TOKEN_NAME):
         return pki.nssdb.NSSDatabase(
             directory=self.nssdb_dir,
             token=token,
             password=self.get_token_password(token),
             internal_password=self.get_token_password(),
             passwords=self.passwords,
-            user=user,
-            group=group)
+            password_conf=self.password_conf,
+            user=self.user,
+            group=self.group)
+
+    def get_webapp(self, webapp_id):
+        '''
+        Get a webapp in the instance.
+
+        https://tomcat.apache.org/tomcat-9.0-doc/config/context.html
+        '''
+
+        webapp = {}
+        webapp['id'] = webapp_id
+
+        parts = webapp_id.split('##')
+
+        # get context name
+        context_name = parts[0]
+
+        # get context version
+        if len(parts) > 1:
+            webapp['version'] = parts[1]
+
+        # get context path
+        if context_name == 'ROOT':
+            webapp['path'] = '/'
+        else:
+            webapp['path'] = '/' + context_name.replace('#', '/')
+
+        # get context descriptor
+        context_dir = os.path.join(
+            self.conf_dir,
+            'Catalina',
+            'localhost')
+        context_descriptor = os.path.join(context_dir, webapp_id + '.xml')
+
+        if not os.path.exists(context_descriptor):
+            return None
+
+        webapp['descriptor'] = context_descriptor
+
+        # get doc base
+        document = etree.parse(context_descriptor, parser)
+        context = document.getroot()
+        doc_base = context.get('docBase')
+        webapp['docBase'] = doc_base
+
+        return webapp
 
     def get_webapps(self):
+        '''
+        Get all webapps in the instance.
+        '''
 
         webapps = []
 
@@ -863,31 +1151,10 @@ grant codeBase "file:%s" {
             if not filename.endswith('.xml'):
                 continue
 
-            webapp = {}
-
+            # remove .xml extension to get the webapp ID
             webapp_id = filename[:-4]
-            webapp['id'] = webapp_id
 
-            parts = webapp_id.split('##')
-
-            name = parts[0]
-            if name == 'ROOT':
-                webapp['path'] = '/'
-            else:
-                webapp['path'] = '/' + name.replace('#', '/')
-
-            if len(parts) > 1:
-                webapp['version'] = parts[1]
-
-            context_xml = os.path.join(context_dir, filename)
-            webapp['descriptor'] = context_xml
-
-            document = etree.parse(context_xml, parser)
-            context = document.getroot()
-
-            doc_base = context.get('docBase')
-            webapp['docBase'] = doc_base
-
+            webapp = self.get_webapp(webapp_id)
             webapps.append(webapp)
 
         return sorted(webapps, key=lambda webapp: webapp['id'])
@@ -908,11 +1175,11 @@ grant codeBase "file:%s" {
 
         protocol = 'https'
         hostname = socket.getfqdn()
-        port = server_config.get_secure_port()
+        port = server_config.get_https_port()
 
         if port is None:
             protocol = 'http'
-            port = server_config.get_unsecure_port()
+            port = server_config.get_http_port()
 
         connection = pki.client.PKIConnection(
             protocol=protocol,
@@ -962,41 +1229,52 @@ grant codeBase "file:%s" {
             'localhost',
             webapp_id + '.xml')
 
-        # read deployment descriptor
-        document = etree.parse(descriptor, parser)
+        if os.path.exists(context_xml):
+            logger.info('Reusing %s web application', webapp_id)
 
-        if doc_base:
-            # customize docBase
-            context = document.getroot()
-            context.set('docBase', doc_base)
+        else:
+            logger.info('Deploying %s web application', webapp_id)
 
-        logger.info('Creating %s', context_xml)
-        with open(context_xml, 'wb') as f:
-            # xml as UTF-8 encoded bytes
-            document.write(f, pretty_print=True, encoding='utf-8')
+            # read deployment descriptor
+            document = etree.parse(descriptor, parser)
 
-        # set deployment descriptor ownership and permission
-        os.chown(context_xml, self.uid, self.gid)
-        os.chmod(context_xml, DEFAULT_FILE_MODE)
+            if doc_base:
+                # customize docBase
+                context = document.getroot()
+                context.set('docBase', doc_base)
+
+            logger.info('Creating %s', context_xml)
+            with open(context_xml, 'wb') as f:
+                # xml as UTF-8 encoded bytes
+                document.write(f, pretty_print=True, encoding='utf-8')
+
+            # set deployment descriptor ownership and permission
+            self.chown(context_xml)
+            os.chmod(context_xml, DEFAULT_FILE_MODE)
 
         if not wait:
             return
 
-        logger.info('Waiting for web application to start')
+        logger.info('Waiting for %s web application to start', webapp_id)
 
         if webapp_id == 'ROOT':
             path = '/'
         else:
-            path = '/' + webapp_id
+            # end with backslash to avoid redirection
+            path = '/' + webapp_id + '/'
 
         start_time = datetime.datetime.today()
-        started = False
         counter = 0
 
-        while not started:
+        while True:
             try:
                 time.sleep(1)
-                started = self.is_available(path, timeout=timeout)
+                available = self.is_available(path, timeout=timeout)
+
+                if available:
+                    break  # done
+
+                # continue waiting
 
             except requests.exceptions.SSLError as e:
                 max_retry_error = e.args[0]
@@ -1004,19 +1282,22 @@ grant codeBase "file:%s" {
                 raise Exception('Server unreachable due to SSL error: %s' % reason) from e
 
             except pki.RETRYABLE_EXCEPTIONS as e:
+                logger.debug('Unable to access path %s: %s', path, e)
+                # continue waiting
 
-                stop_time = datetime.datetime.today()
-                counter = (stop_time - start_time).total_seconds()
+            stop_time = datetime.datetime.today()
+            counter = (stop_time - start_time).total_seconds()
 
-                if max_wait is not None and counter >= max_wait:
-                    raise Exception('Web application did not start after %ds' %
-                                    max_wait) from e
+            if max_wait is not None and counter >= max_wait:
+                raise Exception(
+                    '%s web application did not start after %ds' % (webapp_id, max_wait))
 
-                logger.info(
-                    'Waiting for web application to start (%ds)',
-                    int(round(counter)))
+            logger.info(
+                'Waiting for %s web application to start (%ds)',
+                webapp_id,
+                round(counter))
 
-        logger.info('Web application started')
+        logger.info('%s web application started', webapp_id)
 
     def undeploy_webapp(
             self,
@@ -1025,6 +1306,8 @@ grant codeBase "file:%s" {
             wait=False,
             max_wait=60,
             timeout=None):
+
+        logger.info('Undeploying %s web application', webapp_id)
 
         context_xml = os.path.join(
             self.conf_dir,
@@ -1038,21 +1321,26 @@ grant codeBase "file:%s" {
         if not wait:
             return
 
-        logger.info('Waiting for web application to stop')
+        logger.info('Waiting for %s web application to stop', webapp_id)
 
         if webapp_id == 'ROOT':
             path = '/'
         else:
-            path = '/' + webapp_id
+            # end with backslash to avoid redirection
+            path = '/' + webapp_id + '/'
 
         start_time = datetime.datetime.today()
-        stopped = False
         counter = 0
 
-        while not stopped:
+        while True:
             try:
                 time.sleep(1)
-                stopped = not self.is_available(path, timeout=timeout)
+                available = self.is_available(path, timeout=timeout)
+
+                if not available:
+                    break  # done
+
+                # continue waiting
 
             except requests.exceptions.SSLError as e:
                 max_retry_error = e.args[0]
@@ -1060,27 +1348,27 @@ grant codeBase "file:%s" {
                 raise Exception('Server unreachable due to SSL error: %s' % reason) from e
 
             except pki.RETRYABLE_EXCEPTIONS as e:
+                logger.debug('Unable to access path %s: %s', path, e)
+                # continue waiting
 
-                stop_time = datetime.datetime.today()
-                counter = (stop_time - start_time).total_seconds()
+            stop_time = datetime.datetime.today()
+            counter = (stop_time - start_time).total_seconds()
 
-                if max_wait is not None and counter >= max_wait:
-                    raise Exception('Web application did not stop after %ds' %
-                                    max_wait) from e
+            if max_wait is not None and counter >= max_wait:
+                raise Exception(
+                    '%s web application did not stop after %ds' % (webapp_id, max_wait))
 
-                logger.info(
-                    'Waiting for web application to stop (%ds)',
-                    int(round(counter)))
+            logger.info(
+                'Waiting for %s web application to stop (%ds)',
+                webapp_id,
+                round(counter))
 
-        logger.info('Web application stopped')
+        logger.info('%s web application stopped', webapp_id)
 
-    def remove(self, force=False):
+    def remove(self, remove_conf=False, remove_logs=False, force=False):
 
         logger.info('Removing %s', self.service_conf)
         pki.util.remove(self.service_conf, force=force)
-
-        logger.info('Removing %s', self.log_dir)
-        pki.util.rmtree(self.log_dir, force=force)
 
         logger.info('Removing %s', self.work_dir)
         pki.util.rmtree(self.work_dir, force=force)
@@ -1091,14 +1379,27 @@ grant codeBase "file:%s" {
         logger.info('Removing %s', self.temp_dir)
         pki.util.rmtree(self.temp_dir, force=force)
 
+        if remove_logs:
+            self.remove_logs_dir(force=force)
+
         self.remove_libs(force=force)
-        self.remove_conf_dir(force=force)
+
+        if remove_conf:
+            self.remove_conf_dir(force=force)
 
         logger.info('Removing %s', self.bin_dir)
         pki.util.unlink(self.bin_dir, force=force)
 
-        logger.info('Removing %s', self.base_dir)
-        pki.util.rmtree(self.base_dir, force=force)
+        # remove <instance base dir>/alias if exists
+        if os.path.islink(self.nssdb_link):
+            logger.info('Removing %s', self.nssdb_link)
+            pki.util.unlink(self.nssdb_link)
+
+        if os.path.isdir(self.base_dir) and not os.listdir(self.base_dir):
+
+            # Remove <instance base dir> if empty
+            logger.info('Removing %s', self.base_dir)
+            pki.util.rmtree(self.base_dir, force=force)
 
     def remove_libs(self, force=False):
 
@@ -1111,8 +1412,45 @@ grant codeBase "file:%s" {
         logger.info('Removing %s', self.lib_dir)
         pki.util.unlink(self.lib_dir, force=force)
 
+    def remove_logs_dir(self, force=False):
+
+        if os.path.islink(self.logs_dir):
+
+            # Get the actual folder in case it has changed
+            _logs_dir = os.readlink(self.logs_dir)
+
+            # Remove /var/lib/pki/<instance>/logs
+            logger.info('Removing %s', self.logs_dir)
+            pki.util.unlink(self.logs_dir, force=force)
+
+            # Remove /var/log/pki/<instance>
+            logger.info('Removing %s', _logs_dir)
+            pki.util.rmtree(_logs_dir, force=force)
+
+            return
+
+        # Remove /var/lib/pki/<instance>/logs
+        logger.info('Removing %s', self.logs_dir)
+        pki.util.rmtree(self.logs_dir, force=force)
+
     def remove_conf_dir(self, force=False):
 
+        if os.path.islink(self.conf_dir):
+
+            # Get the actual folder in case it has changed
+            _conf_dir = os.readlink(self.conf_dir)
+
+            # Remove /var/lib/pki/<instance>/conf
+            logger.info('Removing %s', self.conf_dir)
+            pki.util.unlink(self.conf_dir, force=force)
+
+            # Remove /etc/pki/<instance>
+            logger.info('Removing %s', _conf_dir)
+            pki.util.rmtree(_conf_dir, force=force)
+
+            return
+
+        # Remove /var/lib/pki/<instance>/conf
         logger.info('Removing %s', self.conf_dir)
         pki.util.rmtree(self.conf_dir, force=force)
 
@@ -1162,30 +1500,63 @@ grant codeBase "file:%s" {
             pki.util.load_properties(self.password_conf, self.passwords)
 
     def store_passwords(self):
+
+        if os.path.exists(self.password_conf):
+            logger.info('Updating %s', self.password_conf)
+        else:
+            logger.info('Creating %s', self.password_conf)
+
         self.store_properties(self.password_conf, self.passwords)
+
+    def remove_passwords(self, force=False):
+        logger.info('Removing %s', self.password_conf)
+        pki.util.remove(self.password_conf, force=force)
+
+    def store_csr(self, cert_id, csr_data):
+
+        csr_file = self.csr_file(cert_id)
+        logger.info('Storing %s CSR into %s', cert_id, csr_file)
+
+        csr_pem = pki.nssdb.convert_csr(csr_data, 'base64', 'pem')
+        self.makedirs(self.certs_dir, exist_ok=True)
+
+        with open(csr_file, 'w', encoding='utf-8') as f:
+            f.write(csr_pem)
+
+        self.chown(csr_file)
 
     def load_subsystems(self):
 
         for subsystem_name in SUBSYSTEM_TYPES:
 
             subsystem_dir = os.path.join(self.base_dir, subsystem_name)
+
+            # ensure /var/lib/pki/<instance>/<subsystem> exists
             if not os.path.exists(subsystem_dir):
-                # Directory does not exist
                 continue
 
+            # ensure /var/lib/pki/<instance>/<subsystem> is not empty
+            # https://issues.redhat.com/browse/RHEL-21568
             if not os.listdir(subsystem_dir):
                 # Directory exists but it is empty
                 continue
 
             subsystem = pki.server.subsystem.PKISubsystemFactory.create(self, subsystem_name)
             subsystem.load()
-            self.subsystems[subsystem_name] = subsystem
+
+            self.add_subsystem(subsystem)
 
     def get_subsystems(self):
         return list(self.subsystems.values())
 
     def get_subsystem(self, subsystem_name):
         return self.subsystems.get(subsystem_name)
+
+    def add_subsystem(self, subsystem):
+        self.subsystems[subsystem.name] = subsystem
+
+    def remove_subsystem(self, subsystem_name):
+        return self.subsystems.pop(subsystem_name, None)
 
     def enable_subsystems(self):
         for subsystem in self.get_subsystems():
@@ -1206,7 +1577,7 @@ grant codeBase "file:%s" {
         self.store_properties(self.jss_conf, jss_config)
 
     def get_server_config(self):
-        server_config = ServerConfiguration(self.server_xml)
+        server_config = ServerConfig(self.server_xml)
         server_config.load()
         return server_config
 
@@ -1224,19 +1595,23 @@ grant codeBase "file:%s" {
             self.passwords[name] = password
             return password
 
-        except subprocess.CalledProcessError:
-            logger.info('Password unavailable in Keyring.')
+        except (subprocess.CalledProcessError, ValueError) as e:
+            logger.debug('Password unavailable in Keyring: %s', e)
 
-        # prompt for password if not found
-        password = getpass.getpass(prompt='Enter password for %s: ' % name)
-        self.passwords[name] = password
+        try:
+            # prompt for password if not found and terminal is available
+            password = getpass.getpass(prompt='Enter password for %s: ' % name)
+            self.passwords[name] = password
+            return password
+        except EOFError:
+            logger.info('Password cannot be provided from standard I/O')
 
-        return password
+        raise Exception('No available password for "%s"' % name)
 
     def get_token_password(self, token=pki.nssdb.INTERNAL_TOKEN_NAME):
 
         # determine the password name for the token
-        if not pki.nssdb.normalize_token(token):
+        if pki.nssdb.internal_token(token):
             name = pki.nssdb.INTERNAL_TOKEN_NAME
 
         else:
@@ -1254,27 +1629,38 @@ grant codeBase "file:%s" {
             self.passwords[name] = password
             return password
 
-        except subprocess.CalledProcessError:
-            logger.info('Password unavailable in Keyring.')
+        except (subprocess.CalledProcessError, ValueError) as e:
+            logger.debug('Password unavailable in Keyring: %s', e)
 
-        # prompt for password if not found
-        password = getpass.getpass(prompt='Enter password for %s: ' % token)
-        self.passwords[name] = password
+        try:
+            # prompt for password if not found and terminal is available
+            password = getpass.getpass(prompt='Enter password for %s: ' % token)
+            self.passwords[name] = password
+            return password
+        except EOFError:
+            logger.info('Password cannot be provided from standard I/O')
 
-        return password
+        raise Exception('No available password to access the token "%s"' % token)
 
     def get_sslserver_cert_nickname(self):
 
         # Load SSL server cert nickname from server.xml
 
         server_config = self.get_server_config()
-        connector = server_config.get_connector('Secure')
+        connector = server_config.get_https_connector()
 
         if connector is None:
             return None
 
         sslhost = server_config.get_sslhost(connector)
+
+        if sslhost is None:
+            raise Exception('Missing SSL host')
+
         sslcert = server_config.get_sslcert(sslhost)
+
+        if sslcert is None:
+            raise Exception('Missing SSL certificate')
 
         return sslcert.get('certificateKeyAlias')
 
@@ -1282,21 +1668,216 @@ grant codeBase "file:%s" {
 
         # Store SSL server cert nickname into server.xml
 
-        if pki.nssdb.normalize_token(token):
-            fullname = token + ':' + nickname
-        else:
+        if pki.nssdb.internal_token(token):
             fullname = nickname
+        else:
+            fullname = token + ':' + nickname
 
         server_config = self.get_server_config()
-        connector = server_config.get_connector('Secure')
+        connector = server_config.get_https_connector()
 
         if connector is None:
             raise KeyError('Connector not found: Secure')
 
         sslhost = server_config.get_sslhost(connector)
+
+        if sslhost is None:
+            raise Exception('Missing SSL host')
+
         sslcert = server_config.get_sslcert(sslhost)
+
+        if sslcert is None:
+            raise Exception('Missing SSL certificate')
+
         sslcert.set('certificateKeyAlias', fullname)
         server_config.save()
+
+    def selinux_context_exists(self, records, context_value):
+        '''
+        Check if a given `context_value` exists in the given set of `records`.
+        This method can process both port contexts and file contexts.
+        '''
+        for keys in records.keys():
+            for key in keys:
+                if str(key) == context_value:
+                    return True
+        return False
+
+    def create_selinux_contexts(self, ports):
+
+        suffix = '(/.*)?'
+
+        trans = seobject.semanageRecords('targeted')
+        trans.start()
+
+        fcon = seobject.fcontextRecords(trans)
+
+        logger.info('Adding SELinux fcontext "%s"', self.actual_conf_dir + suffix)
+        fcon.add(
+            self.actual_conf_dir + suffix,
+            pki.server.PKI_CFG_SELINUX_CONTEXT, '', 's0', '')
+
+        logger.info('Adding SELinux fcontext "%s"', self.nssdb_dir + suffix)
+        fcon.add(
+            self.nssdb_dir + suffix,
+            pki.server.PKI_CERTDB_SELINUX_CONTEXT, '', 's0', '')
+
+        logger.info('Adding SELinux fcontext "%s"', self.base_dir + suffix)
+        fcon.add(
+            self.base_dir + suffix,
+            pki.server.PKI_INSTANCE_SELINUX_CONTEXT, '', 's0', '')
+
+        logger.info('Adding SELinux fcontext "%s"', self.actual_logs_dir + suffix)
+        fcon.add(
+            self.actual_logs_dir + suffix,
+            pki.server.PKI_LOG_SELINUX_CONTEXT, '', 's0', '')
+
+        port_records = seobject.portRecords(trans)
+
+        for port in ports:
+            logger.info('Adding SELinux port %s', port)
+            port_records.add(
+                port, 'tcp', 's0',
+                pki.server.PKI_PORT_SELINUX_CONTEXT)
+
+        trans.finish()
+
+    def remove_selinux_contexts(self, ports):
+
+        suffix = '(/.*)?'
+
+        trans = seobject.semanageRecords('targeted')
+        trans.start()
+
+        port_records = seobject.portRecords(trans)
+        port_record_values = port_records.get_all()
+
+        for port in ports:
+            if self.selinux_context_exists(port_record_values, port):
+                logger.info('Removing SELinux port %s', port)
+                port_records.delete(port, 'tcp')
+
+        fcon = seobject.fcontextRecords(trans)
+        file_records = fcon.get_all()
+
+        if self.selinux_context_exists(file_records, self.actual_logs_dir + suffix):
+            logger.info('Removing SELinux fcontext "%s"', self.actual_logs_dir + suffix)
+            fcon.delete(self.actual_logs_dir + suffix, '')
+
+        if self.selinux_context_exists(file_records, self.base_dir + suffix):
+            logger.info('Removing SELinux fcontext "%s"', self.base_dir + suffix)
+            fcon.delete(self.base_dir + suffix, '')
+
+        if self.selinux_context_exists(file_records, self.nssdb_dir + suffix):
+            logger.info('Removing SELinux fcontext "%s"', self.nssdb_dir + suffix)
+            fcon.delete(self.nssdb_dir + suffix, '')
+
+        if self.selinux_context_exists(file_records, self.actual_conf_dir + suffix):
+            logger.info('Removing SELinux fcontext "%s"', self.actual_conf_dir + suffix)
+            fcon.delete(self.actual_conf_dir + suffix, '')
+
+        trans.finish()
+
+    def restore_selinux_contexts(self):
+        '''
+        The restocon API is not working in RHEL
+        (see https://issues.redhat.com/browse/RHEL-73348).
+
+        selinux.restorecon(self.base_dir, True)
+        selinux.restorecon(PKIServer.LOG_DIR, True)
+        selinux.restorecon(self.actual_logs_dir, True)
+        selinux.restorecon(self.actual_conf_dir, True)
+        '''
+
+        folders = [
+            self.base_dir,
+            PKIServer.LOG_DIR,
+            self.actual_logs_dir,
+            self.actual_conf_dir
+        ]
+
+        for folder in folders:
+
+            cmd = [
+                '/usr/sbin/restorecon',
+                '-R'
+            ]
+
+            if logger.isEnabledFor(logging.DEBUG):
+                cmd.append('-v')
+
+            cmd.append(folder)
+
+            logger.debug('Command: %s', ' '.join(cmd))
+            subprocess.run(cmd, check=True)
+
+    def restart_fapolicy_daemon(self):
+        '''
+        Helper function to restart the fapolicyd after the rules are updated.
+        '''
+
+        cmd = ['systemctl', 'is-active', '--quiet', 'fapolicyd']
+
+        logger.debug('Command: %s', ' '.join(cmd))
+        stat = subprocess.call(cmd)
+
+        if stat != 0:
+            return
+
+        logger.info('Restarting fapolicy daemon')
+
+        cmd = ['systemctl', 'restart', '--quiet', 'fapolicyd']
+
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.call(cmd)
+
+    def install_fapolicy_rules(self):
+
+        logger.info('Installing fapolicy rules')
+
+        if not os.path.exists(FAPOLICY_RULES_PATH):
+            # fapolicy folder not found
+            return
+
+        template = os.path.join(
+            PKIServer.SHARE_DIR,
+            'server',
+            'etc',
+            'fapolicy.rules')
+
+        params = {
+            'WORK_DIR': self.work_dir,
+            'USER': self.user
+        }
+
+        uid = pwd.getpwnam('root').pw_uid
+        gid = grp.getgrnam('fapolicyd').gr_gid
+        mode = 0o644
+
+        logger.info('Creating %s', self.fapolicy_rule_file)
+        pki.util.copyfile(
+            template,
+            self.fapolicy_rule_file,
+            params=params,
+            uid=uid,
+            gid=gid,
+            mode=mode,
+            force=True)
+
+        self.restart_fapolicy_daemon()
+
+    def remove_fapolicy_rules(self):
+
+        logger.info('Removing fapolicy rules')
+
+        if not os.path.exists(self.fapolicy_rule_file):
+            # rules not found
+            return
+
+        logger.info('Removing %s', self.fapolicy_rule_file)
+        os.remove(self.fapolicy_rule_file)
+
+        self.restart_fapolicy_daemon()
 
     @staticmethod
     def split_cert_id(cert_id):
@@ -1427,12 +2008,14 @@ grant codeBase "file:%s" {
             cmd_generate_ca.extend(['-passin', 'pass:' + client_nssdb_pass])
 
         # Generate temp_auth_p12 file
+        logger.debug('Command: %s', ' '.join(cmd_generate_pk12))
         res_pk12 = subprocess.check_output(cmd_generate_pk12,
                                            stderr=subprocess.STDOUT).decode('utf-8')
         logger.debug('Result of pk12 generation: %s', res_pk12)
 
         # Use temp_auth_p12 generated in previous step to
         # to generate temp_auth_cert PEM file
+        logger.debug('Command: %s', ' '.join(cmd_generate_pem))
         res_pem = subprocess.check_output(cmd_generate_pem,
                                           stderr=subprocess.STDOUT).decode('utf-8')
         logger.debug('Result of pem generation: %s', res_pem)
@@ -1446,6 +2029,7 @@ grant codeBase "file:%s" {
 
         # Export the CA each time. This ensures it is always up to date when
         # trying to connect.
+        logger.debug('Command: %s', ' '.join(cmd_generate_ca))
         res_ca = subprocess.check_output(cmd_generate_ca,
                                          stderr=subprocess.STDOUT).decode('utf-8')
         logger.debug('Result of CA generation: %s', res_ca)
@@ -1475,6 +2059,8 @@ grant codeBase "file:%s" {
         :rtype: None
         """
 
+        logger.info('Renewing cert %s', hex(int(serial)))
+
         # Instantiate the CertClient
         cert_client = pki.cert.CertClient(connection)
 
@@ -1488,14 +2074,13 @@ grant codeBase "file:%s" {
         request_data = ret[0].request
         cert_data = ret[0].cert
 
-        logger.info('Request ID: %s', request_data.request_id)
-        logger.info('Request Status: %s', request_data.request_status)
-        logger.debug('request_data: %s', request_data)
-        logger.debug('cert_data: %s', cert_data)
+        logger.info('- request ID: %s', hex(int(request_data.request_id)))
+        logger.info('- request status: %s', request_data.request_status)
+        logger.debug('- request data: %s', request_data)
+        logger.debug('- cert data: %s', cert_data)
 
         if not cert_data:
-            raise PKIServerException('Unable to renew system '
-                                     'certificate for serial: %s' % serial)
+            raise PKIServerException('Unable to renew certificate %s' % hex(int(serial)))
 
         # store cert_id for usage later
         cert_serial_number = cert_data.serial_number
@@ -1503,13 +2088,14 @@ grant codeBase "file:%s" {
             raise PKIServerException('Unable to retrieve serial number of '
                                      'renewed certificate.')
 
-        logger.info('Serial Number: %s', cert_serial_number)
-        logger.info('Issuer: %s', cert_data.issuer_dn)
-        logger.info('Subject: %s', cert_data.subject_dn)
-        logger.debug('Pretty Print:')
+        logger.info('- serial number: %s', cert_serial_number)
+        logger.info('- issuer: %s', cert_data.issuer_dn)
+        logger.info('- subject: %s', cert_data.subject_dn)
         logger.debug(cert_data.pretty_repr)
 
         new_cert_data = cert_client.get_cert(cert_serial_number=cert_serial_number)
+
+        logger.info('Storing cert into %s', output)
         with open(output, 'w', encoding='utf-8') as f:
             f.write(new_cert_data.encoded)
 
@@ -1588,7 +2174,7 @@ class ExternalCert(object):
         self.token = token
 
 
-class ServerConfiguration(object):
+class ServerConfig(object):
 
     def __init__(self, filename):
         self.filename = filename
@@ -1605,36 +2191,31 @@ class ServerConfiguration(object):
         server = self.document.getroot()
         return server.get('port')
 
-    def get_unsecure_port(self):
+    def set_port(self, port):
+        server = self.document.getroot()
+        server.set('port', port)
 
-        for connector in self.get_connectors():
+    def get_http_port(self):
 
-            sslEnabled = connector.get('SSLEnabled')
-            protocol = connector.get('protocol')
-
-            if not sslEnabled and not protocol.startswith('AJP/'):
-                return connector.get('port')
+        connector = self.get_http_connector()
+        if connector is not None:
+            return connector.get('port')
 
         return None
 
-    def get_secure_port(self):
+    def get_https_port(self):
 
-        for connector in self.get_connectors():
-
-            sslEnabled = connector.get('SSLEnabled')
-
-            if sslEnabled:
-                return connector.get('port')
+        connector = self.get_https_connector()
+        if connector is not None:
+            return connector.get('port')
 
         return None
 
     def get_ajp_port(self):
 
-        for connector in self.get_connectors():
-
-            protocol = connector.get('protocol')
-            if protocol.startswith('AJP/'):
-                return connector.get('port')
+        connector = self.get_ajp_connector()
+        if connector is not None:
+            return connector.get('port')
 
         return None
 
@@ -1651,37 +2232,81 @@ class ServerConfiguration(object):
             if c == className:
                 return listener
 
-        raise KeyError('Listener not found: %s' % className)
+        return None
 
-    def create_listener(self, className):
+    def create_listener(self, className, index=None):
+        '''
+        Create listener and add it after the last listener.
+        Optionally the listener can be added at a specific index.
+        '''
 
         listener = etree.Element('Listener')
         listener.set('className', className)
 
-        listeners = self.get_listeners()
-        last_listener = listeners[-1]
+        if index is None:
+            # insert after the last listener
+            listeners = self.get_listeners()
+            last_listener = listeners[-1]
 
-        server = self.document.getroot()
-        index = server.index(last_listener) + 1
+            server = self.document.getroot()
+            index = server.index(last_listener) + 1
+
         server.insert(index, listener)
 
         return listener
 
     def remove_listener(self, className):
+        '''
+        Remove listener by class name.
+        '''
 
         listener = self.get_listener(className)
+
+        if listener is None:
+            raise KeyError('Listener not found: %s' % className)
+
         server = listener.getparent()
         server.remove(listener)
 
-    def get_connectors(self):
+    def get_global_naming_resource(self, name):
+        '''
+        Find global naming resource by name.
+        '''
 
         server = self.document.getroot()
+        return server.find('GlobalNamingResources/Resource[@name="%s"]' % name)
+
+    def remove_global_naming_resource(self, name):
+        '''
+        Remove global naming resource by name.
+        '''
+
+        resource = self.get_global_naming_resource(name)
+
+        if resource is None:
+            return
+
+        parent = resource.getparent()
+        parent.remove(resource)
+
+    def get_services(self):
+        '''
+        https://tomcat.apache.org/tomcat-9.0-doc/config/service.html
+        '''
+        server = self.document.getroot()
+        return server.findall('Service')
+
+    def get_service(self, name='Catalina'):
+        server = self.document.getroot()
+        return server.find('Service[@name="%s"]' % name)
+
+    def get_connectors(self):
+
+        service = self.get_service()
 
         names = set()
         connectors = []
         counter = 0
-
-        service = server.find('Service[@name="Catalina"]')
 
         for connector in service.findall('Connector'):
 
@@ -1702,36 +2327,87 @@ class ServerConfiguration(object):
 
         return connectors
 
-    def get_connector(self, name):
+    def get_connector(self, name=None, port=None):
+        '''
+        Find connector by name or port.
+        '''
 
-        connectors = self.get_connectors()
+        service = self.get_service()
 
-        for connector in connectors:
-            n = connector.get('name')
-            if n == name:
-                return connector
+        xpath = 'Connector'
+        if name is not None:
+            xpath = xpath + '[@name="%s"]' % name
+        if port is not None:
+            xpath = xpath + '[@port="%s"]' % port
+
+        return service.find(xpath)
+
+    def get_http_connector(self):
+
+        for connector in self.get_connectors():
+
+            if connector.get('SSLEnabled'):
+                continue
+
+            if connector.get('protocol', '').startswith('AJP/'):
+                continue
+
+            return connector
 
         return None
 
-    def create_connector(self, name):
+    def get_https_connector(self):
+
+        for connector in self.get_connectors():
+
+            if not connector.get('SSLEnabled'):
+                continue
+
+            return connector
+
+        return None
+
+    def get_ajp_connector(self):
+
+        for connector in self.get_connectors():
+
+            if not connector.get('protocol', '').startswith('AJP/'):
+                continue
+
+            return connector
+
+        return None
+
+    def create_connector(self, name, index=None):
+        '''
+        Create connector and add it after the last connector.
+        '''
 
         connector = etree.Element('Connector')
         connector.set('name', name)
 
-        server = self.document.getroot()
-
-        service = server.find('Service[@name="Catalina"]')
-        connectors = service.findall('Connector')
-        last_connector = connectors[-1]
-
-        index = service.index(last_connector) + 1
-        service.insert(index, connector)
+        self.add_connector(connector, index=index)
 
         return connector
 
+    def add_connector(self, connector, index=None):
+        '''
+        Add connector after the last connector.
+        '''
+
+        service = self.get_service()
+        connectors = service.findall('Connector')
+
+        if index is None:
+            # insert after the last connector
+            last_connector = connectors[-1]
+            index = service.index(last_connector) + 1
+
+        service.insert(index, connector)
+
     def remove_connector(self, name):
 
-        connector = self.get_connector(name)
+        connector = self.get_connector(name=name)
 
         if connector is None:
             raise KeyError('Connector not found: %s' % name)
@@ -1750,9 +2426,12 @@ class ServerConfiguration(object):
             if h == hostname:
                 return sslhost
 
-        raise KeyError('SSL host not found: %s' % hostname)
+        return None
 
     def create_sslhost(self, connector, hostname='_default_'):
+        '''
+        Create SSL host and add it after the last SSL host.
+        '''
 
         sslhost = etree.Element('SSLHostConfig')
         if hostname != '_default_':
@@ -1765,6 +2444,10 @@ class ServerConfiguration(object):
     def remove_sslhost(self, connector, hostname):
 
         sslhost = self.get_sslhost(connector, hostname)
+
+        if sslhost is None:
+            raise Exception('SSL host not found: %s' % hostname)
+
         connector.remove(sslhost)
 
     def get_sslcerts(self, sslhost):
@@ -1778,9 +2461,12 @@ class ServerConfiguration(object):
             if t == certType:
                 return sslcert
 
-        raise KeyError('SSL certificate not found: %s' % certType)
+        return None
 
-    def create_sslcert(self, sslhost, certType):
+    def create_sslcert(self, sslhost, certType='UNDEFINED'):
+        '''
+        Create SSL cert and add it after the last SSL cert.
+        '''
 
         sslcert = etree.Element('Certificate')
         if certType != 'UNDEFINED':
@@ -1793,7 +2479,93 @@ class ServerConfiguration(object):
     def remove_sslcert(self, sslhost, certType):
 
         sslcert = self.get_sslcert(sslhost, certType)
+
+        if sslcert is None:
+            raise Exception('SSL certificate not found: %s' % certType)
+
         sslhost.remove(sslcert)
+
+    def get_realm(self, className):
+        '''
+        Find realm by class name.
+        '''
+
+        server = self.document.getroot()
+        return server.find('.//Realm[@className="%s"]' % className)
+
+    def remove_realm(self, className):
+        '''
+        Remove realm by class name.
+        '''
+
+        realm = self.get_realm(className)
+
+        if realm is None:
+            return
+
+        service = realm.getparent()
+        service.remove(realm)
+
+    def get_valves(self):
+        '''
+        Find all valves.
+        '''
+
+        server = self.document.getroot()
+        return server.findall('.//Valve')
+
+    def get_valve(self, className):
+        '''
+        Find valve by class name.
+        '''
+
+        server = self.document.getroot()
+        return server.find('.//Valve[@className="%s"]' % className)
+
+    def create_valve(self, className):
+        '''
+        Create valve and add it after the last valve.
+        '''
+
+        valve = etree.Element('Valve')
+        valve.set('className', className)
+
+        self.add_valve(valve)
+
+        return valve
+
+    def add_valve(self, valve):
+        '''
+        Add valve after the last valve.
+        '''
+
+        server = self.document.getroot()
+
+        # find last valve
+        host = server.find('.//Host[@name="localhost"]')
+        valves = host.findall('Valve')
+
+        # insert new valve after the last valve
+        if len(valves) == 0:
+            index = 0
+        else:
+            last_valve = valves[-1]
+            index = host.index(last_valve) + 1
+
+        host.insert(index, valve)
+
+    def remove_valve(self, className):
+        '''
+        Remove valve by class name.
+        '''
+
+        valve = self.get_valve(className)
+
+        if valve is None:
+            return
+
+        service = valve.getparent()
+        service.remove(valve)
 
 
 class PKIDatabaseConnection(object):
@@ -1860,3 +2632,52 @@ class PKIServerException(pki.PKIException):
 
         self.instance = instance
         self.subsystem = subsystem
+
+
+class PKIServerFactory(object):
+
+    @classmethod
+    def create(cls, name):
+        '''
+        This method creates PKIServer object based on the
+        optional service type specified in the service name.
+        The default type is 'pki-tomcatd'.
+
+        :param name: Server name in this format: [<type>@]<name>[.service]
+        '''
+
+        if name.endswith('.service'):
+            name = name[0:-8]
+
+        parts = name.split('@')
+
+        if len(parts) == 1:  # no type
+            instance_type = 'pki-tomcatd'
+            instance_name = name
+
+        else:  # with type
+            instance_type = parts[0]
+            instance_name = parts[1]
+
+        sysconfig_file = os.path.join('/etc/sysconfig', instance_name)
+
+        if os.path.isfile(sysconfig_file):
+
+            with open(sysconfig_file, encoding='utf-8') as f:
+                nuxwdog_status = re.search('^USE_NUXWDOG=\"(.*)\"', f.read(), re.MULTILINE)
+
+                # Check if the regex was matched and then check if nuxwdog is enabled.
+                if nuxwdog_status and nuxwdog_status.group(1) == "true":
+                    instance_type += '-nuxwdog'
+
+        logger.info('Loading instance type: %s', instance_type)
+
+        if instance_type == 'tomcat':
+            return pki.server.PKIServer(instance_name)
+
+        if instance_type.startswith('pki-tomcatd'):
+            module = __import__('pki.server.instance', fromlist=['PKIInstance'])
+            clazz = getattr(module, 'PKIInstance')
+            return clazz(instance_name, instance_type=instance_type)
+
+        raise Exception('Unsupported instance type: %s' % instance_type)

@@ -3,6 +3,8 @@ package com.netscape.cms.tomcat;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
@@ -15,7 +17,7 @@ import com.netscape.cmsutil.crypto.CryptoUtil;
 import com.netscape.cmsutil.util.Keyring;
 import com.netscape.cmsutil.util.NuxwdogUtil;
 
-public class NuxwdogPasswordStore implements org.apache.tomcat.util.net.jss.IPasswordStore {
+public class NuxwdogPasswordStore implements org.dogtagpki.jss.tomcat.PasswordStore {
 
     // Note: pwCache is a temporary construct needed because nuxwdog currently
     // does not expose a putPassword() method.  When this is added, pwCache will
@@ -50,8 +52,9 @@ public class NuxwdogPasswordStore implements org.apache.tomcat.util.net.jss.IPas
      */
     private void populateTokenTags(String confFile) throws IOException {
         Properties props = new Properties();
-        InputStream in = new FileInputStream(confFile);
-        props.load(in);
+        try (InputStream in = new FileInputStream(confFile)) {
+            props.load(in);
+        }
 
         tags.add(CryptoUtil.INTERNAL_TOKEN_NAME);
 
@@ -62,7 +65,9 @@ public class NuxwdogPasswordStore implements org.apache.tomcat.util.net.jss.IPas
             }
         }
 
-        instanceId = props.getProperty("instanceId");
+        String instanceDir = System.getProperty("catalina.base");
+        Path instancePath = Paths.get(instanceDir);
+        instanceId = instancePath.getFileName().toString();
     }
 
     private void addTag(String tag) {

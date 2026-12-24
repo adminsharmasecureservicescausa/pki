@@ -5,8 +5,6 @@ add_subdirectory(${APP_SERVER})
 
 # build pki-kra
 javac(pki-kra-classes
-    DEPENDS
-        pki-certsrv-jar pki-cms-jar
     SOURCES
         src/main/java/*.java
     CLASSPATH
@@ -15,14 +13,25 @@ javac(pki-kra-classes
         ${COMMONS_CLI_JAR}
         ${COMMONS_CODEC_JAR}
         ${COMMONS_LANG3_JAR}
-        ${JACKSON2_ANNOTATIONS_JAR} ${JACKSON2_CORE_JAR} ${JACKSON2_DATABIND_JAR}
-        ${JSS_JAR} ${JSS_SYMKEY_JAR}
+        ${JACKSON_ANNOTATIONS_JAR}
+        ${JACKSON_CORE_JAR}
+        ${JACKSON_DATABIND_JAR}
+        ${JSS_JAR}
         ${LDAPJDK_JAR}
         ${SERVLET_JAR}
-        ${JAXRS_API_JAR} ${RESTEASY_JAXRS_JAR}
-        ${PKI_CERTSRV_JAR} ${PKI_CMS_JAR} ${TOMCAT_CATALINA_JAR}
+        ${JAXRS_API_JAR}
+        ${RESTEASY_JAXRS_JAR}
+        ${PKI_COMMON_JAR} ${PKI_SERVER_JAR} ${TOMCAT_CATALINA_JAR}
     OUTPUT_DIR
         ${CMAKE_CURRENT_BINARY_DIR}/classes
+    DEPENDS
+        pki-server-jar
+)
+
+add_dependencies(java pki-kra-classes)
+
+set(PKI_KRA_JAR ${CMAKE_BINARY_DIR}/dist/pki-kra.jar
+    CACHE INTERNAL "pki-kra.jar"
 )
 
 configure_file(
@@ -31,17 +40,19 @@ configure_file(
 )
 
 jar(pki-kra-jar
-    DEPENDS
-        pki-kra-classes
     CREATE
-        ${CMAKE_BINARY_DIR}/dist/pki-kra.jar
+        ${PKI_KRA_JAR}
     OPTIONS
         m
     PARAMS
         ${CMAKE_CURRENT_BINARY_DIR}/MANIFEST.MF
     INPUT_DIR
         ${CMAKE_CURRENT_BINARY_DIR}/classes
+    DEPENDS
+        pki-kra-classes
 )
+
+add_dependencies(java pki-kra-jar)
 
 # Create links at /usr/share/pki/kra/webapps/kra/admin/console.
 # Create links in /usr/share/pki/kra/webapps/kra/WEB-INF/lib.
@@ -51,27 +62,46 @@ add_custom_target(pki-kra-links ALL
     COMMENT "Creating links for KRA")
 
 add_custom_command(
-    TARGET pki-kra-links
+    TARGET pki-kra-links POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory webapp/admin
-    COMMAND ln -sf ${DATA_INSTALL_DIR}/server/webapps/pki/admin/console ${CMAKE_CURRENT_BINARY_DIR}/webapp/admin
+    COMMAND ln -sf ../../../../../../..${DATA_INSTALL_DIR}/server/webapps/pki/admin/console webapp/admin
     COMMAND ${CMAKE_COMMAND} -E make_directory webapp/lib
-    COMMAND ${CMAKE_COMMAND} -E create_symlink ${SLF4J_API_JAR} webapp/lib/slf4j-api.jar
-    COMMAND ${CMAKE_COMMAND} -E create_symlink ${SLF4J_JDK14_JAR} webapp/lib/slf4j-jdk14.jar
-    COMMAND ln -sf /usr/share/java/pki/pki-certsrv.jar ${CMAKE_CURRENT_BINARY_DIR}/webapp/lib/pki-certsrv.jar
-    COMMAND ln -sf /usr/share/java/pki/pki-cms.jar ${CMAKE_CURRENT_BINARY_DIR}/webapp/lib/pki-cms.jar
-    COMMAND ln -sf /usr/share/java/pki/pki-kra.jar ${CMAKE_CURRENT_BINARY_DIR}/webapp/lib/pki-kra.jar
+    COMMAND ln -sf ../../../../../lib/slf4j-api.jar webapp/lib/slf4j-api.jar
+    COMMAND ln -sf ../../../../../lib/slf4j-jdk14.jar webapp/lib/slf4j-jdk14.jar
+    COMMAND ln -sf ../../../../../../../..${JAVA_JAR_INSTALL_DIR}/pki/pki-server.jar webapp/lib/pki-server.jar
+    COMMAND ln -sf ../../../../../../../..${JAVA_JAR_INSTALL_DIR}/pki/pki-kra.jar webapp/lib/pki-kra.jar
+
 )
 
-install(
-    FILES
-        ${CMAKE_BINARY_DIR}/dist/pki-kra.jar
-    DESTINATION
-        ${JAVA_JAR_INSTALL_DIR}/pki
+if(WITH_APIV1)
+add_custom_command(
+    TARGET pki-kra-links POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory webapp/lib
+    COMMAND ln -sf ../../../../../server/common/lib/resteasy-servlet-initializer.jar webapp/lib/resteasy-servlet-initializer.jar
 )
+endif()
 
-set(PKI_KRA_JAR ${CMAKE_BINARY_DIR}/dist/pki-kra.jar CACHE INTERNAL "pki-kra jar file")
+if(WITH_JAVA)
+    install(
+        FILES
+            ${PKI_KRA_JAR}
+        DESTINATION
+            ${JAVA_JAR_INSTALL_DIR}/pki
+    )
+endif(WITH_JAVA)
 
 # install directories
+install(
+    DIRECTORY
+        bin/
+    DESTINATION
+        ${DATA_INSTALL_DIR}/kra/bin
+    FILE_PERMISSIONS
+        OWNER_EXECUTE OWNER_READ
+        GROUP_EXECUTE GROUP_READ
+        WORLD_EXECUTE WORLD_READ
+)
+
 install(
     DIRECTORY
         database/

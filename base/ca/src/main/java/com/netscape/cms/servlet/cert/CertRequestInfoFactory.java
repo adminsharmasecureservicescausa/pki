@@ -18,18 +18,12 @@
 
 package com.netscape.cms.servlet.cert;
 
-import java.lang.reflect.Method;
 import java.math.BigInteger;
-
-import javax.ws.rs.Path;
-import javax.ws.rs.core.UriBuilder;
-import javax.ws.rs.core.UriInfo;
+import java.util.Date;
 
 import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 
 import com.netscape.certsrv.cert.CertRequestInfo;
-import com.netscape.certsrv.cert.CertRequestResource;
-import com.netscape.certsrv.cert.CertResource;
 import com.netscape.certsrv.dbs.certdb.CertId;
 import com.netscape.certsrv.request.RequestId;
 import com.netscape.certsrv.request.RequestStatus;
@@ -37,7 +31,7 @@ import com.netscape.cmscore.request.Request;
 
 public class CertRequestInfoFactory {
 
-    public static CertRequestInfo create(Request request) throws SecurityException, NoSuchMethodException {
+    public static CertRequestInfo create(Request request) throws SecurityException {
 
         CertRequestInfo info = new CertRequestInfo();
 
@@ -62,49 +56,28 @@ public class CertRequestInfoFactory {
         String error = request.getExtDataInString(Request.ERROR);
         info.setErrorMessage(error);
 
-        if (requestType == null || requestStatus != RequestStatus.COMPLETE)
-            return info;
+        if (requestType != null && requestStatus == RequestStatus.COMPLETE) {
 
-        X509CertImpl impl = request.getExtDataInCert(Request.REQUEST_ISSUED_CERT);
-        if (impl == null && requestType.equals(Request.REVOCATION_REQUEST)) {
-            // revocation request; try and get serial of revoked cert
-            X509CertImpl[] certs =
-                request.getExtDataInCertArray(Request.OLD_CERTS);
-            if (certs != null && certs.length > 0)
-                impl = certs[0];
+            X509CertImpl impl = request.getExtDataInCert(Request.REQUEST_ISSUED_CERT);
+            if (impl == null && requestType.equals(Request.REVOCATION_REQUEST)) {
+                // revocation request; try and get serial of revoked cert
+                X509CertImpl[] certs =
+                    request.getExtDataInCertArray(Request.OLD_CERTS);
+                if (certs != null && certs.length > 0)
+                    impl = certs[0];
+            }
+
+            if (impl != null) {
+                BigInteger serialNo = impl.getSerialNumber();
+                info.setCertId(new CertId(serialNo));
+            }
         }
 
-        if (impl == null)
-            return info;
+        Date creationTime = request.getCreationTime();
+        info.setCreationTime(creationTime);
 
-        BigInteger serialNo = impl.getSerialNumber();
-        info.setCertId(new CertId(serialNo));
-
-        return info;
-    }
-
-    public static CertRequestInfo create(Request request, UriInfo uriInfo) throws SecurityException, NoSuchMethodException {
-
-        CertRequestInfo info = create(request);
-
-        Method getRequestInfo = CertRequestResource.class.getMethod("getRequestInfo", RequestId.class);
-        Path certRequestPath = getRequestInfo.getAnnotation(Path.class);
-
-        UriBuilder reqBuilder = uriInfo.getBaseUriBuilder();
-        reqBuilder.path(certRequestPath.value());
-        info.setRequestURL(reqBuilder.build(info.getRequestID()).toString());
-
-        Method getCert = CertResource.class.getMethod("getCert", CertId.class);
-        Path certPath = getCert.getAnnotation(Path.class);
-
-        UriBuilder certBuilder = uriInfo.getBaseUriBuilder();
-        certBuilder.path(certPath.value());
-
-        CertId certID = info.getCertId();
-        if (certID != null) {
-            BigInteger serialNo = info.getCertId().toBigInteger();
-            info.setCertURL(certBuilder.build(serialNo).toString());
-        }
+        Date modificationTime = request.getModificationTime();
+        info.setModificationTime(modificationTime);
 
         return info;
     }

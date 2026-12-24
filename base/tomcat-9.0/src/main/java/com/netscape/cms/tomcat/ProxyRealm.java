@@ -5,9 +5,10 @@ import java.io.IOException;
 import java.security.Principal;
 import java.security.cert.X509Certificate;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
-import javax.ws.rs.ServiceUnavailableException;
+import javax.security.auth.x500.X500Principal;
 
 import org.apache.catalina.Container;
 import org.apache.catalina.Context;
@@ -16,10 +17,15 @@ import org.apache.catalina.Realm;
 import org.apache.catalina.Wrapper;
 import org.apache.catalina.connector.Request;
 import org.apache.catalina.connector.Response;
+import org.apache.catalina.realm.RealmBase;
 import org.apache.tomcat.util.descriptor.web.SecurityConstraint;
 import org.ietf.jgss.GSSContext;
+import org.mozilla.jss.netscape.security.x509.CertificateChain;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import com.netscape.certsrv.base.ServiceUnavailableException;
+import com.netscape.certsrv.dbs.certdb.CertId;
 
 /**
  * @author Endi S. Dewata
@@ -66,6 +72,12 @@ public class ProxyRealm implements Realm {
         ProxyRealm proxy = proxies.get(contextName);
         if (proxy == null) return;
 
+        if (realm instanceof RealmBase) {
+            // RealmBase instances from Tomcat require Container to be set.
+            // Propagate it from the ProxyRealm to the RealmBase instance.
+            ((RealmBase) realm).setContainer(proxy.getContainer());
+        }
+
         proxy.setRealm(realm);
     }
 
@@ -77,31 +89,73 @@ public class ProxyRealm implements Realm {
                 name,
                 name);
 
-        logger.error(message);
+        logger.error("ProxyRealm: " + message);
         throw new ServiceUnavailableException(message);
     }
     @Override
     public Principal authenticate(String username) {
         validateRealm();
-        logger.info("Authenticating user " + username + ".");
-        return realm.authenticate(username);
+        logger.info("ProxyRealm: Authenticating user " + username);
+        try {
+            Principal principal = realm.authenticate(username);
+            logger.info("ProxyRealm: Principal: " + principal);
+            return principal;
+        } catch (Exception e) {
+            logger.error("ProxyRealm: Unable to authenticate " + username + ": " + e.getMessage(), e);
+            throw e;
+        }
     }
 
     @Override
     public Principal authenticate(String username, String password) {
         validateRealm();
-        logger.info("Authenticating user " + username + " with password.");
-        return realm.authenticate(username, password);
+        logger.info("ProxyRealm: Authenticating user " + username + " with password");
+        try {
+            Principal principal = realm.authenticate(username, password);
+            logger.info("ProxyRealm: Principal: " + principal);
+            return principal;
+        } catch (Exception e) {
+            logger.error("ProxyRealm: Unable to authenticate " + username + " with password: " + e.getMessage(), e);
+            throw e;
+        }
     }
 
     @Override
-    public Principal authenticate(X509Certificate certs[]) {
+    public Principal authenticate(X509Certificate[] certs) {
         validateRealm();
-        logger.info("Authenticating certificate chain:");
+
+        logger.info("ProxyRealm: Authenticating certificate chain:");
         for (X509Certificate cert : certs) {
-            logger.info("- " + cert.getSubjectDN());
+            logger.info("ProxyRealm: - Serial Number: " + new CertId(cert.getSerialNumber()).toHexString());
+            logger.info("ProxyRealm:   Subject DN: " + cert.getSubjectX500Principal());
         }
-        return realm.authenticate(certs);
+
+        X500Principal subjectDN;
+
+        try {
+            CertificateChain chain = new CertificateChain(certs);
+            chain.sort();
+
+            List<X509Certificate> sortedCerts = chain.getCertificates();
+            int size = sortedCerts.size();
+
+            X509Certificate userCert = sortedCerts.get(size - 1);
+            subjectDN = userCert.getSubjectX500Principal();
+            logger.info("ProxyRealm: Authenticating cert " + subjectDN);
+
+        } catch (Exception e) {
+            logger.error("ProxyRealm: Unable to sort certificates: " + e.getMessage(), e);
+            throw new RuntimeException("Unable to sort certificates: " + e.getMessage(), e);
+        }
+
+        try {
+            Principal principal = realm.authenticate(certs);
+            logger.info("ProxyRealm: Principal: " + principal);
+            return principal;
+        } catch (Exception e) {
+            logger.error("ProxyRealm: Unable to authenticate " + subjectDN + ": " + e.getMessage(), e);
+            throw e;
+        }
     }
 
     @Override
@@ -116,15 +170,29 @@ public class ProxyRealm implements Realm {
             String md5a2
     ) {
         validateRealm();
-        logger.info("Authenticating user " + username + " for realm "+ realmName + ".");
-        return realm.authenticate(username, digest, nonce, nc, cnonce, qop, realmName, md5a2);
-    }
+        logger.info("ProxyRealm: Authenticating user " + username + " for realm "+ realmName);
+        try {
+            Principal principal = realm.authenticate(username, digest, nonce, nc, cnonce, qop, realmName, md5a2);
+            logger.info("ProxyRealm: Principal: " + principal);
+            return principal;
+        } catch (Exception e) {
+            logger.error("ProxyRealm: Unable to authenticate " + username + " for realm " + realmName + ": " + e.getMessage(), e);
+            throw e;
+        }
+}
 
     @Override
     public Principal authenticate(GSSContext gssContext, boolean storeCreds) {
         validateRealm();
-        logger.info("Authenticating GSS context " + gssContext + ".");
-        return realm.authenticate(gssContext, storeCreds);
+        logger.info("ProxyRealm: Authenticating GSS context " + gssContext);
+        try {
+            Principal principal = realm.authenticate(gssContext, storeCreds);
+            logger.info("ProxyRealm: Principal: " + principal);
+            return principal;
+        } catch (Exception e) {
+            logger.error("ProxyRealm: Unable to authenticate " + gssContext + ": " + e.getMessage(), e);
+            throw e;
+        }
     }
 
     @Override

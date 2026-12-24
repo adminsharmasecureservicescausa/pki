@@ -21,9 +21,8 @@ import java.util.Date;
 import java.util.Vector;
 
 import org.dogtagpki.legacy.policy.EPolicyException;
-import org.dogtagpki.legacy.policy.IPolicyProcessor;
-import org.dogtagpki.legacy.policy.IRenewalPolicy;
-import org.dogtagpki.legacy.server.policy.APolicyRule;
+import org.dogtagpki.legacy.policy.PolicyProcessor;
+import org.dogtagpki.legacy.policy.RenewalPolicy;
 import org.mozilla.jss.netscape.security.util.Cert;
 import org.mozilla.jss.netscape.security.util.Utils;
 import org.mozilla.jss.netscape.security.x509.CertificateValidity;
@@ -57,8 +56,7 @@ import com.netscape.cmscore.request.Request;
  *
  * @version $Revision$, $Date$
  */
-public class RenewalValidityConstraints extends APolicyRule
-        implements IRenewalPolicy, IExtendedPluginInfo {
+public class RenewalValidityConstraints extends RenewalPolicy implements IExtendedPluginInfo {
     private long mMinValidity;
     private long mMaxValidity;
     private long mRenewalInterval;
@@ -120,7 +118,7 @@ public class RenewalValidityConstraints extends APolicyRule
      * @param config The config store reference
      */
     @Override
-    public void init(IPolicyProcessor owner, ConfigStore config) throws EPolicyException {
+    public void init(PolicyProcessor owner, ConfigStore config) throws EPolicyException {
 
         // Get min and max validity in days and onfigure them.
         try {
@@ -213,16 +211,16 @@ public class RenewalValidityConstraints extends APolicyRule
                 return PolicyResult.REJECTED;
             }
 
+            logger.info("RenewalValidityConstraints: Checking cert validity");
             // Else check if the renewal interval is okay and then
             // set the validity.
             for (int i = 0; i < certInfo.length; i++) {
-                X509CertInfo oldCertInfo = (X509CertInfo)
-                        currentCerts[i].get(X509CertImpl.NAME +
-                                "." + X509CertImpl.INFO);
-                CertificateValidity oldValidity = (CertificateValidity)
-                        oldCertInfo.get(X509CertInfo.VALIDITY);
-                Date notAfter = (Date)
-                        oldValidity.get(CertificateValidity.NOT_AFTER);
+                X509CertInfo oldCertInfo = (X509CertInfo) currentCerts[i].get(X509CertImpl.NAME + "." + X509CertImpl.INFO);
+                logger.info("RenewalValidityConstraints: - " + oldCertInfo.getSubjectObj());
+
+                CertificateValidity oldValidity = (CertificateValidity) oldCertInfo.get(X509CertInfo.VALIDITY);
+                Date notAfter = (Date) oldValidity.get(CertificateValidity.NOT_AFTER);
+                logger.info("RenewalValidityConstraints:   - not after: " + notAfter);
 
                 // Is the Certificate still valid?
                 Date now = new Date();
@@ -249,8 +247,7 @@ public class RenewalValidityConstraints extends APolicyRule
 
                 // Else compute new  validity.
                 Date renewedNotBef = notAfter;
-                Date renewedNotAfter = new Date(notAfter.getTime() +
-                        mMaxValidity);
+                Date renewedNotAfter = new Date(notAfter.getTime() + mMaxValidity);
 
                 // If the new notAfter is within renewal interval days from
                 // today or already expired, set the notBefore to today.
@@ -261,6 +258,10 @@ public class RenewalValidityConstraints extends APolicyRule
                     renewedNotAfter = new Date(now.getTime() +
                                 mMaxValidity);
                 }
+
+                logger.info("RenewalValidityConstraints:   - new not before: " + renewedNotBef);
+                logger.info("RenewalValidityConstraints:   - new not after: " + renewedNotAfter);
+
                 CertificateValidity newValidity =
                         new CertificateValidity(renewedNotBef, renewedNotAfter);
 

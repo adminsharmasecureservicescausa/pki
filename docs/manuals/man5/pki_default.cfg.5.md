@@ -140,23 +140,23 @@ The different system certificates are:
 
 Each system certificate can be customized using the parameters below:
 
-**pki\_&lt;tag&gt;\_key\_type**, **pki\_&lt;type&gt;\_key\_size**, **pki\_&lt;tag&gt;\_key\_algorithm**  
+**`pki_<tag>_key_type`**, **`pki_<type>_key_size`**, **`pki_<tag>_key_algorithm`**  
 Characteristics of the private key.
 See the [Red Hat Certificate System documentation](https://access.redhat.com/knowledge/docs/Red_Hat_Certificate_System) for possible options.
 The defaults are RSA for the type, 2048 bits for the key size, and SHA256withRSA for the algorithm.
 
-**pki_&lt;tag&gt;_signing_algorithm**  
+**`pki_<tag>_signing_algorithm`**  
 For signing certificates, the algorithm used for signing.
 Defaults to SHA256withRSA.
 
-**pki_&lt;tag&gt;_token**  
+**`pki_<tag>_token`**  
 Location where the certificate and private key are stored.
 Defaults to the internal software NSS token database.
 
-**pki_&lt;tag&gt;_nickname**  
+**`pki_<tag>_nickname`**  
 Nickname for the certificate in the token database.
 
-**pki_&lt;tag&gt;_subject_dn**  
+**`pki_<tag>_subject_dn`**  
 Subject DN for the certificate.
 The subject DN for the SSL Server certificate must include CN=*hostname*.
 
@@ -165,7 +165,7 @@ All system certs can be configured to request the PSS variant of rsa signing alg
 **pki_use_pss_rsa_signing_algorithm**
 
 Set this to True if algs such as SHA256withRSA/PSS for each subsystem signing algorithm is desired. The default is false.
-If set only, this setting will cause all other signing algorithm values to be promoted to <alg>/PSS.
+If set only, this setting will cause all other signing algorithm values to be promoted to `<alg>`/PSS.
 
 Ex: (SHA256withRSA/PSS)
 
@@ -224,7 +224,7 @@ For a CA, this defaults to **ca_admin_cert.p12** in the **pki_client_dir** direc
 
 **pki_backup_keys**, **pki_backup_file**, **pki_backup_password**  
 Set **pki_backup_keys** to True to back up the subsystem certificates and keys to a PKCS #12 file
-specified in **pki_backup_file** (default is /etc/pki/*instance_name*/alias/*subsystem*_backup_keys.p12).
+specified in **pki_backup_file** (default is /var/lib/pki/*instance_name*/conf/alias/*subsystem*_backup_keys.p12).
 **pki_backup_password** is the password of the PKCS#12 file.
 
 **Important:**
@@ -253,8 +253,15 @@ Defaults to True.
 
 ### INTERNAL DATABASE PARAMETERS
 
+**pki_ds_url**  
+URL for the internal database.
+For plain LDAP connection use `ldap://<hostname>:<port>`.
+For secure LDAP connection use `ldaps://<hostname>:<port>`.
+Defaults to ldap://localhost:389.
+
 **pki_ds_hostname**, **pki_ds_ldap_port**, **pki_ds_ldaps_port**  
 Hostname and ports for the internal database.  Defaults to localhost, 389, and 636, respectively.
+**NOTE** Deprecated in favor of **pki_ds_url**.
 
 **pki_ds_bind_dn**, **pki_ds_password**  
 Credentials to connect to the database during installation.
@@ -267,6 +274,7 @@ See the documentation for details.
 Sets whether to require connections to the Directory Server using LDAPS.
 This requires SSL to be set up on the Directory Server first.
 Defaults to false.
+**NOTE** Deprecated in favor of **pki_ds_url**.
 
 **pki_ds_secure_connection_ca_nickname**  
 Once a Directory Server CA certificate has been imported into the PKI security databases (see **pki_ds_secure_connection_ca_pem_file**),
@@ -335,7 +343,7 @@ To manually enable this behavior, obtain superuser privileges, and execute '**sy
 to manually disable this behavior, execute '**systemctl disable pki-tomcatd.target**'.
 
 **pki_security_manager**  
-Enables the Java security manager policies provided by the JDK to be used with the instance.  Defaults to True.
+Enables the Java security manager policies provided by the JDK to be used with the instance.  Defaults to False.
 
 ### SECURITY DOMAIN PARAMETERS
 
@@ -383,13 +391,6 @@ as part of the subsystem configuration.
 In this case, it is expected that the top level suffix already exists, and that the data has already been replicated.
 This option is useful if you want to use other tools to create and manage your replication topology,
 or if the baseDN is already replicated as part of a top-level suffix.
-
-**pki_clone_reindex_data**  
-Defaults to False.
-This parameter is only relevant when **pki_clone_setup_replication** is set to False.
-In this case, it is expected that the database has been prepared and replicated as noted above.
-Part of that preparation could involve adding indexes and indexing the data.
-If you would like the Dogtag installer to add the indexes and reindex the data instead, set **pki_clone_reindex_data** to True.
 
 **pki_clone_replication_master_port**, **pki_clone_replication_clone_port**  
 Ports on which replication occurs.
@@ -525,7 +526,7 @@ Defaults to False.
 **pki_cert_chain_path**  
 Required for the second step of a stand-alone PKI process.
 This is the location of the file containing the external CA signing certificate (as issued by the external CA).
-Defaults to '%(pki_instance_configuration_path)s/external_ca.cert'.
+Defaults to /var/lib/pki/*instance_name*/conf/external_ca.cert.
 
 **pki_ca_signing_cert_path**  
 Required for the second step of a stand-alone PKI process.
@@ -572,15 +573,24 @@ Specifies to use ephemeral requests for archivals and retrievals.  Defaults to F
 **pki_authdb_basedn**  
 Specifies the base DN of TPS authentication database.
 
+**pki_authdb_url**  
+URL of TPS authentication database.
+For plain LDAP connection use `ldap://<hostname>:<port>`.
+For secure LDAP connection use `ldaps://<hostname>:<port>`.
+Defaults to ldap://localhost:389.
+
 **pki_authdb_hostname**  
 Specifies the hostname of TPS authentication database. Defaults to localhost.
+**NOTE** Deprecated in favor of **pki_authdb_url**.
 
 **pki_authdb_port**  
 Specifies the port number of TPS authentication database. Defaults to 389.
+**NOTE** Deprecated in favor of **pki_authdb_url**.
 
 **pki_authdb_secure_conn**  
 Specifies whether to use a secure connection to TPS authentication database.
 Defaults to False.
+**NOTE** Deprecated in favor of **pki_authdb_url**.
 
 **pki_enable_server_side_keygen**  
 Specifies whether to enable server-side key generation. Defaults to False.
@@ -605,7 +615,7 @@ Defaults to the instance in which the TPS is running.
 
 ## AUTHORS
 
-Ade Lee &lt;alee@redhat.com&gt;.
+Ade Lee `<alee@redhat.com>`.
 
 ## COPYRIGHT
 

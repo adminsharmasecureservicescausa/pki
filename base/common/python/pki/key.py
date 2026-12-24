@@ -23,15 +23,15 @@
 Module containing the Python client classes for the KeyClient and
 KeyRequestClient REST API on a DRM
 """
-from __future__ import absolute_import
-from __future__ import print_function
+
 import base64
 import json
+import inspect
+import logging
 import os
 import warnings
 
-from six import iteritems
-from six.moves.urllib.parse import quote  # pylint: disable=F0401,E0611
+from urllib.parse import quote  # pylint: disable=F0401,E0611
 
 import pki
 import pki.crypto
@@ -39,10 +39,12 @@ import pki.encoder as encoder
 from pki.info import Version
 import pki.util
 
+logger = logging.getLogger(__name__)
+
 
 # should be moved to request.py
 # pylint: disable=R0903
-class RequestId(object):
+class RequestId:
     """
     Class representing a Request ID
     """
@@ -53,7 +55,7 @@ class RequestId(object):
 
 
 # pylint: disable=R0903
-class KeyData(object):
+class KeyData:
     """
     This is the object that contains the encoded wrapped secret
     when that secret is retrieved. It is used by the DRM
@@ -86,7 +88,7 @@ class KeyData(object):
     def from_json(cls, attr_list):
         """ Return a KeyData object from a JSON dict """
         key_data = cls()
-        for k, v in iteritems(attr_list):
+        for k, v in attr_list.items():
             if k in KeyData.json_attribute_names:
                 setattr(key_data, KeyData.json_attribute_names[k], v)
             else:
@@ -94,7 +96,7 @@ class KeyData(object):
         return key_data
 
 
-class Key(object):
+class Key:
     """
     An instance of this class stores the decoded encrypted secret
     present in the KeyData object passed in the constructor.
@@ -124,7 +126,7 @@ class Key(object):
         self.data = None
 
 
-class KeyInfo(object):
+class KeyInfo:
     """
     This is the object that contains information stored
     in the database record for an archived secret.  It does not
@@ -152,7 +154,7 @@ class KeyInfo(object):
     def from_json(cls, attr_list):
         """ Return KeyInfo from JSON dict """
         key_info = cls()
-        for k, v in iteritems(attr_list):
+        for k, v in attr_list.items():
             if k in KeyInfo.json_attribute_names:
                 setattr(key_info, KeyInfo.json_attribute_names[k], v)
             else:
@@ -170,7 +172,7 @@ class KeyInfo(object):
 
 
 # pylint: disable=R0903
-class KeyInfoCollection(object):
+class KeyInfoCollection:
     """
     This class represents data returned when searching the DRM archived
     secrets.  Essentially, its a list of KeyInfo objects.
@@ -194,7 +196,7 @@ class KeyInfoCollection(object):
         return ret
 
 
-class KeyRequestInfo(object):
+class KeyRequestInfo:
     """
     This class represents data about key requests (archival, recovery,
     key generation etc.) in the DRM.
@@ -218,7 +220,7 @@ class KeyRequestInfo(object):
     def from_json(cls, attr_list):
         """ Return a KeyRequestInfo object from a JSON dict. """
         key_request_info = cls()
-        for k, v in iteritems(attr_list):
+        for k, v in attr_list.items():
             if k in KeyRequestInfo.json_attribute_names:
                 setattr(key_request_info,
                         KeyRequestInfo.json_attribute_names[k], v)
@@ -243,7 +245,7 @@ class KeyRequestInfo(object):
 
 
 # pylint: disable=R0903
-class KeyRequestInfoCollection(object):
+class KeyRequestInfoCollection:
     """
     This class represents the data returned when searching the key
     requests in the DRM.  Essentially, its a list of KeyRequestInfo
@@ -270,7 +272,7 @@ class KeyRequestInfoCollection(object):
         return ret
 
 
-class KeyRequestResponse(object):
+class KeyRequestResponse:
     """
     This class is returned when an archival, recovery or key generation
     request is created.  It includes a KeyRequestInfo object with
@@ -457,7 +459,7 @@ class AsymKeyGenerationRequest(pki.ResourceMessage):
             self.add_attribute("realm", realm)
 
 
-class KeyClient(object):
+class KeyClient:
     """
     Class that encapsulates and mirrors the functions in the KeyResource
     and KeyRequestResource Java classes in the DRM REST API.
@@ -481,51 +483,47 @@ class KeyClient(object):
     RSA_ALGORITHM = "RSA"
     DSA_ALGORITHM = "DSA"
 
-    def __init__(self, connection, crypto, transport_cert_nick=None,
-                 info_client=None):
+    def __init__(
+            self,
+            parent,
+            crypto=None,
+            info_client=None):
         """ Constructor """
 
-        self.connection = connection
+        if isinstance(parent, pki.client.PKIConnection):
 
-        self.key_url = '/rest/agent/keys'
-        self.key_requests_url = '/rest/agent/keyrequests'
+            logger.warning(
+                '%s:%s: The PKIConnection parameter in KeyClient.__init__() has been deprecated. '
+                'Provide SubsystemClient instead.',
+                inspect.stack()[1].filename, inspect.stack()[1].lineno)
 
-        if connection.subsystem is None:
-            self.key_url = '/kra' + self.key_url
-            self.key_requests_url = '/kra' + self.key_requests_url
+            self.kra_client = None
+            self.pki_client = None
+            self.connection = parent
+
+        else:
+            self.kra_client = parent
+            self.pki_client = self.kra_client.parent
+            self.connection = self.pki_client.connection
 
         self.headers = {'Content-type': 'application/json',
                         'Accept': 'application/json'}
 
         self.crypto = crypto
 
-        if transport_cert_nick is not None:
-            self.crypto.initialize()
-            self.transport_cert = crypto.get_cert(transport_cert_nick)
-        else:
-            self.transport_cert = None
-
         self.info_client = info_client
         self.encrypt_alg_oid = None
         self.wrap_name = None
-        self.set_crypto_algorithms()
 
-    def set_transport_cert(self, transport_cert_nick):
-        """ Set the transport certificate for crypto operations """
-        if transport_cert_nick is None:
-            raise TypeError(
-                "Transport certificate nickname must be specified.")
-        self.transport_cert = self.crypto.get_cert(transport_cert_nick)
+        if crypto:
+            self.set_crypto_algorithms()
 
     @pki.handle_exceptions()
     def set_crypto_algorithms(self):
         server_keyset = self.get_server_keyset()
         client_keyset = self.get_client_keyset()
-        crypto_keyset = self.crypto.get_supported_algorithm_keyset()
+        crypto_keyset = 1  # default to AES_128_CBC
         keyset_id = min([server_keyset, client_keyset, crypto_keyset])
-
-        # set keyset in crypto provider
-        self.crypto.set_algorithm_keyset(keyset_id)
 
         # set keyset related constants needed in KeyClient
         if keyset_id == 0:
@@ -569,12 +567,28 @@ class KeyClient(object):
             See KRAClient.list_keys for the valid values of status.
             Returns a KeyInfoCollection object.
         """
+
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/%s/agent/keys' % api_path
+
+        if not self.connection.subsystem:
+            path = '/kra' + path
+
+        logger.info('Getting KRA keys from %s', path)
+
         query_params = {'clientKeyID': client_key_id, 'status': status,
                         'maxResults': max_results, 'maxTime': max_time,
                         'start': start, 'size': size, 'realm': realm}
-        response = self.connection.get(self.key_url, self.headers,
+        response = self.connection.get(path, self.headers,
                                        params=query_params)
-        return KeyInfoCollection.from_json(response.json())
+        json_response = response.json()
+        logger.debug('Response:\n%s', json.dumps(json_response, indent=4))
+
+        return KeyInfoCollection.from_json(json_response)
 
     @pki.handle_exceptions()
     def list_requests(self, request_state=None, request_type=None,
@@ -586,15 +600,32 @@ class KeyClient(object):
             See KRAClient.list_requests for the valid values of request_state
             and request_type.  Returns a KeyRequestInfoCollection object.
         """
+
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/%s/agent/keyrequests' % api_path
+
+        if not self.connection.subsystem:
+            path = '/kra' + path
+
+        logger.info('Getting KRA key requests from %s', path)
+
         query_params = {'requestState': request_state,
                         'requestType': request_type,
                         'clientKeyID': client_key_id, 'start': start,
                         'pageSize': page_size,
                         'maxResults': max_results, 'maxTime': max_time,
                         'realm': realm}
-        response = self.connection.get(self.key_requests_url, self.headers,
+        response = self.connection.get(path, self.headers,
                                        params=query_params)
-        return KeyRequestInfoCollection.from_json(response.json())
+
+        json_response = response.json()
+        logger.debug('Response:\n%s', json.dumps(json_response, indent=4))
+
+        return KeyRequestInfoCollection.from_json(json_response)
 
     @pki.handle_exceptions()
     def get_request_info(self, request_id):
@@ -602,9 +633,22 @@ class KeyClient(object):
         if request_id is None:
             raise TypeError("Request ID must be specified")
 
-        url = self.key_requests_url + '/' + request_id
-        response = self.connection.get(url, self.headers)
-        return KeyRequestInfo.from_json(response.json())
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/{}/agent/keyrequests/{}'.format(api_path, request_id)
+
+        if not self.connection.subsystem:
+            path = '/kra' + path
+
+        response = self.connection.get(path, self.headers)
+
+        json_response = response.json()
+        logger.debug('Response:\n%s', json.dumps(json_response, indent=4))
+
+        return KeyRequestInfo.from_json(json_response)
 
     @pki.handle_exceptions()
     def get_key_info(self, key_id):
@@ -612,9 +656,22 @@ class KeyClient(object):
         if key_id is None:
             raise TypeError("Key ID must be specified")
 
-        url = self.key_url + '/' + key_id
-        response = self.connection.get(url, headers=self.headers)
-        return KeyInfo.from_json(response.json())
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/{}/agent/keys/{}'.format(api_path, key_id)
+
+        if not self.connection.subsystem:
+            path = '/kra' + path
+
+        response = self.connection.get(path, headers=self.headers)
+
+        json_response = response.json()
+        logger.debug('Response:\n%s', json.dumps(json_response, indent=4))
+
+        return KeyInfo.from_json(json_response)
 
     @pki.handle_exceptions()
     def get_active_key_info(self, client_key_id):
@@ -622,9 +679,22 @@ class KeyClient(object):
         if client_key_id is None:
             raise TypeError("Client Key ID must be specified")
 
-        url = self.key_url + '/active/' + quote(client_key_id)
-        response = self.connection.get(url, headers=self.headers)
-        return KeyInfo.from_json(response.json())
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/{}/agent/keys/active/{}'.format(api_path, quote(client_key_id))
+
+        if not self.connection.subsystem:
+            path = '/kra' + path
+
+        response = self.connection.get(path, headers=self.headers)
+
+        json_response = response.json()
+        logger.debug('Response:\n%s', json.dumps(json_response, indent=4))
+
+        return KeyInfo.from_json(json_response)
 
     @pki.handle_exceptions()
     def modify_key_status(self, key_id, status):
@@ -632,9 +702,18 @@ class KeyClient(object):
         if (key_id is None) or (status is None):
             raise TypeError("Key ID and status must be specified")
 
-        url = self.key_url + '/' + key_id
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/{}/agent/keys/{}'.format(api_path, key_id)
+
+        if not self.connection.subsystem:
+            path = '/kra' + path
+
         params = {'status': status}
-        self.connection.post(url, None, headers=self.headers, params=params)
+        self.connection.post(path, None, headers=self.headers, params=params)
 
     @pki.handle_exceptions()
     def approve_request(self, request_id):
@@ -642,8 +721,17 @@ class KeyClient(object):
         if request_id is None:
             raise TypeError("Request ID must be specified")
 
-        url = self.key_requests_url + '/' + request_id + '/approve'
-        self.connection.post(url, None, self.headers)
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/{}/agent/keyrequests/{}/approve'.format(api_path, request_id)
+
+        if not self.connection.subsystem:
+            path = '/kra' + path
+
+        self.connection.post(path, None, self.headers)
 
     @pki.handle_exceptions()
     def reject_request(self, request_id):
@@ -651,8 +739,17 @@ class KeyClient(object):
         if request_id is None:
             raise TypeError("Request ID must be specified")
 
-        url = self.key_requests_url + '/' + request_id + '/reject'
-        self.connection.post(url, None, self.headers)
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/{}/agent/keyrequests/{}/reject'.format(api_path, request_id)
+
+        if not self.connection.subsystem:
+            path = '/kra' + path
+
+        self.connection.post(path, None, self.headers)
 
     @pki.handle_exceptions()
     def cancel_request(self, request_id):
@@ -660,8 +757,17 @@ class KeyClient(object):
         if request_id is None:
             raise TypeError("Request ID must be specified")
 
-        url = self.key_requests_url + '/' + request_id + '/cancel'
-        self.connection.post(url, None, self.headers)
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/{}/agent/keyrequests/{}/cancel'.format(api_path, request_id)
+
+        if not self.connection.subsystem:
+            path = '/kra' + path
+
+        self.connection.post(path, None, self.headers)
 
     @pki.handle_exceptions()
     def submit_request(self, request):
@@ -677,11 +783,24 @@ class KeyClient(object):
         if request is None:
             raise TypeError("Request must be specified")
 
-        url = self.key_requests_url
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/%s/agent/keyrequests' % api_path
+
+        if not self.connection.subsystem:
+            path = '/kra' + path
+
         key_request = json.dumps(request, cls=encoder.CustomTypeEncoder,
                                  sort_keys=True)
-        response = self.connection.post(url, key_request, self.headers)
-        return KeyRequestResponse.from_json(response.json())
+        response = self.connection.post(path, key_request, self.headers)
+
+        json_response = response.json()
+        logger.debug('Response:\n%s', json.dumps(json_response, indent=4))
+
+        return KeyRequestResponse.from_json(json_response)
 
     @pki.handle_exceptions()
     def generate_symmetric_key(self, client_key_id, algorithm=None, size=None,
@@ -773,65 +892,6 @@ class KeyClient(object):
         return self.submit_request(request)
 
     @pki.handle_exceptions()
-    def archive_key(self, client_key_id, data_type, private_data,
-                    key_algorithm=None, key_size=None, realm=None):
-        """ Archive a secret (symmetric key or passphrase) on the DRM.
-
-            Requires a user-supplied client ID.  There can be only one active
-            key with a specified client ID.  If a record for a duplicate active
-            key exists, a BadRequestException is thrown.
-
-            data_type can be one of the following:
-                KeyClient.SYMMETRIC_KEY_TYPE,
-                KeyClient.ASYMMETRIC_KEY_TYPE,
-                KeyClient.PASS_PHRASE_TYPE
-
-            key_algorithm and key_size are applicable to symmetric keys only.
-            If a symmetric key is being archived, these parameters are required.
-
-            private_data is the raw secret to be archived.
-            It will be wrapped and sent to the DRM.
-
-            The function returns a KeyRequestResponse object containing a
-            KeyRequestInfo object with details about the archival request and
-            key archived.
-        """
-        if (client_key_id is None) or (data_type is None):
-            raise TypeError("Client Key ID and data type must be specified")
-
-        if data_type == KeyClient.SYMMETRIC_KEY_TYPE:
-            if (key_algorithm is None) or (key_size is None):
-                raise TypeError(
-                    "For symmetric keys, key algorithm and key_size must "
-                    "be specified")
-
-        if private_data is None:
-            raise TypeError("No data provided to be archived")
-
-        nonce_iv = self.crypto.generate_nonce_iv()
-        session_key = self.crypto.generate_session_key()
-
-        wrapped_session_key = self.crypto.asymmetric_wrap(
-            session_key,
-            self.transport_cert)
-
-        encrypted_data = self.crypto.symmetric_wrap(
-            private_data,
-            session_key,
-            nonce_iv=nonce_iv)
-
-        return self.archive_encrypted_data(
-            client_key_id,
-            data_type,
-            encrypted_data,
-            wrapped_session_key,
-            algorithm_oid=self.encrypt_alg_oid,
-            nonce_iv=nonce_iv,
-            key_algorithm=key_algorithm,
-            key_size=key_size,
-            realm=realm)
-
-    @pki.handle_exceptions()
     def archive_encrypted_data(self,
                                client_key_id,
                                data_type,
@@ -845,8 +905,17 @@ class KeyClient(object):
         """
         Archive a secret (symmetric key or passphrase) on the DRM.
 
-        Refer to archive_key() comments for a description of client_key_id,
-        data_type, key_algorithm and key_size.
+        Requires a user-supplied client ID.  There can be only one active
+        key with a specified client ID.  If a record for a duplicate active
+        key exists, a BadRequestException is thrown.
+
+        data_type can be one of the following:
+            KeyClient.SYMMETRIC_KEY_TYPE,
+            KeyClient.ASYMMETRIC_KEY_TYPE,
+            KeyClient.PASS_PHRASE_TYPE
+
+        key_algorithm and key_size are applicable to symmetric keys only.
+        If a symmetric key is being archived, these parameters are required.
 
         The following parameters are also required:
             - encrypted_data - which is the data encrypted by a
@@ -911,8 +980,17 @@ class KeyClient(object):
                             key_algorithm=None, key_size=None, realm=None):
         """ Archive a secret (symmetric key or passphrase) on the DRM.
 
-            Refer to archive_key() comments for a description of client_key_id,
-            data_type, key_algorithm and key_size.
+            Requires a user-supplied client ID.  There can be only one active
+            key with a specified client ID.  If a record for a duplicate active
+            key exists, a BadRequestException is thrown.
+
+            data_type can be one of the following:
+                KeyClient.SYMMETRIC_KEY_TYPE,
+                KeyClient.ASYMMETRIC_KEY_TYPE,
+                KeyClient.PASS_PHRASE_TYPE
+
+            key_algorithm and key_size are applicable to symmetric keys only.
+            If a symmetric key is being archived, these parameters are required.
 
             pki_archive_options is the data to be archived wrapped in a
             PKIArchiveOptions structure,
@@ -984,16 +1062,34 @@ class KeyClient(object):
         if data is None:
             raise TypeError("Key Recovery Request must be specified")
 
-        url = self.key_url + '/retrieve'
+        if self.pki_client:
+            api_path = self.pki_client.get_api_path()
+        else:
+            api_path = 'v2'
+
+        path = '/%s/agent/keys/retrieve' % api_path
+
+        if not self.connection.subsystem:
+            path = '/kra' + path
+
         key_request = json.dumps(data, cls=encoder.CustomTypeEncoder,
                                  sort_keys=True)
-        response = self.connection.post(url, key_request, self.headers)
-        key_data = KeyData.from_json(response.json())
+        response = self.connection.post(path, key_request, self.headers)
+
+        json_response = response.json()
+        logger.debug('Response:\n%s', json.dumps(json_response, indent=4))
+
+        key_data = KeyData.from_json(json_response)
         return Key(key_data)
 
     @pki.handle_exceptions()
-    def retrieve_key(self, key_id=None, trans_wrapped_session_key=None,
-                     request_id=None):
+    def retrieve_key(
+            self,
+            key_id=None,
+            trans_wrapped_session_key=None,
+            request_id=None,
+            encrypt_alg_oid=None,
+            wrap_name=None):
         """ Retrieve a secret (passphrase or symmetric key) from the DRM.
 
         This method will retrieve a key from the KRA given the key_id or
@@ -1021,12 +1117,7 @@ class KeyClient(object):
         being sent to the DRM.  The parameter trans_wrapped_session_key refers
         to this wrapped session key.
 
-        If the trans_wrapped_session_key is not provided by caller, the method
-        will call CryptoProvider methods to generate and wrap the session key.
-        The function will return the KeyData object with a private_data
-        attribute which stores the unwrapped key information.
-
-        If the trans_wrapped_session_key is provided by the caller, the method
+        The trans_wrapped_session_key must be provided by the caller. The method
         will simply pass the data to the KRA, and will return the secret
         wrapped in the session key.  The secret will still need to be unwrapped
         by the caller.  The function will return the KeyData object, where the
@@ -1039,60 +1130,25 @@ class KeyClient(object):
         elif key_id is None:
             raise TypeError("Either request_id or Key ID must be specified")
 
-        key_provided = (trans_wrapped_session_key is not None)
-        session_key = None
-        if trans_wrapped_session_key is None:
-            session_key = self.crypto.generate_session_key()
-            trans_wrapped_session_key = self.crypto.asymmetric_wrap(
-                session_key,
-                self.transport_cert)
+        if not trans_wrapped_session_key:
+            raise TypeError('trans_wrapped_session_key must be specified')
+
+        if not encrypt_alg_oid:
+            encrypt_alg_oid = self.encrypt_alg_oid
+
+        if not wrap_name:
+            wrap_name = self.wrap_name
 
         request = KeyRecoveryRequest(
             key_id=key_id,
             request_id=request_id,
             trans_wrapped_session_key=base64.b64encode(
                 trans_wrapped_session_key).decode('ascii'),
-            payload_encryption_oid=self.encrypt_alg_oid,
-            payload_wrapping_name=self.wrap_name
+            payload_encryption_oid=encrypt_alg_oid,
+            payload_wrapping_name=wrap_name
         )
 
-        key = self.retrieve_key_data(request)
-        if not key_provided and key.encrypted_data is not None:
-            self.process_returned_key(key, session_key)
-        return key
-
-    @pki.handle_exceptions()
-    def process_returned_key(self, key, session_key):
-        """
-        Decrypt the returned key and place in key.data
-
-        The data will either by encrypted using an encryption algorithm -
-        in which case, the key data will contain an encryption algorithm OID,
-        or it will be key wrapped - in which case, the key data will contain
-        a key wrap mechanism name.
-
-        Only one of these should be present.  If we are talking to an older
-        server, and none is present, we will assume encryption.
-        """
-        if key.wrap_algorithm is not None:
-            if key.encrypt_algorithm_oid is not None:
-                raise ValueError(
-                    "Both encryptOID and wrapping name have been set " +
-                    "in server response"
-                )
-            # do key unwrapping here
-            key.data = self.crypto.key_unwrap(
-                key.wrap_algorithm,
-                key.encrypted_data,
-                session_key,
-                key.nonce_data)
-            return
-
-        # do decryption
-        key.data = self.crypto.symmetric_unwrap(
-            key.encrypted_data,
-            session_key,
-            nonce_iv=key.nonce_data)
+        return self.retrieve_key_data(request)
 
     @pki.handle_exceptions()
     def retrieve_key_by_passphrase(self, key_id=None, request_id=None,

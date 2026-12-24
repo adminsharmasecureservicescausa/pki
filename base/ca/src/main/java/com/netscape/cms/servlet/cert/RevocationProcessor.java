@@ -38,7 +38,6 @@ import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.base.BadRequestException;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.EPropertyNotFound;
 import com.netscape.certsrv.base.UnauthorizedException;
 import com.netscape.certsrv.dbs.certdb.CertId;
 import com.netscape.certsrv.logging.AuditFormat;
@@ -51,6 +50,7 @@ import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.dbs.CertRecord;
 import com.netscape.cmscore.dbs.CertificateRepository;
 import com.netscape.cmscore.ldap.CAPublisherProcessor;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.request.CertRequestRepository;
 import com.netscape.cmscore.request.Request;
 import com.netscape.cmscore.request.RequestQueue;
@@ -87,7 +87,7 @@ public class RevocationProcessor extends CertProcessor {
     Request request;
     RequestStatus requestStatus;
 
-    public RevocationProcessor(String id, Locale locale) throws EPropertyNotFound, EBaseException {
+    public RevocationProcessor(String id, Locale locale) {
         super(id, locale);
     }
 
@@ -313,7 +313,7 @@ public class RevocationProcessor extends CertProcessor {
 
     public void processRevocationRequest() throws EBaseException {
 
-        logger.info("RevocationProcessor: Processing revocation request " + request.getRequestId());
+        logger.info("RevocationProcessor: Processing revocation request " + request.getRequestId().toHexString());
         logger.debug("RevocationProcessor: - initiative: " + initiative);
         logger.debug("RevocationProcessor: - reason: " + revocationReason);
 
@@ -378,7 +378,7 @@ public class RevocationProcessor extends CertProcessor {
 
     public void processUnrevocationRequest() throws EBaseException {
 
-        logger.info("RevocationProcessor: Processing unrevocation request " + request.getRequestId());
+        logger.info("RevocationProcessor: Processing unrevocation request " + request.getRequestId().toHexString());
         logger.debug("RevocationProcessor: - initiative: " + initiative);
 
         logger.debug("RevocationProcessor: - certs:");
@@ -429,10 +429,9 @@ public class RevocationProcessor extends CertProcessor {
 
     public void auditChangeRequest(String status) {
 
-        if (auditor == null)
-            return;
+        Auditor auditor = engine.getAuditor();
 
-        signedAuditLogger.log(new CertStatusChangeRequestEvent(
+        auditor.log(new CertStatusChangeRequestEvent(
                 auditor.getSubjectID(),
                 status,
                 request,
@@ -442,8 +441,7 @@ public class RevocationProcessor extends CertProcessor {
 
     public void auditChangeRequestProcessed(String status) {
 
-        if (auditor == null)
-            return;
+        Auditor auditor = engine.getAuditor();
 
         // store a message in the signed audit log file
         // if and only if "requestStatus" is
@@ -453,7 +451,7 @@ public class RevocationProcessor extends CertProcessor {
                 || requestStatus == RequestStatus.REJECTED
                 || requestStatus == RequestStatus.CANCELED)) return;
 
-        signedAuditLogger.log(new CertStatusChangeRequestProcessedEvent(
+        auditor.log(new CertStatusChangeRequestProcessedEvent(
                 auditor.getSubjectID(),
                 status,
                 request,

@@ -11,6 +11,7 @@ import java.math.BigInteger;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.security.cert.X509Certificate;
+import java.util.Calendar;
 import java.util.Date;
 
 import org.apache.commons.codec.binary.Base64;
@@ -24,9 +25,12 @@ import org.mozilla.jss.netscape.security.pkcs.PKCS10;
 import org.mozilla.jss.netscape.security.util.Cert;
 import org.mozilla.jss.netscape.security.util.Utils;
 import org.mozilla.jss.netscape.security.x509.Extensions;
+import org.mozilla.jss.netscape.security.x509.X500Name;
 import org.mozilla.jss.netscape.security.x509.X509CertImpl;
+import org.mozilla.jss.netscape.security.x509.X509Key;
 
-import com.netscape.cmsutil.password.IPasswordStore;
+import com.netscape.cmscore.apps.CMS;
+import com.netscape.cmsutil.password.PasswordStore;
 import com.netscape.cmsutil.password.PlainPasswordFile;
 
 /**
@@ -37,12 +41,13 @@ public class NSSIssuer extends ACMEIssuer {
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(NSSIssuer.class);
 
     NSSDatabase nssDatabase;
-    IPasswordStore passwordStore;
+    PasswordStore passwordStore;
 
     org.mozilla.jss.crypto.X509Certificate issuer;
 
     NSSExtensionGenerator extGenerator;
-    Integer monthsValid;
+    int validityLength = 3;
+    int validityUnit = Calendar.MONTH;
     String hash;
 
     @Override
@@ -50,7 +55,7 @@ public class NSSIssuer extends ACMEIssuer {
 
         logger.info("Initializing NSS issuer");
 
-        Path instanceDir = Paths.get(System.getProperty("catalina.base"));
+        Path instanceDir = Paths.get(CMS.getInstanceDir());
 
         String database = config.getParameter("database");
         if (database == null) database = "conf/alias";
@@ -77,15 +82,36 @@ public class NSSIssuer extends ACMEIssuer {
         CryptoManager cm = CryptoManager.getInstance();
         issuer = cm.findCertByNickname(nickname);
 
+        // TODO: add upgrade script to replace monthsValid with validityLength and validityUnit
         String monthsValid = config.getParameter("monthsValid");
-        this.monthsValid = monthsValid == null ? 3 : Integer.valueOf(monthsValid);
-        logger.info("- months valid: " + monthsValid);
+        if (monthsValid != null) {
+            logger.warn("The monthsValid parameter has been deprecated. Use validityLength and validityUnit parameters instead.");
+            this.validityLength = Integer.valueOf(monthsValid);
+
+        } else {
+
+            String validityLengthStr = config.getParameter("validityLength");
+            if (validityLengthStr != null) {
+                validityLength = Integer.valueOf(validityLengthStr);
+            }
+
+            String validityUnitStr = config.getParameter("validityUnit");
+            if (validityUnitStr != null) {
+                validityUnit = NSSDatabase.validityUnitFromString(validityUnitStr);
+            }
+        }
+
+        logger.info("- validity length: " + validityLength);
+        logger.info("- validity unit: " + NSSDatabase.validityUnitToString(validityUnit));
 
         String hash = config.getParameter("hash");
-        if (hash != null) {
-            logger.info("- hash: " + hash);
-            this.hash = hash;
+
+        if (hash == null) {
+            hash = "SHA256";
         }
+
+        logger.info("- hash: " + hash);
+        this.hash = hash;
 
         String extensions = config.getParameter("extensions");
         if (extensions == null) extensions = "/usr/share/pki/acme/issuer/nss/sslserver.conf";
@@ -105,15 +131,21 @@ public class NSSIssuer extends ACMEIssuer {
         ACMEEngine engine = ACMEEngine.getInstance();
         ACMEDatabase acmeDatabase = engine.getDatabase();
 
+        X509Key subjectKey = pkcs10.getSubjectPublicKeyInfo();
+
         Extensions extensions = null;
         if (extGenerator != null) {
-            extensions = extGenerator.createExtensions(issuer, pkcs10);
+            extensions = extGenerator.createExtensions(subjectKey, issuer, pkcs10);
         }
 
+        X500Name subjectName = pkcs10.getSubjectName();
+
         X509Certificate cert = nssDatabase.createCertificate(
+                subjectKey,
+                subjectName,
                 issuer,
-                pkcs10,
-                monthsValid,
+                validityLength,
+                validityUnit,
                 hash,
                 extensions);
 

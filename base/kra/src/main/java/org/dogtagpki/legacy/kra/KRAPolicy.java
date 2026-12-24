@@ -18,12 +18,11 @@
 package org.dogtagpki.legacy.kra;
 
 import org.dogtagpki.legacy.core.policy.GenericPolicyProcessor;
-import org.dogtagpki.legacy.policy.IPolicyProcessor;
+import org.dogtagpki.legacy.policy.PolicyProcessor;
 
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.request.IPolicy;
+import com.netscape.certsrv.request.Policy;
 import com.netscape.certsrv.request.PolicyResult;
-import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.request.Request;
 import com.netscape.kra.KeyRecoveryAuthority;
 
@@ -32,11 +31,11 @@ import com.netscape.kra.KeyRecoveryAuthority;
  *
  * @version $Revision$, $Date$
  */
-public class KRAPolicy implements IPolicy {
+public class KRAPolicy extends Policy {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(KRAPolicy.class);
 
-    ConfigStore mConfig;
+    KRAPolicyConfig mConfig;
     KeyRecoveryAuthority mKRA = null;
 
     public GenericPolicyProcessor mPolicies;
@@ -44,15 +43,16 @@ public class KRAPolicy implements IPolicy {
     public KRAPolicy() {
     }
 
-    public void init(KeyRecoveryAuthority owner, ConfigStore config) throws EBaseException {
+    public void init(KeyRecoveryAuthority owner, KRAPolicyConfig config) throws EBaseException {
         mKRA = owner;
         mConfig = config;
 
         mPolicies = new GenericPolicyProcessor(false);
+        mPolicies.setCMSEngine(owner.getCMSEngine());
         mPolicies.init(mKRA, mConfig);
     }
 
-    public IPolicyProcessor getPolicyProcessor() {
+    public PolicyProcessor getPolicyProcessor() {
         return mPolicies;
     }
 
@@ -67,10 +67,9 @@ public class KRAPolicy implements IPolicy {
             // For KRA request, there is deferred
             logger.debug("KRA policies return DEFERRED");
             return PolicyResult.REJECTED;
-        } else {
-            logger.debug("KRA policies return ACCEPTED");
-            return mPolicies.apply(r);
         }
+        logger.debug("KRA policies return ACCEPTED");
+        return mPolicies.apply(r);
     }
 
 }

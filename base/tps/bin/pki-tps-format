@@ -1,5 +1,6 @@
 #!/bin/bash
 
+TPS_CLIENT="pki tps-client"
 TPS_HOSTNAME=$HOSTNAME
 TPS_PORT=8080
 TPS_PATH=/tps/tps
@@ -26,6 +27,9 @@ while getopts v-: arg ; do
         LONG_OPTARG="${OPTARG#*=}"
 
         case $OPTARG in
+        client=?*)
+            TPS_CLIENT="$LONG_OPTARG"
+            ;;
         hostname=?*)
             TPS_HOSTNAME="$LONG_OPTARG"
             ;;
@@ -41,7 +45,7 @@ while getopts v-: arg ; do
         '')
             break # "--" terminates argument processing
             ;;
-        hostname* | port* | user* | password*)
+        client* | hostname* | port* | user* | password*)
             echo "ERROR: Missing argument for --$OPTARG option" >&2
             exit 1
             ;;
@@ -62,13 +66,17 @@ shift $((OPTIND-1))
 
 CUID=$1
 
-tpsclient << EOF
+$TPS_CLIENT << EOF
 op=var_set name=ra_host value=$TPS_HOSTNAME
 op=var_set name=ra_port value=$TPS_PORT
 op=var_set name=ra_uri value=$TPS_PATH
 
-op=token_set cuid=$CUID msn=$MSN app_ver=$APP_VERSION key_info=$KEY_INFO major_ver=$MAJOR_VERSION minor_ver=$MINOR_VERSION
-
+op=token_set cuid=$CUID
+op=token_set msn=$MSN
+op=token_set app_ver=$APP_VERSION
+op=token_set key_info=$KEY_INFO
+op=token_set major_ver=$MAJOR_VERSION
+op=token_set minor_ver=$MINOR_VERSION
 op=token_set auth_key=$AUTH_KEY
 op=token_set mac_key=$MAC_KEY
 op=token_set kek_key=$KEK_KEY
@@ -78,11 +86,17 @@ op=ra_format uid=$USERNAME pwd=$PASSWORD num_threads=$THREADS extensions=$EXTENS
 op=exit
 EOF
 
-# tpsclient returns 1 on success and 0 on failure,
-# so the return code needs to be inverted
+rc=$?
 
-if [ "$?" == "0" ]; then
-    exit 1
+if [ "$TPS_CLIENT" == "tpsclient" ]; then
+    # tpsclient returns 1 on success and 0 on failure,
+    # so the return code needs to be inverted
+
+    if [ "$rc" == "0" ]; then
+        exit 1
+    fi
+
+    exit 0
 fi
 
-exit 0
+exit $rc

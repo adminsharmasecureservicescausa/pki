@@ -19,23 +19,20 @@ package com.netscape.cms.jobs;
 
 import java.text.DateFormat;
 import java.util.Date;
-import java.util.Enumeration;
 
 import org.dogtagpki.server.ca.CAEngine;
 import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 
-import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.IExtendedPluginInfo;
-import com.netscape.certsrv.base.ISubsystem;
 import com.netscape.certsrv.base.MetaInfo;
-import com.netscape.certsrv.notification.IEmailFormProcessor;
 import com.netscape.certsrv.request.RequestId;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.dbs.CertRecord;
 import com.netscape.cmscore.dbs.CertificateRepository;
-import com.netscape.cmscore.jobs.JobCron;
+import com.netscape.cmscore.dbs.DBSearchResults;
+import com.netscape.cmscore.jobs.JobConfig;
 import com.netscape.cmscore.jobs.JobsScheduler;
 import com.netscape.cmscore.ldap.CAPublisherProcessor;
 import com.netscape.cmscore.notification.EmailFormProcessor;
@@ -62,7 +59,6 @@ import com.netscape.cmscore.request.RequestRepository;
 public class UnpublishExpiredJob extends Job
         implements IExtendedPluginInfo {
 
-    CertificateAuthority mCa;
     RequestRepository requestRepository;
     RequestQueue mReqQ;
     CertificateRepository mRepository;
@@ -117,28 +113,15 @@ public class UnpublishExpiredJob extends Job
      * initialize from the configuration file
      */
     @Override
-    public void init(ISubsystem owner, String id, String implName, ConfigStore config) throws EBaseException {
-        mConfig = config;
-        mId = id;
-        mImplName = implName;
+    public void init(JobsScheduler scheduler, String id, String implName, JobConfig config) throws EBaseException {
 
-        CAEngine engine = CAEngine.getInstance();
-        mCa = engine.getCA();
-        requestRepository = engine.getRequestRepository();
-        mReqQ = engine.getRequestQueue();
-        mRepository = engine.getCertificateRepository();
-        mPublisherProcessor = engine.getPublisherProcessor();
+        super.init(scheduler, id, implName, config);
 
-        // read from the configuration file
-        mCron = mConfig.getString(JobCron.PROP_CRON);
-        if (mCron == null) {
-            return;
-        }
-
-        // parse cron string into a JobCron class
-        JobsScheduler scheduler = (JobsScheduler) owner;
-
-        mJobCron = scheduler.createJobCron(mCron);
+        CAEngine caEngine = (CAEngine) engine;
+        requestRepository = caEngine.getRequestRepository();
+        mReqQ = caEngine.getRequestQueue();
+        mRepository = caEngine.getCertificateRepository();
+        mPublisherProcessor = caEngine.getPublisherProcessor();
 
         // initialize the summary related config info
         ConfigStore sc = mConfig.getSubStore(PROP_SUMMARY, ConfigStore.class);
@@ -181,7 +164,7 @@ public class UnpublishExpiredJob extends Job
         // a test for without CertRecord.META_LDAPPUBLISH
         //String filter = "(x509Cert.notAfter<="+ now +")";
 
-        Enumeration<Object> expired = null;
+        DBSearchResults expired = null;
 
         try {
             expired = mRepository.findCertRecs(filter);
@@ -226,8 +209,7 @@ public class UnpublishExpiredJob extends Job
             } catch (EBaseException e) {
                 negCount += 1;
                 if (mSummary == true)
-                    buildItemParams(IEmailFormProcessor.TOKEN_STATUS,
-                            STATUS_FAILURE);
+                    buildItemParams(EmailFormProcessor.TOKEN_STATUS, STATUS_FAILURE);
                 logger.warn("UnpublishExpiredJob: " + CMS.getLogMessage("JOBS_META_INFO_ERROR",
                                 cert.getSerialNumber().toString(16) + e.getMessage()), e);
             }
@@ -240,16 +222,14 @@ public class UnpublishExpiredJob extends Job
             } catch (EBaseException e) {
                 negCount += 1;
                 if (mSummary == true)
-                    buildItemParams(IEmailFormProcessor.TOKEN_STATUS,
-                            STATUS_FAILURE);
+                    buildItemParams(EmailFormProcessor.TOKEN_STATUS, STATUS_FAILURE);
                 logger.warn("UnpublishExpiredJob: " + CMS.getLogMessage("JOBS_META_REQUEST_ERROR",
                                 cert.getSerialNumber().toString(16) + e.getMessage()), e);
             } catch (NullPointerException e) {
                 // no requestId in MetaInfo...skip to next record
                 negCount += 1;
                 if (mSummary == true)
-                    buildItemParams(IEmailFormProcessor.TOKEN_STATUS,
-                            STATUS_FAILURE);
+                    buildItemParams(EmailFormProcessor.TOKEN_STATUS, STATUS_FAILURE);
                 logger.warn("UnpublishExpiredJob: " + CMS.getLogMessage("JOBS_META_REQUEST_ERROR",
                                 cert.getSerialNumber().toString(16) + e.getMessage()), e);
             }
@@ -269,8 +249,7 @@ public class UnpublishExpiredJob extends Job
                 } catch (EBaseException e) {
                     negCount += 1;
                     if (mSummary == true)
-                        buildItemParams(IEmailFormProcessor.TOKEN_STATUS,
-                                STATUS_FAILURE);
+                        buildItemParams(EmailFormProcessor.TOKEN_STATUS, STATUS_FAILURE);
                     logger.warn("UnpublishExpiredJob: " + CMS.getLogMessage("JOBS_FIND_REQUEST_ERROR",
                                     cert.getSerialNumber().toString(16) + e.getMessage()), e);
                 }
@@ -279,8 +258,7 @@ public class UnpublishExpiredJob extends Job
                             mPublisherProcessor.isCertPublishingEnabled()) {
                         mPublisherProcessor.unpublishCert(cert, req);
                         if (mSummary == true)
-                            buildItemParams(IEmailFormProcessor.TOKEN_STATUS,
-                                    STATUS_SUCCESS);
+                            buildItemParams(EmailFormProcessor.TOKEN_STATUS, STATUS_SUCCESS);
                         count += 1;
                     } else {
                         negCount += 1;
@@ -288,8 +266,7 @@ public class UnpublishExpiredJob extends Job
                 } catch (Exception e) {
                     negCount += 1;
                     if (mSummary == true)
-                        buildItemParams(IEmailFormProcessor.TOKEN_STATUS,
-                                STATUS_FAILURE);
+                        buildItemParams(EmailFormProcessor.TOKEN_STATUS, STATUS_FAILURE);
                     logger.warn("UnpublishExpiredJob: " + CMS.getLogMessage("JOBS_UNPUBLISH_ERROR",
                                     cert.getSerialNumber().toString(16) + e.getMessage()), e);
                 }
@@ -300,8 +277,7 @@ public class UnpublishExpiredJob extends Job
                             mPublisherProcessor.isCertPublishingEnabled()) {
                         mPublisherProcessor.unpublishCert(cert, null);
                         if (mSummary == true)
-                            buildItemParams(IEmailFormProcessor.TOKEN_STATUS,
-                                    STATUS_SUCCESS);
+                            buildItemParams(EmailFormProcessor.TOKEN_STATUS, STATUS_SUCCESS);
                         count += 1;
                     } else {
                         negCount += 1;
@@ -309,8 +285,7 @@ public class UnpublishExpiredJob extends Job
                 } catch (Exception e) {
                     negCount += 1;
                     if (mSummary == true)
-                        buildItemParams(IEmailFormProcessor.TOKEN_STATUS,
-                                STATUS_FAILURE);
+                        buildItemParams(EmailFormProcessor.TOKEN_STATUS, STATUS_FAILURE);
                     logger.warn("UnpublishExpiredJob: " + CMS.getLogMessage("JOBS_UNPUBLISH_ERROR",
                                     cert.getSerialNumber().toString(16) + e.getMessage()), e);
                 }
@@ -336,17 +311,16 @@ public class UnpublishExpiredJob extends Job
 
         // time for summary
         if (mSummary == true) {
-            buildContentParams(IEmailFormProcessor.TOKEN_ID,
-                    mId);
-            buildContentParams(IEmailFormProcessor.TOKEN_SUMMARY_ITEM_LIST,
+            buildContentParams(EmailFormProcessor.TOKEN_ID, mId);
+            buildContentParams(EmailFormProcessor.TOKEN_SUMMARY_ITEM_LIST,
                     itemListContent);
-            buildContentParams(IEmailFormProcessor.TOKEN_SUMMARY_TOTAL_NUM,
+            buildContentParams(EmailFormProcessor.TOKEN_SUMMARY_TOTAL_NUM,
                     String.valueOf(count + negCount));
-            buildContentParams(IEmailFormProcessor.TOKEN_SUMMARY_SUCCESS_NUM,
+            buildContentParams(EmailFormProcessor.TOKEN_SUMMARY_SUCCESS_NUM,
                     String.valueOf(count));
-            buildContentParams(IEmailFormProcessor.TOKEN_SUMMARY_FAILURE_NUM,
+            buildContentParams(EmailFormProcessor.TOKEN_SUMMARY_FAILURE_NUM,
                     String.valueOf(negCount));
-            buildContentParams(IEmailFormProcessor.TOKEN_EXECUTION_TIME,
+            buildContentParams(EmailFormProcessor.TOKEN_EXECUTION_TIME,
                     nowString);
 
             EmailFormProcessor emailFormProcessor = new EmailFormProcessor();

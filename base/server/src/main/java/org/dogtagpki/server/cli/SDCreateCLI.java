@@ -9,9 +9,10 @@ import java.io.File;
 import java.util.Enumeration;
 
 import org.apache.commons.cli.CommandLine;
-import org.apache.tomcat.util.net.jss.TomcatJSS;
+import org.apache.commons.cli.Option;
 import org.dogtagpki.cli.CLI;
 import org.dogtagpki.cli.CommandCLI;
+import org.dogtagpki.jss.tomcat.TomcatJSS;
 
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.apps.EngineConfig;
@@ -26,7 +27,7 @@ import com.netscape.cmscore.ldapconn.LdapConnInfo;
 import com.netscape.cmscore.ldapconn.PKISocketConfig;
 import com.netscape.cmscore.ldapconn.PKISocketFactory;
 import com.netscape.cmsutil.ldap.LDAPUtil;
-import com.netscape.cmsutil.password.IPasswordStore;
+import com.netscape.cmsutil.password.PasswordStore;
 import com.netscape.cmsutil.password.PasswordStoreConfig;
 
 import netscape.ldap.LDAPAttribute;
@@ -43,16 +44,28 @@ public class SDCreateCLI extends CommandCLI {
     }
 
     @Override
+    public void createOptions() {
+
+        super.createOptions();
+
+        Option option = new Option(null, "name", true, "Security domain name");
+        option.setArgName("name");
+        options.addOption(option);
+    }
+
+    @Override
     public void execute(CommandLine cmd) throws Exception {
 
-        String catalinaBase = System.getProperty("catalina.base");
+        String name = cmd.getOptionValue("name");
+
+        String instanceDir = CMS.getInstanceDir();
 
         TomcatJSS tomcatjss = TomcatJSS.getInstance();
         tomcatjss.loadConfig();
         tomcatjss.init();
 
         String subsystem = parent.getParent().getName();
-        String subsystemDir = catalinaBase + File.separator + subsystem;
+        String subsystemDir = instanceDir + File.separator + subsystem;
         String subsystemConfDir = subsystemDir + File.separator + "conf";
         String configFile = subsystemConfDir + File.separator + CMS.CONFIG_FILE;
 
@@ -63,7 +76,7 @@ public class SDCreateCLI extends CommandCLI {
         LDAPConfig ldapConfig = cs.getInternalDBConfig();
 
         PasswordStoreConfig psc = cs.getPasswordStoreConfig();
-        IPasswordStore passwordStore = IPasswordStore.create(psc);
+        PasswordStore passwordStore = CMS.createPasswordStore(psc);
 
         LDAPConnectionConfig connConfig = ldapConfig.getConnectionConfig();
         LDAPAuthenticationConfig authConfig = ldapConfig.getAuthenticationConfig();
@@ -80,18 +93,17 @@ public class SDCreateCLI extends CommandCLI {
 
         PKISocketConfig socketConfig = cs.getSocketConfig();
 
-        PKISocketFactory socketFactory;
+        PKISocketFactory socketFactory = new PKISocketFactory();
+        socketFactory.setSecure(connInfo.getSecure());
         if (authInfo.getAuthType() == LdapAuthInfo.LDAP_AUTHTYPE_SSLCLIENTAUTH) {
-            socketFactory = new PKISocketFactory(authInfo.getClientCertNickname());
-        } else {
-            socketFactory = new PKISocketFactory(connInfo.getSecure());
+            socketFactory.setClientCertNickname(authInfo.getClientCertNickname());
         }
         socketFactory.init(socketConfig);
 
         LdapBoundConnection conn = new LdapBoundConnection(socketFactory, connInfo, authInfo);
 
         try {
-            String sdName = cs.getString("securitydomain.name");
+            String sdName = name == null ? cs.getString("securitydomain.name") : name;
 
             String sdDN = "ou=Security Domain," + ldapConfig.getBaseDN();
             logger.info("Adding " + sdDN);
@@ -111,7 +123,7 @@ public class SDCreateCLI extends CommandCLI {
             LDAPEntry entry = new LDAPEntry(sdDN, attrs);
             conn.add(entry);
 
-            String clist[] = { "CAList", "OCSPList", "KRAList", "RAList", "TKSList", "TPSList" };
+            String clist[] = { "CAList", "OCSPList", "KRAList", "RAList", "TKSList", "TPSList", "ESTList"};
             for (int i = 0; i < clist.length; i++) {
 
                 String dn = "cn=" + LDAPUtil.escapeRDNValue(clist[i]) + "," + sdDN;

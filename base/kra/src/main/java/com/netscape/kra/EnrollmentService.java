@@ -21,6 +21,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.math.BigInteger;
 import java.security.InvalidKeyException;
+import java.security.NoSuchAlgorithmException;
 import java.security.PublicKey;
 import java.security.cert.CertificateException;
 import java.util.Arrays;
@@ -61,19 +62,17 @@ import com.netscape.certsrv.logging.ILogger;
 import com.netscape.certsrv.logging.event.SecurityDataArchivalProcessedEvent;
 import com.netscape.certsrv.request.IService;
 import com.netscape.certsrv.request.RequestId;
-import com.netscape.certsrv.security.IStorageKeyUnit;
-import com.netscape.certsrv.security.ITransportKeyUnit;
-import com.netscape.certsrv.util.IStatsSubsystem;
-import com.netscape.cms.logging.Logger;
-import com.netscape.cms.logging.SignedAuditLogger;
 import com.netscape.cms.servlet.key.KeyRecordParser;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.crmf.CRMFParser;
 import com.netscape.cmscore.crmf.PKIArchiveOptionsContainer;
 import com.netscape.cmscore.dbs.KeyRecord;
 import com.netscape.cmscore.dbs.KeyRepository;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.request.Request;
 import com.netscape.cmscore.security.JssSubsystem;
+import com.netscape.cmscore.util.StatsSubsystem;
+import com.netscape.cmsutil.crypto.CryptoUtil;
 
 /**
  * A class represents archival request processor. It
@@ -93,7 +92,6 @@ import com.netscape.cmscore.security.JssSubsystem;
 public class EnrollmentService implements IService {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(EnrollmentService.class);
-    private static Logger signedAuditLogger = SignedAuditLogger.getLogger();
 
     // constants
     public static final String CRMF_REQUEST = "CRMFRequest";
@@ -103,8 +101,8 @@ public class EnrollmentService implements IService {
 
     // private
     private KeyRecoveryAuthority mKRA;
-    private ITransportKeyUnit mTransportUnit = null;
-    private IStorageKeyUnit mStorageUnit = null;
+    private TransportKeyUnit mTransportUnit;
+    private StorageKeyUnit mStorageUnit;
 
     /**
      * Constructs request processor.
@@ -140,8 +138,9 @@ public class EnrollmentService implements IService {
      * @exception EBaseException failed to serve
      */
     @Override
-    public boolean serviceRequest(Request request)
-            throws EBaseException {
+    public boolean serviceRequest(Request request) throws EBaseException {
+
+        logger.info("EnrollmentServlet: Processing enrollment request " + request.getRequestId().toHexString());
 
         KRAEngine engine = KRAEngine.getInstance();
         JssSubsystem jssSubsystem = engine.getJSSSubsystem();
@@ -156,39 +155,40 @@ public class EnrollmentService implements IService {
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_ERROR", e.toString()));
         }
 
-        IStatsSubsystem statsSub = (IStatsSubsystem) engine.getSubsystem(IStatsSubsystem.ID);
+        StatsSubsystem statsSub = (StatsSubsystem) engine.getSubsystem(StatsSubsystem.ID);
         if (statsSub != null) {
             statsSub.startTiming("archival", true /* main action */);
         }
 
+        Auditor auditor = engine.getAuditor();
         String auditSubjectID = auditSubjectID();
         String auditRequesterID = auditRequesterID();
         String auditPublicKey = ILogger.UNIDENTIFIED;
         RequestId requestId = request.getRequestId();
-
-        logger.debug("EnrollmentServlet: KRA services enrollment request");
 
         // the request record field delayLDAPCommit == "true" will cause
         // updateRequest() to delay actual write to ldap
         request.setExtData("delayLDAPCommit", "true");
 
         String transportCert = request.getExtDataInString(Request.REQUEST_TRANSPORT_CERT);
+        logger.debug("EnrollmentServlet: - transport cert in request: " + transportCert);
         if (transportCert != null && transportCert.length() > 0) {
-            //logger.debug("EnrollmentService: serviceRequest: transportCert=" + transportCert);
-            logger.debug("EnrollmentService: serviceRequest: transportCert is in request");
             request.deleteExtData(Request.REQUEST_TRANSPORT_CERT);
         } else {
-            logger.warn("EnrollmentService: serviceRequest: Missing transport certificate");
+            logger.warn("EnrollmentService: Missing transport certificate");
         }
-        org.mozilla.jss.crypto.X509Certificate tCert =  mTransportUnit.verifyCertificate(transportCert);
-        logger.debug("EnrollmentService: tCert=" + ((tCert != null)?tCert.getSerialNumber().toString()+":"+
-                   tCert.getSubjectDN().toString()+":":"Invalid transport certificate"));
+
+        org.mozilla.jss.crypto.X509Certificate tCert = mTransportUnit.verifyCertificate(transportCert);
+        if (tCert != null) {
+            logger.debug("EnrollmentService: - transport cert serial number: 0x" + tCert.getSerialNumber().toString(16));
+            logger.debug("EnrollmentService: - transport cert subject DN: " + tCert.getSubjectDN());
+        } else {
+            logger.debug("EnrollmentService: Transport certificate is invalid");
+        }
 
         SessionContext sContext = SessionContext.getContext();
         String agentId = (String) sContext.get(SessionContext.USER_ID);
         AuthToken authToken = (AuthToken) sContext.get(SessionContext.AUTH_TOKEN);
-
-        logger.info("KRA services enrollment request");
 
         // unwrap user key with transport
         byte unwrapped[] = null;
@@ -196,15 +196,18 @@ public class EnrollmentService implements IService {
         PKIArchiveOptionsContainer aOpts[] = null;
 
         String profileId = request.getExtDataInString(Request.PROFILE_ID);
+        logger.debug("EnrollmentService: - profile: " + profileId);
 
         if (profileId == null || profileId.equals("")) {
             try {
-                aOpts = CRMFParser.getPKIArchiveOptions(
-                            request.getExtDataInString(Request.HTTP_PARAMS, CRMF_REQUEST));
+                String crmfRequest = request.getExtDataInString(Request.HTTP_PARAMS, CRMF_REQUEST);
+                aOpts = CRMFParser.getPKIArchiveOptions(crmfRequest);
 
             } catch (IOException e) {
 
-                signedAuditLogger.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
+                logger.error("EnrollmentService: Unable to get PKIArchiveOptions: " + e.getMessage(), e);
+
+                auditor.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
                         auditSubjectID,
                         auditRequesterID,
                         requestId,
@@ -213,36 +216,46 @@ public class EnrollmentService implements IService {
                         e.toString(),
                         null));
 
-                logger.error("EnrollmentService: serviceRequest: CRMFParser.getPKIArchiveOptions() failed: " + e.toString());
-                throw new EKRAException(
-                        CMS.getUserMessage("CMS_KRA_INVALID_PRIVATE_KEY") + ": " + e, e);
+                throw new EKRAException(CMS.getUserMessage("CMS_KRA_INVALID_PRIVATE_KEY") + ": " + e.getMessage(), e);
             }
+
         } else {
             // profile-based request
-            PKIArchiveOptions options = toPKIArchiveOptions(
-            request.getExtDataInByteArray(Request.REQUEST_ARCHIVE_OPTIONS));
+            byte[] binOptions = request.getExtDataInByteArray(Request.REQUEST_ARCHIVE_OPTIONS);
+            PKIArchiveOptions options = toPKIArchiveOptions(binOptions);
 
             aOpts = new PKIArchiveOptionsContainer[1];
-            aOpts[0] = new PKIArchiveOptionsContainer(options,
-                        0/* not matter */);
+            aOpts[0] = new PKIArchiveOptionsContainer(options, 0 /* not matter */);
 
             request.setExtData("dbStatus", "NOT_UPDATED");
         }
 
+        //This doesn't need to be inside the loop, twice...
+        if (tCert == null) {
+            logger.error("EnrollmentService: Invalid transport certificate: " + transportCert);
+            throw new EKRAException(CMS.getUserMessage("CMS_KRA_INVALID_TRANSPORT_CERT"));
+        }
+
+        if (allowEncDecrypt_archival) {
+            //Disallow for the ML-KEM case
+            if (CryptoUtil.isAlgorithmMLKEM(tCert.getPublicKey().getAlgorithm())) {
+                String msg = "allowEncDecrypt_archival not supported with ML-KEM transport";
+                logger.error("EnrollmentService: " + msg);
+                throw new EKRAException(msg);
+            }
+        }
+
+        logger.debug("EnrollmentService: - PKIArchiveOptions containers: " + aOpts.length);
         for (int i = 0; i < aOpts.length; i++) {
+            logger.info("EnrollmentService: Processing PKIArchiveOptionsContainer #" + i);
             ArchiveOptions opts = new ArchiveOptions(aOpts[i].mAO);
 
-            if (allowEncDecrypt_archival == true) {
-                if (tCert == null) {
-                    logger.error("EnrollmentService: Invalid transport certificate: " + transportCert);
-                    throw new EKRAException(CMS.getUserMessage("CMS_KRA_INVALID_TRANSPORT_CERT"));
-                }
+            if (allowEncDecrypt_archival) {
+                logger.info("EnrollmentService: Decrypting external private key");
+
                 if (statsSub != null) {
                     statsSub.startTiming("decrypt_user_key");
                 }
-
-                logger.info("KRA decrypts external private");
-                logger.debug("EnrollmentService::about to decryptExternalPrivate");
 
                 try {
                     tmp_unwrapped = mTransportUnit.decryptExternalPrivate(
@@ -252,9 +265,10 @@ public class EnrollmentService implements IService {
                             opts.getEncValue(),
                             tCert);
                 } catch (Exception e) {
-                    logger.error(CMS.getLogMessage("CMSCORE_KRA_UNWRAP_USER_KEY"), e);
+                    logger.error("EnrollmentService: " + CMS.getLogMessage("CMSCORE_KRA_UNWRAP_USER_KEY"));
+                    logger.error("EnrollmentService: Unable to decrypt external private key: " + e.getMessage(), e);
 
-                    signedAuditLogger.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
+                    auditor.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
                             auditSubjectID,
                             auditRequesterID,
                             requestId,
@@ -263,14 +277,13 @@ public class EnrollmentService implements IService {
                             e.toString(),
                             null));
 
-                    logger.error("EnrollmentService: serviceRequest: mTransportUnit.decryptExternalPrivate() failed: "+ e.toString());
                     throw new EKRAException(
                             CMS.getUserMessage("CMS_KRA_INVALID_PRIVATE_KEY") + ": " + e, e);
                 }
                 if (statsSub != null) {
                     statsSub.endTiming("decrypt_user_key");
                 }
-                logger.debug("EnrollmentService::finished decryptExternalPrivate");
+                logger.debug("EnrollmentService: Decrypted external private key");
 
                 /* making sure leading 0's are removed */
                 int first = 0;
@@ -291,9 +304,9 @@ public class EnrollmentService implements IService {
 
             if (publicKeyData == null) {
                 String message = CMS.getLogMessage("CMSCORE_KRA_PUBLIC_NOT_FOUND");
-                logger.error(message);
+                logger.error("EnrollmentService: " + message);
 
-                signedAuditLogger.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
+                auditor.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
                         auditSubjectID,
                         auditRequesterID,
                         requestId,
@@ -302,28 +315,25 @@ public class EnrollmentService implements IService {
                         message,
                         null));
 
-                throw new EKRAException(
-                        CMS.getUserMessage("CMS_KRA_INVALID_PUBLIC_KEY") + ": " + message);
+                throw new EKRAException(CMS.getUserMessage("CMS_KRA_INVALID_PUBLIC_KEY") + ": " + message);
             }
 
             String keyAlg = publicKey.getAlgorithm();
-            logger.debug("EnrollmentService: algorithm of key to archive is: "+ keyAlg);
+            logger.debug("EnrollmentService: - algorithm of key to archive: " + keyAlg);
 
             PublicKey pubkey = null;
             org.mozilla.jss.crypto.PrivateKey entityPrivKey = null;
-            if ( allowEncDecrypt_archival == false) {
-                if (tCert == null) {
-                    logger.error("EnrollmentService: Invalid transport certificate: " + transportCert);
-                    throw new EKRAException(CMS.getUserMessage("CMS_KRA_INVALID_TRANSPORT_CERT"));
-                }
+
+            if (!allowEncDecrypt_archival) {
+                logger.info("EnrollmentService: Parsing public key");
                 try {
-                    pubkey = X509Key.parsePublicKey (new DerValue(publicKeyData));
+                    pubkey = X509Key.parsePublicKey(new DerValue(publicKeyData));
                 } catch (Exception e) {
-                    logger.error("EnrollmentService: parsePublicKey:" + e.getMessage(), e);
-                    throw new EKRAException(
-                        CMS.getUserMessage("CMS_KRA_INVALID_PUBLIC_KEY"), e);
+                    logger.error("EnrollmentService: Unable to parse public key: " + e.getMessage(), e);
+                    throw new EKRAException(CMS.getUserMessage("CMS_KRA_INVALID_PUBLIC_KEY"), e);
                 }
 
+                logger.info("EnrollmentService: Unwrapping external private key");
                 try {
                     entityPrivKey = mTransportUnit.unwrap(
                             opts.getEncSymmKey(),
@@ -333,9 +343,9 @@ public class EnrollmentService implements IService {
                             pubkey,
                             tCert);
                 } catch (Exception e) {
-                    logger.error(CMS.getLogMessage("CMSCORE_KRA_WRAP_USER_KEY"), e);
+                    logger.error("EnrollmentService: Unable to unwrap external private key: "+ e.getMessage(), e);
 
-                    signedAuditLogger.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
+                    auditor.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
                             auditSubjectID,
                             auditRequesterID,
                             requestId,
@@ -344,14 +354,15 @@ public class EnrollmentService implements IService {
                             e.toString(),
                             null));
 
-                    logger.error("EnrollmentService: serviceRequest: mTransportUnit.unwrap() failed: "+ e.toString());
-                    throw new EKRAException(
-                            CMS.getUserMessage("CMS_KRA_INVALID_PRIVATE_KEY") + ": " + e, e);
+                    throw new EKRAException(CMS.getUserMessage("CMS_KRA_INVALID_PRIVATE_KEY") + ": " + e.getMessage(), e);
                 }
             } // !allowEncDecrypt_archival
 
             /* Bugscape #54948 - verify public and private key before archiving key */
-            if (keyAlg.equals("RSA") && (allowEncDecrypt_archival == true)) {
+            if (keyAlg.equals("RSA") && allowEncDecrypt_archival) {
+
+                logger.info("EnrollmentService: Verifying public and private keys");
+
                 if (statsSub != null) {
                     statsSub.startTiming("verify_key");
                 }
@@ -360,11 +371,11 @@ public class EnrollmentService implements IService {
                     verifyKeyPair(publicKeyData, unwrapped);
 
                 } catch (Exception e) {
-                    logger.error("EnrollmentService: " + e.getMessage(), e);
+                    logger.error("EnrollmentService: Unable to validate key pair: " + e.getMessage(), e);
 
                     jssSubsystem.obscureBytes(unwrapped);
 
-                    signedAuditLogger.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
+                    auditor.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
                         auditSubjectID,
                         auditRequesterID,
                         requestId,
@@ -373,8 +384,7 @@ public class EnrollmentService implements IService {
                         e.toString(),
                         null));
 
-                    throw new EKRAException(
-                            CMS.getUserMessage("CMS_KRA_INVALID_PUBLIC_KEY") + ": " + e, e);
+                    throw new EKRAException(CMS.getUserMessage("CMS_KRA_INVALID_PUBLIC_KEY") + ": " + e.getMessage(), e);
                 }
 
                 if (statsSub != null) {
@@ -387,12 +397,13 @@ public class EnrollmentService implements IService {
              **/
             // retrieve owner name
             String owner = getOwnerName(request, aOpts[i].mReqPos);
+            logger.debug("EnrollmentService: - owner: " + owner);
 
             if (owner == null) {
                 String message = CMS.getLogMessage("CMSCORE_KRA_OWNER_NAME_NOT_FOUND");
-                logger.error(message);
+                logger.error("EnrollmentService: " + message);
 
-                signedAuditLogger.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
+                auditor.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
                         auditSubjectID,
                         auditRequesterID,
                         requestId,
@@ -401,17 +412,18 @@ public class EnrollmentService implements IService {
                         message,
                         null));
 
-                throw new EKRAException(
-                        CMS.getUserMessage("CMS_KRA_INVALID_KEYRECORD") + ": " + message);
+                throw new EKRAException(CMS.getUserMessage("CMS_KRA_INVALID_KEYRECORD") + ": " + message);
             }
 
             //
             // privateKeyData ::= SEQUENCE {
-            //                       sessionKey OCTET_STRING,
-            //                       encKey OCTET_STRING,
-            //                    }
+            //     sessionKey OCTET_STRING,  // RSA/EC storage: wrapped session key
+            //                               // ML-KEM storage: KEM ciphertext
+            //     encKey OCTET_STRING,      // User private key wrapped with session key/shared secret
+            // }
             //
-            logger.info("KRA encrypts internal private");
+            // Note: allowEncDecrypt_archival is not supported for ML-KEM storage at this time.
+            //
             if (statsSub != null) {
                 statsSub.startTiming("encrypt_user_key");
             }
@@ -420,16 +432,28 @@ public class EnrollmentService implements IService {
 
             try {
                 params = mStorageUnit.getWrappingParams(allowEncDecrypt_archival);
-                if (allowEncDecrypt_archival == true) {
+
+                if (allowEncDecrypt_archival) {
+                    String storageAlg = mStorageUnit.getPublicKey().getAlgorithm();
+                    if (CryptoUtil.isAlgorithmMLKEM(storageAlg)) {
+                        String msg = "allowEncDecrypt_archival not supported with ML-KEM storage certificate";
+                        logger.error("EnrollmentService: " + msg);
+                        throw new EKRAException(msg);
+                    }
+
+                    logger.info("EnrollmentService: Encrypting internal private key");
                     privateKeyData = mStorageUnit.encryptInternalPrivate(unwrapped, params);
+
                 } else {
+                    logger.info("EnrollmentService: Wrapping internal private key");
                     privateKeyData = mStorageUnit.wrap(entityPrivKey, params);
                 }
 
             } catch (Exception e) {
-                logger.error(CMS.getLogMessage("CMSCORE_KRA_WRAP_USER_KEY"), e);
+                logger.error("EnrollmentService: " + CMS.getLogMessage("CMSCORE_KRA_WRAP_USER_KEY"));
+                logger.error("EnrollmentService: Unable to encrypt/wrap internal private key: " + e.getMessage(), e);
 
-                signedAuditLogger.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
+                auditor.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
                         auditSubjectID,
                         auditRequesterID,
                         requestId,
@@ -438,9 +462,7 @@ public class EnrollmentService implements IService {
                         e.toString(),
                         null));
 
-                logger.error("EnrollmentService: serviceRequest: mStorageUnit encrypt or wrap call failed: "+ e.toString());
-                throw new EKRAException(
-                        CMS.getUserMessage("CMS_KRA_INVALID_PRIVATE_KEY") + ": " + e, e);
+                throw new EKRAException(CMS.getUserMessage("CMS_KRA_INVALID_PRIVATE_KEY") + ": " + e.getMessage(), e);
 
             } finally {
                 jssSubsystem.obscureBytes(unwrapped);
@@ -450,19 +472,26 @@ public class EnrollmentService implements IService {
                 statsSub.endTiming("encrypt_user_key");
             }
 
-            // create key record
-            KeyRecord rec = new KeyRecord(null, publicKeyData,
-                    privateKeyData, owner,
-                    publicKey.getAlgorithmId().getOID().toString(), agentId);
+            logger.info("EnrollmentService: Creating key record");
+            KeyRecord rec = new KeyRecord(
+                    null,
+                    publicKeyData,
+                    privateKeyData,
+                    owner,
+                    publicKey.getAlgorithmId().getOID().toString(),
+                    agentId);
 
+            logger.debug("EnrollmentService: - key algorithm: " + keyAlg);
             if (keyAlg.equals("RSA")) {
                 try {
                     RSAPublicKey rsaPublicKey = new RSAPublicKey(publicKeyData);
+                    int keySize = Integer.valueOf(rsaPublicKey.getKeySize());
+                    logger.debug("EnrollmentService: - key size: " + keySize);
+                    rec.setKeySize(keySize);
 
-                    rec.setKeySize(Integer.valueOf(rsaPublicKey.getKeySize()));
                 } catch (InvalidKeyException e) {
 
-                    signedAuditLogger.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
+                    auditor.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
                         auditSubjectID,
                         auditRequesterID,
                         requestId,
@@ -471,9 +500,9 @@ public class EnrollmentService implements IService {
                         e.toString(),
                         null));
 
-                    throw new EKRAException(
-                            CMS.getUserMessage("CMS_KRA_INVALID_KEYRECORD") + ": " + e, e);
+                    throw new EKRAException(CMS.getUserMessage("CMS_KRA_INVALID_KEYRECORD") + ": " + e.getMessage(), e);
                 }
+
             } else if (keyAlg.equals("EC")) {
 
                 String oidDescription = "UNDETERMINED";
@@ -481,39 +510,51 @@ public class EnrollmentService implements IService {
                 MetaInfo metaInfo = new MetaInfo();
 
                 try {
-                    byte curve[] =
-                    ASN1Util.getECCurveBytesByX509PublicKeyBytes(publicKeyData,
-                        false /* without tag and size */);
+                    byte curve[] = ASN1Util.getECCurveBytesByX509PublicKeyBytes(
+                            publicKeyData,
+                            false /* without tag and size */);
                     if (curve.length != 0) {
                         oidDescription = ASN1Util.getOIDdescription(curve);
                     } else {
                         /* this is to be used by derdump */
-                        byte curveTS[] =
-                          ASN1Util.getECCurveBytesByX509PublicKeyBytes(publicKeyData,
-                              true /* with tag and size */);
+                        byte curveTS[] = ASN1Util.getECCurveBytesByX509PublicKeyBytes(
+                                publicKeyData,
+                                true /* with tag and size */);
                         if (curveTS.length != 0) {
                             oidDescription = Utils.base64encode(curveTS, true);
                         }
                     }
                 } catch (Exception e) {
-                    logger.warn("EnrollmentService: ASN1Util.getECCurveBytesByX509PublicKeyByte() throws exception: "+ e.getMessage(), e);
-                    logger.warn("EnrollmentService: exception alowed. continue");
+                    logger.warn("EnrollmentService: Unable to get EC curve by public key: " + e.getMessage(), e);
+                    // exception allowed -> continue
                 }
 
-                metaInfo.set(KeyRecordParser.OUT_KEY_EC_CURVE,
-                    oidDescription);
+                logger.debug("EnrollmentService: - OID: " + oidDescription);
+                metaInfo.set(KeyRecordParser.OUT_KEY_EC_CURVE, oidDescription);
 
                 rec.set(KeyRecord.ATTR_META_INFO, metaInfo);
-                // key size does not apply to EC;
+                // key size does not apply to EC
                 rec.setKeySize(-1);
+
+            } else if (CryptoUtil.isAlgorithmMLKEM(keyAlg)) {
+                // ML-KEM keys: extract strength parameter
+                try {
+                    Integer strength = Integer.valueOf(CryptoUtil.getMLKEMStrength(keyAlg));
+                    logger.debug("EnrollmentService: - key strength: " + strength);
+                    rec.setKeySize(strength);
+
+                } catch (NoSuchAlgorithmException e) {
+                    logger.warn("EnrollmentService: Unable to determine ML-KEM strength: " + e.getMessage(), e);
+                    rec.setKeySize(-1);
+                }
             }
 
             // if record already has a serial number, yell out.
             if (rec.getSerialNumber() != null) {
                 String message = CMS.getLogMessage("CMSCORE_KRA_INVALID_SERIAL_NUMBER", rec.getSerialNumber().toString());
-                logger.error(message);
+                logger.error("EnrollmentService: " + message);
 
-                signedAuditLogger.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
+                auditor.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
                         auditSubjectID,
                         auditRequesterID,
                         requestId,
@@ -528,16 +569,20 @@ public class EnrollmentService implements IService {
 
             // set authz realm if available
             String realm = request.getRealm();
+            logger.debug("EnrollmentService: - realm: " + realm);
+
             if (realm != null) {
                 rec.set(KeyRecord.ATTR_REALM, realm);
             }
 
             try {
-                rec.setWrappingParams(params, allowEncDecrypt_archival);
+                String storageKeyAlg = mStorageUnit.getPublicKey().getAlgorithm();
+                rec.setWrappingParams(params, allowEncDecrypt_archival, storageKeyAlg);
             } catch (Exception e) {
-                logger.error("Failed to store wrapping parameters", e);
+                logger.error("EnrollmentService: Unable to store wrapping parameters: " + e.getMessage(), e);
+
                 // TODO(alee) Set correct audit message here
-                signedAuditLogger.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
+                auditor.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
                         auditSubjectID,
                         auditRequesterID,
                         requestId,
@@ -546,18 +591,17 @@ public class EnrollmentService implements IService {
                         e.toString(),
                         null));
 
-                throw new EKRAException(
-                        CMS.getUserMessage("CMS_KRA_INVALID_STATE") + ": " + e, e);
+                throw new EKRAException(CMS.getUserMessage("CMS_KRA_INVALID_STATE") + ": " + e.getMessage(), e);
             }
 
-            KeyRepository storage = mKRA.getKeyRepository();
+            KeyRepository storage = engine.getKeyRepository();
             BigInteger serialNo = storage.getNextSerialNumber();
 
             if (serialNo == null) {
                 String message = CMS.getLogMessage("CMSCORE_KRA_GET_NEXT_SERIAL");
-                logger.error(message);
+                logger.error("EnrollmentService: " + message);
 
-                signedAuditLogger.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
+                auditor.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
                         auditSubjectID,
                         auditRequesterID,
                         requestId,
@@ -566,9 +610,9 @@ public class EnrollmentService implements IService {
                         message,
                         null));
 
-                throw new EKRAException(
-                        CMS.getUserMessage("CMS_KRA_INVALID_STATE") + ": " + message);
+                throw new EKRAException(CMS.getUserMessage("CMS_KRA_INVALID_STATE") + ": " + message);
             }
+
             if (i == 0) {
                 rec.set(KeyRecord.ATTR_ID, serialNo);
                 request.setExtData(ATTR_KEY_RECORD, serialNo);
@@ -577,7 +621,8 @@ public class EnrollmentService implements IService {
                 request.setExtData(ATTR_KEY_RECORD + i, serialNo);
             }
 
-            logger.info("KRA adding key record " + serialNo);
+            KeyId keyID = new KeyId(serialNo);
+            logger.info("EnrollmentService: Adding key record " + keyID.toHexString());
 
             if (statsSub != null) {
                 statsSub.startTiming("store_key");
@@ -587,39 +632,37 @@ public class EnrollmentService implements IService {
                 statsSub.endTiming("store_key");
             }
 
-            logger.debug("EnrollmentService: key record 0x" + serialNo.toString(16)
-                        + " (" + owner + ") archived");
-
-            logger.info("key record 0x" +
-                    serialNo.toString(16)
+            logger.info("EnrollmentService: Key record " +
+                    keyID.toHexString()
                     + " (" + owner + ") archived");
 
             // for audit log
             String authMgr = AuditFormat.NOAUTH;
 
             if (authToken != null) {
-                authMgr =
-                        authToken.getInString(AuthToken.TOKEN_AUTHMGR_INST_NAME);
+                authMgr = authToken.getInString(AuthToken.TOKEN_AUTHMGR_INST_NAME);
             }
+
             logger.info(
-                    AuditFormat.FORMAT,
+                    "EnrollmentService: " + AuditFormat.FORMAT,
                     Request.KEYARCHIVAL_REQUEST,
                     request.getRequestId(),
                     AuditFormat.FROMAGENT + " agentID: " + agentId,
                     authMgr,
                     "completed",
                     owner,
-                    "serial number: 0x" + serialNo.toString(16)
+                    "serial number: " + keyID.toHexString()
             );
 
             auditPublicKey = auditPublicKey(rec);
-            signedAuditLogger.log(SecurityDataArchivalProcessedEvent.createSuccessEvent(
-                        auditSubjectID,
-                        auditRequesterID,
-                        requestId,
-                        null,
-                        new KeyId(rec.getSerialNumber()),
-                        auditPublicKey));
+            auditor.log(
+                    SecurityDataArchivalProcessedEvent.createSuccessEvent(
+                    auditSubjectID,
+                    auditRequesterID,
+                    requestId,
+                    null,
+                    new KeyId(rec.getSerialNumber()),
+                    auditPublicKey));
 
             // Xxx - should sign this proof of archival
             ProofOfArchival mProof = new ProofOfArchival(serialNo,
@@ -628,12 +671,11 @@ public class EnrollmentService implements IService {
 
             DerOutputStream mProofOut = new DerOutputStream();
             mProof.encode(mProofOut);
+
             if (i == 0) {
-                request.setExtData(ATTR_PROOF_OF_ARCHIVAL,
-                        mProofOut.toByteArray());
+                request.setExtData(ATTR_PROOF_OF_ARCHIVAL, mProofOut.toByteArray());
             } else {
-                request.setExtData(ATTR_PROOF_OF_ARCHIVAL + i,
-                        mProofOut.toByteArray());
+                request.setExtData(ATTR_PROOF_OF_ARCHIVAL + i, mProofOut.toByteArray());
             }
 
         } // for
@@ -649,12 +691,13 @@ public class EnrollmentService implements IService {
 
         request.setExtData(Request.RESULT, Request.RES_SUCCESS);
 
-        /* zero out the fields */
+        // zero out the fields
         request.setExtData(Request.CTX_CERT_REQUEST, "");
         request.setExtData(Request.REQUEST_ARCHIVE_OPTIONS, "");
         request.setExtData(ATTR_PROOF_OF_ARCHIVAL, "");
         request.setExtData(Request.REQUEST_KEY, "");
-        /* delete the fields */
+
+        // delete the fields
         request.deleteExtData(Request.CTX_CERT_REQUEST);
         request.deleteExtData(Request.REQUEST_ARCHIVE_OPTIONS);
         request.deleteExtData(ATTR_PROOF_OF_ARCHIVAL);
@@ -664,7 +707,7 @@ public class EnrollmentService implements IService {
         request.setExtData("delayLDAPCommit", "false");
 
         // update request
-        logger.info("KRA updating request");
+        logger.info("EnrollmentService: Updating request");
         engine.getRequestRepository().updateRequest(request);
 
         if (statsSub != null) {
@@ -791,12 +834,11 @@ public class EnrollmentService implements IService {
         }
         if (options.size() == 0) {
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_INVALID_ATTRIBUTE", "PKIArchiveOptions found"));
-        } else {
-            PKIArchiveOptionsContainer p[] = new PKIArchiveOptionsContainer[options.size()];
-
-            options.copyInto(p);
-            return p;
         }
+        PKIArchiveOptionsContainer p[] = new PKIArchiveOptionsContainer[options.size()];
+
+        options.copyInto(p);
+        return p;
     }
 
     /**
@@ -946,11 +988,7 @@ public class EnrollmentService implements IService {
             key = base64Data.replace("\r", "").replace("\n", "");
         }
         String checkKey = key.trim();
-        if (checkKey.equals("")) {
-            return ILogger.SIGNED_AUDIT_EMPTY_VALUE;
-        } else {
-            return checkKey;
-        }
+        return checkKey.equals("") ? ILogger.SIGNED_AUDIT_EMPTY_VALUE : checkKey;
     }
 
     /**

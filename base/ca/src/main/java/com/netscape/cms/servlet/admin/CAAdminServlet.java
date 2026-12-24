@@ -25,20 +25,22 @@ import java.util.Enumeration;
 
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
 import org.dogtagpki.server.ca.CAConfig;
 import org.dogtagpki.server.ca.CAEngine;
 import org.dogtagpki.server.ca.CAEngineConfig;
-import org.dogtagpki.server.ca.ICMSCRLExtensions;
-import org.dogtagpki.server.ca.ICertificateAuthority;
 import org.mozilla.jss.netscape.security.util.Utils;
 
+import com.netscape.ca.CMSCRLExtensions;
 import com.netscape.ca.CRLConfig;
+import com.netscape.ca.CRLExtensionConfig;
+import com.netscape.ca.CRLExtensionsConfig;
 import com.netscape.ca.CRLIssuingPoint;
 import com.netscape.ca.CRLIssuingPointConfig;
-import com.netscape.ca.CRLIssuingPointExtensionsConfig;
 import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.IExtendedPluginInfo;
@@ -46,22 +48,31 @@ import com.netscape.certsrv.common.Constants;
 import com.netscape.certsrv.common.NameValuePairs;
 import com.netscape.certsrv.common.OpDef;
 import com.netscape.certsrv.common.ScopeDef;
+import com.netscape.certsrv.connector.ConnectorConfig;
+import com.netscape.certsrv.connector.ConnectorsConfig;
 import com.netscape.certsrv.logging.AuditEvent;
 import com.netscape.certsrv.logging.ILogger;
-import com.netscape.certsrv.request.IRequestListener;
+import com.netscape.certsrv.request.RequestListener;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.dbs.CertificateRepository;
 import com.netscape.cmscore.dbs.DBSubsystem;
+import com.netscape.cmscore.logging.Auditor;
 
 /**
  * A class representings an administration servlet for Certificate
  * Authority. This servlet is responsible to serve CA
  * administrative operations such as configuration parameter
  * updates.
- *
- * @version $Revision$, $Date$
  */
+@WebServlet(
+        name = "caca",
+        urlPatterns = "/caadmin",
+        initParams = {
+                @WebInitParam(name="ID",       value="caca"),
+                @WebInitParam(name="AuthzMgr", value="BasicAclAuthz")
+        }
+)
 public class CAAdminServlet extends AdminServlet {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CAAdminServlet.class);
@@ -72,7 +83,6 @@ public class CAAdminServlet extends AdminServlet {
 
     private final static String INFO = "CAAdminServlet";
 
-    private CertificateAuthority mCA;
     protected static final String PROP_ENABLED = "enabled";
 
     /**
@@ -88,8 +98,6 @@ public class CAAdminServlet extends AdminServlet {
     @Override
     public void init(ServletConfig config) throws ServletException {
         super.init(config);
-        CAEngine engine = CAEngine.getInstance();
-        mCA = engine.getCA();
     }
 
     /**
@@ -263,9 +271,12 @@ public class CAAdminServlet extends AdminServlet {
     private void getNotificationRevCompConfig(HttpServletRequest req, HttpServletResponse resp)
             throws IOException, EBaseException {
 
-        CAConfig config = mCA.getConfigStore();
-        ConfigStore nc = config.getSubStore(ICertificateAuthority.PROP_NOTIFY_SUBSTORE, ConfigStore.class);
-        ConfigStore rc = nc.getSubStore(ICertificateAuthority.PROP_CERT_REVOKED_SUBSTORE, ConfigStore.class);
+        CAEngine engine = (CAEngine) getCMSEngine();
+        CAEngineConfig engineConfig = engine.getConfig();
+        CAConfig caConfig = engineConfig.getCAConfig();
+
+        ConfigStore nc = caConfig.getSubStore(CertificateAuthority.PROP_NOTIFY_SUBSTORE, ConfigStore.class);
+        ConfigStore rc = nc.getSubStore(CertificateAuthority.PROP_CERT_REVOKED_SUBSTORE, ConfigStore.class);
 
         getNotificationCompConfig(req, resp, rc);
     }
@@ -273,9 +284,12 @@ public class CAAdminServlet extends AdminServlet {
     private void getNotificationReqCompConfig(HttpServletRequest req, HttpServletResponse resp)
             throws IOException, EBaseException {
 
-        CAConfig config = mCA.getConfigStore();
-        ConfigStore nc = config.getSubStore(ICertificateAuthority.PROP_NOTIFY_SUBSTORE, ConfigStore.class);
-        ConfigStore rc = nc.getSubStore(ICertificateAuthority.PROP_CERT_ISSUED_SUBSTORE, ConfigStore.class);
+        CAEngine engine = (CAEngine) getCMSEngine();
+        CAEngineConfig engineConfig = engine.getConfig();
+        CAConfig caConfig = engineConfig.getCAConfig();
+
+        ConfigStore nc = caConfig.getSubStore(CertificateAuthority.PROP_NOTIFY_SUBSTORE, ConfigStore.class);
+        ConfigStore rc = nc.getSubStore(CertificateAuthority.PROP_CERT_ISSUED_SUBSTORE, ConfigStore.class);
 
         getNotificationCompConfig(req, resp, rc);
     }
@@ -288,9 +302,11 @@ public class CAAdminServlet extends AdminServlet {
 
         NameValuePairs params = new NameValuePairs();
 
-        CAConfig config = mCA.getConfigStore();
-        ConfigStore nc = config.getSubStore(ICertificateAuthority.PROP_NOTIFY_SUBSTORE, ConfigStore.class);
-        ConfigStore riq = nc.getSubStore(ICertificateAuthority.PROP_REQ_IN_Q_SUBSTORE, ConfigStore.class);
+        CAEngine engine = (CAEngine) getCMSEngine();
+        CAEngineConfig engineConfig = engine.getConfig();
+        CAConfig caConfig = engineConfig.getCAConfig();
+        ConfigStore nc = caConfig.getSubStore(CertificateAuthority.PROP_NOTIFY_SUBSTORE, ConfigStore.class);
+        ConfigStore riq = nc.getSubStore(CertificateAuthority.PROP_REQ_IN_Q_SUBSTORE, ConfigStore.class);
 
         Enumeration<String> e = req.getParameterNames();
 
@@ -319,11 +335,11 @@ public class CAAdminServlet extends AdminServlet {
     private void setNotificationRIQConfig(HttpServletRequest req, HttpServletResponse resp)
             throws IOException, EBaseException {
 
-        CAEngine engine = CAEngine.getInstance();
+        CAEngine engine = (CAEngine) getCMSEngine();
         CAEngineConfig engineConfig = engine.getConfig();
         CAConfig config = engineConfig.getCAConfig();
-        ConfigStore nc = config.getSubStore(ICertificateAuthority.PROP_NOTIFY_SUBSTORE, ConfigStore.class);
-        ConfigStore riq = nc.getSubStore(ICertificateAuthority.PROP_REQ_IN_Q_SUBSTORE, ConfigStore.class);
+        ConfigStore nc = config.getSubStore(CertificateAuthority.PROP_NOTIFY_SUBSTORE, ConfigStore.class);
+        ConfigStore riq = nc.getSubStore(CertificateAuthority.PROP_REQ_IN_Q_SUBSTORE, ConfigStore.class);
 
         //set rest of the parameters
         Enumeration<String> e = req.getParameterNames();
@@ -374,7 +390,7 @@ public class CAAdminServlet extends AdminServlet {
      * handle setting request complete notification config info
      */
     private void setNotificationCompConfig(HttpServletRequest req, HttpServletResponse resp, ConfigStore rc,
-            IRequestListener thisListener) throws IOException, EBaseException {
+            RequestListener thisListener) throws IOException, EBaseException {
 
         //set rest of the parameters
         Enumeration<String> e = req.getParameterNames();
@@ -424,11 +440,11 @@ public class CAAdminServlet extends AdminServlet {
     private void setNotificationRevCompConfig(HttpServletRequest req, HttpServletResponse resp)
             throws IOException, EBaseException {
 
-        CAEngine engine = CAEngine.getInstance();
+        CAEngine engine = (CAEngine) getCMSEngine();
         CAEngineConfig engineConfig = engine.getConfig();
         CAConfig config = engineConfig.getCAConfig();
-        ConfigStore nc = config.getSubStore(ICertificateAuthority.PROP_NOTIFY_SUBSTORE, ConfigStore.class);
-        ConfigStore rc = nc.getSubStore(ICertificateAuthority.PROP_CERT_REVOKED_SUBSTORE, ConfigStore.class);
+        ConfigStore nc = config.getSubStore(CertificateAuthority.PROP_NOTIFY_SUBSTORE, ConfigStore.class);
+        ConfigStore rc = nc.getSubStore(CertificateAuthority.PROP_CERT_REVOKED_SUBSTORE, ConfigStore.class);
 
         setNotificationCompConfig(req, resp, rc, engine.getCertRevokedListener());
     }
@@ -436,11 +452,11 @@ public class CAAdminServlet extends AdminServlet {
     private void setNotificationReqCompConfig(HttpServletRequest req, HttpServletResponse resp)
             throws IOException, EBaseException {
 
-        CAEngine engine = CAEngine.getInstance();
+        CAEngine engine = (CAEngine) getCMSEngine();
         CAEngineConfig engineConfig = engine.getConfig();
         CAConfig config = engineConfig.getCAConfig();
-        ConfigStore nc = config.getSubStore(ICertificateAuthority.PROP_NOTIFY_SUBSTORE, ConfigStore.class);
-        ConfigStore rc = nc.getSubStore(ICertificateAuthority.PROP_CERT_ISSUED_SUBSTORE, ConfigStore.class);
+        ConfigStore nc = config.getSubStore(CertificateAuthority.PROP_NOTIFY_SUBSTORE, ConfigStore.class);
+        ConfigStore rc = nc.getSubStore(CertificateAuthority.PROP_CERT_ISSUED_SUBSTORE, ConfigStore.class);
 
         setNotificationCompConfig(req, resp, rc, engine.getCertIssuedListener());
 
@@ -449,7 +465,7 @@ public class CAAdminServlet extends AdminServlet {
     private void listCRLIPsConfig(HttpServletResponse resp) throws IOException {
         NameValuePairs params = new NameValuePairs();
 
-        CAEngine engine = CAEngine.getInstance();
+        CAEngine engine = (CAEngine) getCMSEngine();
 
         for (CRLIssuingPoint ip : engine.getCRLIssuingPoints()) {
             if (ip != null) {
@@ -467,7 +483,7 @@ public class CAAdminServlet extends AdminServlet {
 
     private void getCRLIPsConfig(HttpServletRequest req, HttpServletResponse resp) throws IOException {
 
-        CAEngine engine = CAEngine.getInstance();
+        CAEngine engine = (CAEngine) getCMSEngine();
         NameValuePairs params = new NameValuePairs();
 
         String id = req.getParameter(Constants.RS_ID);
@@ -522,6 +538,11 @@ public class CAAdminServlet extends AdminServlet {
     private void addCRLIPsConfig(HttpServletRequest req,
             HttpServletResponse resp)
             throws ServletException, IOException, EBaseException {
+
+        CAEngine engine = (CAEngine) getCMSEngine();
+        CAEngineConfig engineConfig = engine.getConfig();
+        Auditor auditor = engine.getAuditor();
+
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
 
@@ -540,7 +561,7 @@ public class CAAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, "Missing CRL IP name", null, resp);
                 return;
@@ -557,7 +578,7 @@ public class CAAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, "Missing CRL IP description", null, resp);
                 return;
@@ -575,9 +596,9 @@ public class CAAdminServlet extends AdminServlet {
                 params.put(Constants.PR_ENABLED, Constants.TRUE);
             }
 
-            CAConfig caConfig = mCA.getConfigStore();
+            CAConfig caConfig = engineConfig.getCAConfig();
             CRLConfig crlConfig = caConfig.getCRLConfig();
-            Enumeration<String> crlNames = crlConfig.getSubStoreNames();
+            Enumeration<String> crlNames = crlConfig.getSubStoreNames().elements();
 
             while (crlNames.hasMoreElements()) {
                 String name = crlNames.nextElement();
@@ -590,13 +611,13 @@ public class CAAdminServlet extends AdminServlet {
                                 ILogger.FAILURE,
                                 auditParams(req));
 
-                    audit(auditMessage);
+                    auditor.log(auditMessage);
 
                     sendResponse(ERROR, ipId + " CRL IP already exists", null, resp);
                     return;
                 }
             }
-            if (!mCA.addCRLIssuingPoint(crlConfig, ipId, enable, desc)) {
+            if (!engine.addCRLIssuingPoint(crlConfig, ipId, enable, desc)) {
                 // store a message in the signed audit log file
                 auditMessage = CMS.getLogMessage(
                             AuditEvent.CONFIG_CRL_PROFILE,
@@ -604,7 +625,7 @@ public class CAAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, "Cannot add or edit CRL IP", null, resp);
                 return;
@@ -618,7 +639,7 @@ public class CAAdminServlet extends AdminServlet {
                         ILogger.SUCCESS,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             sendResponse(SUCCESS, null, params, resp);
         } catch (EBaseException eAudit1) {
@@ -629,7 +650,7 @@ public class CAAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit1;
@@ -641,7 +662,7 @@ public class CAAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit2;
@@ -653,7 +674,7 @@ public class CAAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit3;
@@ -679,7 +700,10 @@ public class CAAdminServlet extends AdminServlet {
             HttpServletResponse resp)
             throws ServletException, IOException, EBaseException {
 
-        CAEngine engine = CAEngine.getInstance();
+        CAEngine engine = (CAEngine) getCMSEngine();
+        CAEngineConfig engineConfig = engine.getConfig();
+        CAConfig caConfig = engineConfig.getCAConfig();
+        Auditor auditor = engine.getAuditor();
 
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
@@ -699,7 +723,7 @@ public class CAAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, "Missing CRL IP name", null, resp);
                 return;
@@ -716,7 +740,7 @@ public class CAAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, "Missing CRL IP description", null, resp);
                 return;
@@ -734,10 +758,9 @@ public class CAAdminServlet extends AdminServlet {
                 params.put(Constants.PR_ENABLED, Constants.TRUE);
             }
 
-            CAConfig caConfig = mCA.getConfigStore();
             CRLConfig crlConfig = caConfig.getCRLConfig();
             boolean done = false;
-            Enumeration<String> crlNames = crlConfig.getSubStoreNames();
+            Enumeration<String> crlNames = crlConfig.getSubStoreNames().elements();
 
             while (crlNames.hasMoreElements()) {
                 String name = crlNames.nextElement();
@@ -769,7 +792,7 @@ public class CAAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, "Missing CRL IP " + ipId, null, resp);
                 return;
@@ -783,7 +806,7 @@ public class CAAdminServlet extends AdminServlet {
                         ILogger.SUCCESS,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             sendResponse(SUCCESS, null, params, resp);
         } catch (EBaseException eAudit1) {
@@ -794,7 +817,7 @@ public class CAAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit1;
@@ -806,7 +829,7 @@ public class CAAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit2;
@@ -818,7 +841,7 @@ public class CAAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit3;
@@ -843,6 +866,11 @@ public class CAAdminServlet extends AdminServlet {
     private void deleteCRLIPsConfig(HttpServletRequest req,
             HttpServletResponse resp)
             throws ServletException, IOException, EBaseException {
+
+        CAEngine engine = (CAEngine) getCMSEngine();
+        CertificateAuthority ca = engine.getCA();
+        Auditor auditor = engine.getAuditor();
+
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
 
@@ -854,16 +882,16 @@ public class CAAdminServlet extends AdminServlet {
             String id = req.getParameter(Constants.RS_ID);
 
             if (id != null && id.length() > 0) {
-                CAConfig caConfig = mCA.getConfigStore();
+                CAConfig caConfig = ca.getConfigStore();
                 CRLConfig crlConfig = caConfig.getCRLConfig();
                 boolean done = false;
-                Enumeration<String> crlNames = crlConfig.getSubStoreNames();
+                Enumeration<String> crlNames = crlConfig.getSubStoreNames().elements();
 
                 while (crlNames.hasMoreElements()) {
                     String name = crlNames.nextElement();
 
                     if (id.equals(name)) {
-                        mCA.deleteCRLIssuingPoint(crlConfig, id);
+                        engine.deleteCRLIssuingPoint(ca, crlConfig, id);
                         done = true;
                         break;
                     }
@@ -876,7 +904,7 @@ public class CAAdminServlet extends AdminServlet {
                                 ILogger.FAILURE,
                                 auditParams(req));
 
-                    audit(auditMessage);
+                    auditor.log(auditMessage);
 
                     sendResponse(ERROR, "Missing CRL IP " + id, null, resp);
                     return;
@@ -891,7 +919,7 @@ public class CAAdminServlet extends AdminServlet {
                         ILogger.SUCCESS,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             sendResponse(SUCCESS, null, params, resp);
         } catch (EBaseException eAudit1) {
@@ -902,7 +930,7 @@ public class CAAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit1;
@@ -914,7 +942,7 @@ public class CAAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit2;
@@ -926,7 +954,7 @@ public class CAAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit3;
@@ -935,7 +963,7 @@ public class CAAdminServlet extends AdminServlet {
 
     private void getCRLExtsConfig(HttpServletRequest req, HttpServletResponse resp) throws IOException {
 
-        CAEngine engine = CAEngine.getInstance();
+        CAEngine engine = (CAEngine) getCMSEngine();
 
         NameValuePairs params = new NameValuePairs();
 
@@ -954,11 +982,11 @@ public class CAAdminServlet extends AdminServlet {
             ipId = name;
         }
         if (ipId == null || ipId.length() <= 0) {
-            ipId = ICertificateAuthority.PROP_MASTER_CRL;
+            ipId = CertificateAuthority.PROP_MASTER_CRL;
         }
 
         CRLIssuingPoint ip = engine.getCRLIssuingPoint(ipId);
-        ICMSCRLExtensions crlExts = ip.getCRLExtensions();
+        CMSCRLExtensions crlExts = ip.getCRLExtensions();
         String id = req.getParameter(Constants.RS_ID);
 
         if (id != null) {
@@ -987,7 +1015,10 @@ public class CAAdminServlet extends AdminServlet {
             HttpServletResponse resp)
             throws ServletException, IOException, EBaseException {
 
-        CAEngine engine = CAEngine.getInstance();
+        CAEngine engine = (CAEngine) getCMSEngine();
+        CAEngineConfig engineConfig = engine.getConfig();
+        CAConfig caConfig = engineConfig.getCAConfig();
+        Auditor auditor = engine.getAuditor();
 
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
@@ -1000,21 +1031,20 @@ public class CAAdminServlet extends AdminServlet {
             String ipId = req.getParameter(Constants.PR_ID);
 
             if (ipId == null || ipId.length() <= 0) {
-                ipId = ICertificateAuthority.PROP_MASTER_CRL;
+                ipId = CertificateAuthority.PROP_MASTER_CRL;
             }
 
             CRLIssuingPoint ip = engine.getCRLIssuingPoint(ipId);
-            ICMSCRLExtensions crlExts = ip.getCRLExtensions();
+            CMSCRLExtensions crlExts = ip.getCRLExtensions();
 
-            CAConfig caConfig = mCA.getConfigStore();
             CRLConfig crlConfig = caConfig.getCRLConfig();
             CRLIssuingPointConfig ipConfig = crlConfig.getCRLIssuingPointConfig(ipId);
-            CRLIssuingPointExtensionsConfig crlExtsConfig = ipConfig.getExtensionsConfig();
+            CRLExtensionsConfig crlExtsConfig = ipConfig.getExtensionsConfig();
 
             String id = req.getParameter(Constants.RS_ID);
 
             if (id != null) {
-                ConfigStore crlExtSubStore = crlExtsConfig.getSubStore(id, ConfigStore.class);
+                CRLExtensionConfig crlExtSubStore = crlExtsConfig.getExtensionConfig(id);
 
                 Enumeration<String> e = req.getParameterNames();
 
@@ -1048,7 +1078,7 @@ public class CAAdminServlet extends AdminServlet {
                         ILogger.SUCCESS,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             sendResponse(SUCCESS, null, null, resp);
         } catch (EBaseException eAudit1) {
@@ -1059,7 +1089,7 @@ public class CAAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit1;
@@ -1071,7 +1101,7 @@ public class CAAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit2;
@@ -1083,7 +1113,7 @@ public class CAAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit3;
@@ -1097,21 +1127,23 @@ public class CAAdminServlet extends AdminServlet {
         String id = req.getParameter(Constants.PR_ID);
 
         if (id == null || id.length() <= 0) {
-            id = ICertificateAuthority.PROP_MASTER_CRL;
+            id = CertificateAuthority.PROP_MASTER_CRL;
         }
 
-        CAConfig caConfig = mCA.getConfigStore();
+        CAEngine engine = (CAEngine) getCMSEngine();
+        CAEngineConfig engineConfig = engine.getConfig();
+        CAConfig caConfig = engineConfig.getCAConfig();
         CRLConfig crlConfig = caConfig.getCRLConfig();
         CRLIssuingPointConfig ipConfig = crlConfig.getCRLIssuingPointConfig(id);
-        CRLIssuingPointExtensionsConfig crlExtsConfig = ipConfig.getExtensionsConfig();
+        CRLExtensionsConfig crlExtsConfig = ipConfig.getExtensionsConfig();
 
         if (crlExtsConfig != null) {
-            Enumeration<String> enumExts = crlExtsConfig.getSubStoreNames();
+            Enumeration<String> enumExts = crlExtsConfig.getSubStoreNames().elements();
 
             while (enumExts.hasMoreElements()) {
                 String extName = enumExts.nextElement();
                 boolean crlExtEnabled = false;
-                ConfigStore crlExtSubStore = crlExtsConfig.getSubStore(extName, ConfigStore.class);
+                CRLExtensionConfig crlExtSubStore = crlExtsConfig.getExtensionConfig(extName);
                 Enumeration<String> properties = crlExtSubStore.getPropertyNames();
 
                 while (properties.hasMoreElements()) {
@@ -1151,7 +1183,7 @@ public class CAAdminServlet extends AdminServlet {
         String ipId = null;
         String name = null;
 
-        CAEngine engine = CAEngine.getInstance();
+        CAEngine engine = (CAEngine) getCMSEngine();
         Enumeration<CRLIssuingPoint> ips = Collections.enumeration(engine.getCRLIssuingPoints());
 
         if (ips.hasMoreElements()) {
@@ -1162,7 +1194,7 @@ public class CAAdminServlet extends AdminServlet {
         }
         if (ipId != null) {
             CRLIssuingPoint ip = engine.getCRLIssuingPoint(ipId);
-            ICMSCRLExtensions crlExts = ip.getCRLExtensions();
+            CMSCRLExtensions crlExts = ip.getCRLExtensions();
             name = crlExts.getClassPath(implName);
         }
         if (name != null) {
@@ -1203,7 +1235,10 @@ public class CAAdminServlet extends AdminServlet {
     private void setCRLConfig(HttpServletRequest req, HttpServletResponse resp)
             throws ServletException, IOException, EBaseException {
 
-        CAEngine engine = CAEngine.getInstance();
+        CAEngine engine = (CAEngine) getCMSEngine();
+        CAEngineConfig engineConfig = engine.getConfig();
+        CAConfig caConfig = engineConfig.getCAConfig();
+        Auditor auditor = engine.getAuditor();
 
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
@@ -1217,12 +1252,11 @@ public class CAAdminServlet extends AdminServlet {
 
             if (id == null || id.length() <= 0 ||
                     id.equals(Constants.RS_ID_CONFIG)) {
-                id = ICertificateAuthority.PROP_MASTER_CRL;
+                id = CertificateAuthority.PROP_MASTER_CRL;
             }
             CRLIssuingPoint ip = engine.getCRLIssuingPoint(id);
 
             //Save New Settings to the config file
-            CAConfig caConfig = mCA.getConfigStore();
             CRLConfig crlConfig = caConfig.getCRLConfig();
             CRLIssuingPointConfig ipConfig = crlConfig.getCRLIssuingPointConfig(id);
 
@@ -1256,7 +1290,7 @@ public class CAAdminServlet extends AdminServlet {
                         ILogger.SUCCESS,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             if (noRestart)
                 sendResponse(SUCCESS, null, null, resp);
@@ -1270,7 +1304,7 @@ public class CAAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit1;
@@ -1282,7 +1316,7 @@ public class CAAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit2;
@@ -1294,7 +1328,7 @@ public class CAAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit3;
@@ -1309,9 +1343,12 @@ public class CAAdminServlet extends AdminServlet {
 
         if (id == null || id.length() <= 0 ||
                 id.equals(Constants.RS_ID_CONFIG)) {
-            id = ICertificateAuthority.PROP_MASTER_CRL;
+            id = CertificateAuthority.PROP_MASTER_CRL;
         }
-        CAConfig caConfig = mCA.getConfigStore();
+
+        CAEngine engine = (CAEngine) getCMSEngine();
+        CAEngineConfig engineConfig = engine.getConfig();
+        CAConfig caConfig = engineConfig.getCAConfig();
         CRLConfig crlConfig = caConfig.getCRLConfig();
         CRLIssuingPointConfig ipConfig = crlConfig.getCRLIssuingPointConfig(id);
 
@@ -1337,14 +1374,16 @@ public class CAAdminServlet extends AdminServlet {
 
     private void getConnectorConfig(HttpServletRequest req, HttpServletResponse resp)
             throws IOException, EBaseException {
-        CAConfig caConfig = mCA.getConfigStore();
-        ConfigStore connectorConfig = caConfig.getSubStore("connector", ConfigStore.class);
-        ConfigStore caConnectorConfig = null;
+        CAEngine engine = (CAEngine) getCMSEngine();
+        CAEngineConfig engineConfig = engine.getConfig();
+        CAConfig caConfig = engineConfig.getCAConfig();
+        ConnectorsConfig connectorsConfig = caConfig.getConnectorsConfig();
+        ConnectorConfig caConnectorConfig = null;
 
         if (isKRAConnector(req)) {
-            caConnectorConfig = connectorConfig.getSubStore("KRA", ConfigStore.class);
+            caConnectorConfig = connectorsConfig.getConnectorConfig("KRA");
         } else if (isCLAConnector(req)) {
-            caConnectorConfig = connectorConfig.getSubStore("CLA", ConfigStore.class);
+            caConnectorConfig = connectorsConfig.getConnectorConfig("CLA");
         }
 
         Enumeration<String> enum1 = req.getParameterNames();
@@ -1370,16 +1409,18 @@ public class CAAdminServlet extends AdminServlet {
     private void setConnectorConfig(HttpServletRequest req, HttpServletResponse resp)
             throws IOException, EBaseException {
 
-        CAConfig caConfig = mCA.getConfigStore();
-        ConfigStore connectorConfig = caConfig.getSubStore("connector", ConfigStore.class);
-        ConfigStore caConnectorConfig = null;
+        CAEngine engine = (CAEngine) getCMSEngine();
+        CAEngineConfig engineConfig = engine.getConfig();
+        CAConfig caConfig = engineConfig.getCAConfig();
+        ConnectorsConfig connectorsConfig = caConfig.getConnectorsConfig();
+        ConnectorConfig caConnectorConfig = null;
 
         //        String nickname = CMS.getServerCertNickname();
 
         if (isKRAConnector(req)) {
-            caConnectorConfig = connectorConfig.getSubStore("KRA", ConfigStore.class);
+            caConnectorConfig = connectorsConfig.getConnectorConfig("KRA");
         } else if (isCLAConnector(req)) {
-            caConnectorConfig = connectorConfig.getSubStore("CLA", ConfigStore.class);
+            caConnectorConfig = connectorsConfig.getConnectorConfig("CLA");
         }
 
         Enumeration<String> enum1 = req.getParameterNames();
@@ -1452,7 +1493,7 @@ public class CAAdminServlet extends AdminServlet {
         String value = "false";
 
         /*
-         ISubsystem eeGateway =
+         Subsystem eeGateway =
          SubsystemRegistry.getInstance().get("eeGateway");
          if (eeGateway != null) {
          ConfigStore eeConfig = eeGateway.getConfigStore();
@@ -1465,13 +1506,14 @@ public class CAAdminServlet extends AdminServlet {
          params.add(Constants.PR_EE_ENABLED, value);
          */
 
-        CAEngine engine = CAEngine.getInstance();
+        CAEngine engine = (CAEngine) getCMSEngine();
+        CAEngineConfig engineConfig = engine.getConfig();
+        CAConfig caConfig = engineConfig.getCAConfig();
+
         DBSubsystem dbSubsystem = engine.getDBSubsystem();
         CertificateRepository cr = engine.getCertificateRepository();
 
-        CAConfig caConfig = mCA.getConfigStore();
-
-        value = caConfig.getString(ICertificateAuthority.PROP_ENABLE_PAST_CATIME, "false");
+        value = caConfig.getString(CertificateAuthority.PROP_ENABLE_PAST_CATIME, "false");
         params.put(Constants.PR_VALIDITY, value);
 
         getSigningAlgConfig(params);
@@ -1485,9 +1527,13 @@ public class CAAdminServlet extends AdminServlet {
     }
 
     private void getSigningAlgConfig(NameValuePairs params) {
+
+        CAEngine engine = (CAEngine) getCMSEngine();
+        CertificateAuthority ca = engine.getCA();
+
         params.put(Constants.PR_DEFAULT_ALGORITHM,
-                mCA.getDefaultAlgorithm());
-        String[] algorithms = mCA.getCASigningAlgorithms();
+                ca.getDefaultAlgorithm());
+        String[] algorithms = ca.getCASigningAlgorithms();
         StringBuffer algorStr = new StringBuffer();
 
         for (int i = 0; i < algorithms.length; i++) {
@@ -1502,24 +1548,24 @@ public class CAAdminServlet extends AdminServlet {
     }
 
     private void getSerialConfig(NameValuePairs params) {
-        params.put(Constants.PR_SERIAL,
-                mCA.getStartSerial());
+        CAEngine engine = (CAEngine) getCMSEngine();
+        params.put(Constants.PR_SERIAL, engine.getStartSerial());
     }
 
     private void getMaxSerialConfig(NameValuePairs params) {
-        params.put(Constants.PR_MAXSERIAL,
-                mCA.getMaxSerial());
+        CAEngine engine = (CAEngine) getCMSEngine();
+        params.put(Constants.PR_MAXSERIAL, engine.getMaxSerial());
     }
 
     private void setGeneralConfig(HttpServletRequest req, HttpServletResponse resp)
             throws IOException, EBaseException {
 
         /*
-         ISubsystem eeGateway =
+         Subsystem eeGateway =
          SubsystemRegistry.getInstance().get("eeGateway");
          */
 
-        CAEngine engine = CAEngine.getInstance();
+        CAEngine engine = (CAEngine) getCMSEngine();
         CAEngineConfig engineConfig = engine.getConfig();
         CAConfig caConfig = engineConfig.getCAConfig();
 
@@ -1549,14 +1595,18 @@ public class CAAdminServlet extends AdminServlet {
                  */
             } else if (key.equals(Constants.PR_VALIDITY)) {
                 engine.setEnablePastCATime(value);
-                caConfig.putString(ICertificateAuthority.PROP_ENABLE_PAST_CATIME, value);
+                caConfig.putString(CertificateAuthority.PROP_ENABLE_PAST_CATIME, value);
 
             } else if (key.equals(Constants.PR_DEFAULT_ALGORITHM)) {
-                mCA.setDefaultAlgorithm(value);
+                CertificateAuthority ca = engine.getCA();
+                ca.setDefaultAlgorithm(value);
+
             } else if (key.equals(Constants.PR_SERIAL)) {
-                mCA.setStartSerial(value);
+                engine.setStartSerial(value);
+
             } else if (key.equals(Constants.PR_MAXSERIAL)) {
-                mCA.setMaxSerial(value);
+                engine.setMaxSerial(value);
+
             } else if (key.equals(Constants.PR_SN_MANAGEMENT)) {
                 dbSubsystem.setEnableSerialMgmt(Boolean.valueOf(value));
             } else if (key.equals(Constants.PR_RANDOM_SN)) {

@@ -25,21 +25,21 @@ import java.util.Locale;
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
 import javax.servlet.ServletOutputStream;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
 import org.dogtagpki.server.authentication.AuthToken;
 import org.dogtagpki.server.authorization.AuthzToken;
 import org.dogtagpki.server.ca.CAEngine;
+import org.mozilla.jss.netscape.security.util.CrlPrettyPrint;
 import org.mozilla.jss.netscape.security.util.Utils;
 import org.mozilla.jss.netscape.security.x509.X509CRLImpl;
 
 import com.netscape.ca.CRLIssuingPoint;
-import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.authorization.EAuthzAccessDenied;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
-import com.netscape.certsrv.base.ICRLPrettyPrint;
 import com.netscape.cms.servlet.base.CMSServlet;
 import com.netscape.cms.servlet.common.CMSRequest;
 import com.netscape.cms.servlet.common.CMSTemplate;
@@ -48,15 +48,25 @@ import com.netscape.cms.servlet.common.ECMSGWException;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ArgBlock;
 import com.netscape.cmscore.cert.CrlCachePrettyPrint;
-import com.netscape.cmscore.cert.CrlPrettyPrint;
 import com.netscape.cmscore.dbs.CRLIssuingPointRecord;
 import com.netscape.cmscore.dbs.CRLRepository;
 
 /**
  * Retrieve CRL for a Certificate Authority
- *
- * @version $Revision$, $Date$
  */
+@WebServlet(
+        name = "caGetCRL",
+        urlPatterns = "/ee/ca/getCRL",
+        initParams = {
+                @WebInitParam(name="GetClientCert", value="false"),
+                @WebInitParam(name="AuthzMgr",      value="BasicAclAuthz"),
+                @WebInitParam(name="authority",     value="ca"),
+                @WebInitParam(name="interface",     value="ee"),
+                @WebInitParam(name="templatePath",  value="/ee/ca/displayCRL.template"),
+                @WebInitParam(name="ID",            value="caGetCRL"),
+                @WebInitParam(name="resourceID",    value="certServer.ee.crl")
+        }
+)
 public class GetCRL extends CMSServlet {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(GetCRL.class);
@@ -78,7 +88,7 @@ public class GetCRL extends CMSServlet {
         super.init(sc);
 
         mTemplates.remove(CMSRequest.SUCCESS);
-        mFormPath = "/" + mAuthority.getId() + "/" + TPL_FILE;
+        mFormPath = "/ca/" + TPL_FILE;
         if (mOutputTemplatePath != null)
             mFormPath = mOutputTemplatePath;
     }
@@ -114,15 +124,7 @@ public class GetCRL extends CMSServlet {
         }
 
         // Construct an ArgBlock
-        IArgBlock args = cmsReq.getHttpParams();
-
-        if (!(mAuthority instanceof CertificateAuthority)) {
-            logger.error(CMS.getLogMessage("CMSGW_CA_FROM_RA_NOT_IMP"));
-            cmsReq.setError(new ECMSGWException(
-                    CMS.getUserMessage("CMS_GW_NOT_YET_IMPLEMENTED")));
-            cmsReq.setStatus(CMSRequest.ERROR);
-            return;
-        }
+        ArgBlock args = cmsReq.getHttpParams();
 
         CMSTemplate form = null;
         Locale[] locale = new Locale[1];
@@ -167,10 +169,7 @@ public class GetCRL extends CMSServlet {
         CRLRepository crlRepository = engine.getCRLRepository();
 
         CRLIssuingPointRecord crlRecord = null;
-        CertificateAuthority ca = (CertificateAuthority) mAuthority;
-        CRLIssuingPoint crlIP = null;
-        if (ca != null)
-            crlIP = engine.getCRLIssuingPoint(crlId);
+        CRLIssuingPoint crlIP = engine.getCRLIssuingPoint(crlId);
 
         try {
             crlRecord = crlRepository.readCRLIssuingPointRecord(crlId);
@@ -307,7 +306,7 @@ public class GetCRL extends CMSServlet {
 
             if (op.equals("displayCRL")) {
                 if (crlDisplayType.equals("entireCRL") || crlDisplayType.equals("cachedCRL")) {
-                    ICRLPrettyPrint crlDetails = (crlDisplayType.equals("entireCRL")) ?
+                    CrlPrettyPrint crlDetails = (crlDisplayType.equals("entireCRL")) ?
                             new CrlPrettyPrint(crl) : new CrlCachePrettyPrint(crlIP);
                     String pageStart = args.getValueAsString("pageStart", null);
                     String pageSize = args.getValueAsString("pageSize", null);

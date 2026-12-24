@@ -55,26 +55,27 @@ class AddMissingCertProfiles(pki.server.upgrade.PKIServerUpgradeScriptlet):
             # Create the right file name
             file_name = '{}.cfg'.format(profile)
 
+            logger.info('Creating %s', file_name)
             path = os.path.join(subsystem.base_dir, 'profiles', 'ca', file_name)
+            self.backup(path)
 
-            if not os.path.exists(path):
-                logger.info('Creating %s', file_name)
-                self.backup(path)
-                # copy file from rpm installed to installed instance
-                instance.copyfile('/usr/share/pki/ca/profiles/ca/{}'.format(file_name), path)
+            instance.copyfile(
+                '/usr/share/pki/ca/profiles/ca/{}'.format(file_name),
+                path,
+                exist_ok=True)
 
             logger.info('Adding %s into profile.list', file_name)
             if profile not in profile_list:
                 profile_list.append(profile)
 
             logger.info('Adding profile.%s.class_id', profile)
-            subsystem.config['profile.{}.class_id'.format(profile)] = 'caEnrollImpl'
+            subsystem.set_config('profile.{}.class_id'.format(profile), 'caEnrollImpl')
 
             logger.info('Adding profile.%s.config', profile)
-            subsystem.config['profile.{}.config'.format(profile)] = path
+            subsystem.set_config('profile.{}.config'.format(profile), path)
 
         profile_list.sort()
-        subsystem.config['profile.list'] = ','.join(profile_list)
+        subsystem.set_config('profile.list', ','.join(profile_list))
 
         # Make a backup of existing CS.cfg before writing modified values
         self.backup(subsystem.cs_conf)

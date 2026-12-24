@@ -21,11 +21,10 @@
 """
 This module contains top-level classes and functions used by the Dogtag project.
 """
-from __future__ import absolute_import
-from __future__ import print_function
 
 from functools import wraps
 import cryptography.x509
+import json
 import ldap.dn
 import logging
 import os
@@ -36,7 +35,6 @@ import subprocess
 import sys
 
 import requests
-import six
 
 
 CONF_DIR = '/etc/pki'
@@ -127,7 +125,7 @@ def convert_x509_name_to_dn(name):
         oid = attr.oid
         attr_name = ATTR_NAME_BY_OID.get(oid, oid.dotted_string)
         attr_value = ldap.dn.escape_dn_chars(attr.value)
-        rdn = '%s=%s' % (attr_name, attr_value)
+        rdn = '{}={}'.format(attr_name, attr_value)
 
         if dn:
             dn = rdn + ',' + dn
@@ -156,7 +154,7 @@ def implementation_version():
 
 
 def get_info(name):
-    with open(PACKAGE_VERSION, 'r', encoding='utf-8') as input_file:
+    with open(PACKAGE_VERSION, encoding='utf-8') as input_file:
         for line in input_file:
             line = line.strip('\n')
 
@@ -253,7 +251,7 @@ class FIPS:
 
 
 # pylint: disable=R0903
-class Attribute(object):
+class Attribute:
     """
     Class representing a key/value pair.
 
@@ -267,7 +265,7 @@ class Attribute(object):
 
 
 # pylint: disable=R0903
-class AttributeList(object):
+class AttributeList:
     """
     Class representing a list of attributes.
 
@@ -280,7 +278,7 @@ class AttributeList(object):
         self.Attribute = []
 
 
-class ResourceMessage(object):
+class ResourceMessage:
     """
     This class is the basis for the various types of key requests.
     It is essentially a list of attributes.
@@ -434,19 +432,23 @@ def handle_exceptions():
                 # exception. We want to re-raise the HTTPError.
                 exc_type, exc_val, exc_tb = sys.exc_info()
                 try:
-                    json = exc_val.response.json()
+                    response = exc_val.response
+                    json_response = response.json()
+                    logger.debug('Response:\n%s', json.dumps(json_response, indent=4))
+
                 except ValueError:
                     # json raises ValueError. simplejson raises
                     # JSONDecodeError, which is a subclass of ValueError.
                     # re-raise original exception
-                    six.reraise(exc_type, exc_val, exc_tb)
+                    logger.debug('re-raise original exception ignoring exc_type: %s', exc_type)
+                    raise exc_val.with_traceback(exc_tb) from None
                 else:
                     # clear reference cycle
                     exc_type = exc_val = exc_tb = None
-                    clazz = json.get('ClassName')
+                    clazz = json_response.get('ClassName')
                     if clazz and clazz in EXCEPTION_MAPPINGS:
                         exception_class = EXCEPTION_MAPPINGS[clazz]
-                        pki_exception = exception_class.from_json(json)
+                        pki_exception = exception_class.from_json(json_response)
                         raise pki_exception
 
         return handler
@@ -454,19 +456,24 @@ def handle_exceptions():
     return exceptions_decorator
 
 
-class PropertyFile(object):
+class PropertyFile:
     """
     Class to manage property files  The contents of the property file
     are maintained internally as a list of properties.
 
     Properties are strings of the format <name> <delimiter> <value> where
-    '=' is the default delimiter.
+    '=' is the default delimiter. The value can optionally be quoted.
     """
 
-    def __init__(self, filename, delimiter='='):
+    def __init__(self, filename, delimiter='=', quote=None):
         """ Constructor """
+
+        if quote and len(quote) > 1:
+            raise Exception('Invalid quote character: ' + quote)
+
         self.filename = filename
         self.delimiter = delimiter
+        self.quote = quote
 
         self.lines = []
 
@@ -483,7 +490,7 @@ class PropertyFile(object):
             return
 
         # read all lines and preserve the original order
-        with open(self.filename, 'r', encoding='utf-8') as f_in:
+        with open(self.filename, encoding='utf-8') as f_in:
             for line in f_in:
                 line = line.strip('\n')
                 self.lines.append(line)
@@ -544,8 +551,8 @@ class PropertyFile(object):
         for i, line in enumerate(self.lines):
 
             # parse <key> <delimiter> <value>
-            match = re.match(r'^\s*([^%s]*)\s*%s\s*(.*)\s*$' % (self.delimiter, self.delimiter),
-                             line)
+            match = re.match(r'^\s*([^{}]*)\s*{}\s*(.*)\s*$'
+                             .format(self.delimiter, self.delimiter), line)
 
             if not match:
                 continue
@@ -564,13 +571,11 @@ class PropertyFile(object):
         :type name: str
         :return: str -- value of property
         """
-        result = None
-
         for line in self.lines:
 
             # parse <key> <delimiter> <value>
-            match = re.match(r'^\s*([^%s]*)\s*%s\s*(.*)\s*$' % (self.delimiter, self.delimiter),
-                             line)
+            match = re.match(r'^\s*([^{}]*)\s*{}\s*(.*)\s*$'
+                             .format(self.delimiter, self.delimiter), line)
 
             if not match:
                 continue
@@ -578,10 +583,16 @@ class PropertyFile(object):
             key = match.group(1)
             value = match.group(2)
 
-            if key.lower() == name.lower():
-                return value
+            if key.lower() != name.lower():
+                continue
 
-        return result
+            # remove quotes if any
+            if self.quote and value.startswith(self.quote) and value.endswith(self.quote):
+                value = value[1:-1]
+
+            return value
+
+        return None
 
     def set(self, name, value, index=None):
         """
@@ -595,11 +606,14 @@ class PropertyFile(object):
         :type index: int
         :return: None
         """
+        if self.quote:
+            value = self.quote + value + self.quote
+
         for i, line in enumerate(self.lines):
 
             # parse <key> <delimiter> <value>
-            match = re.match(r'^\s*([^%s]*)\s*%s\s*(.*)\s*$' % (self.delimiter, self.delimiter),
-                             line)
+            match = re.match(r'^\s*([^{}]*)\s*{}\s*(.*)\s*$'
+                             .format(self.delimiter, self.delimiter), line)
 
             if not match:
                 continue
@@ -627,8 +641,8 @@ class PropertyFile(object):
         for i, line in enumerate(self.lines):
 
             # parse <key> <delimiter> <value>
-            match = re.match(r'^\s*([^%s]*)\s*%s\s*(.*)\s*$' % (self.delimiter, self.delimiter),
-                             line)
+            match = re.match(r'^\s*([^{}]*)\s*{}\s*(.*)\s*$'.
+                             format(self.delimiter, self.delimiter), line)
 
             if not match:
                 continue
@@ -636,8 +650,15 @@ class PropertyFile(object):
             key = match.group(1)
             value = match.group(2)
 
-            if key.lower() == name.lower():
-                self.lines.pop(i)
-                return value
+            if key.lower() != name.lower():
+                continue
+
+            self.lines.pop(i)
+
+            # remove quotes if any
+            if self.quote and value.startswith(self.quote) and value.endswith(self.quote):
+                value = value[1:-1]
+
+            return value
 
         return None

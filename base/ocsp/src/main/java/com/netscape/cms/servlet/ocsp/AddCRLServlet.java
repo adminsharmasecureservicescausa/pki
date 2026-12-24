@@ -23,10 +23,13 @@ import java.security.cert.CRLException;
 import java.security.cert.X509CRL;
 import java.util.Date;
 import java.util.Locale;
+import java.util.Set;
 
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
 import javax.servlet.ServletOutputStream;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
@@ -34,19 +37,21 @@ import org.dogtagpki.server.authentication.AuthToken;
 import org.dogtagpki.server.authorization.AuthzToken;
 import org.dogtagpki.server.ocsp.OCSPEngine;
 import org.dogtagpki.server.ocsp.OCSPEngineConfig;
+import org.dogtagpki.util.cert.CertUtil;
 import org.mozilla.jss.CryptoManager;
 import org.mozilla.jss.crypto.CryptoToken;
 import org.mozilla.jss.netscape.security.util.Cert;
 import org.mozilla.jss.netscape.security.util.Utils;
+import org.mozilla.jss.netscape.security.x509.RevokedCertificate;
 import org.mozilla.jss.netscape.security.x509.X509CRLImpl;
 import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 import org.mozilla.jss.netscape.security.x509.X509ExtensionException;
 
 import com.netscape.certsrv.base.EBaseException;
+import com.netscape.certsrv.dbs.certdb.CertId;
 import com.netscape.certsrv.logging.AuditEvent;
 import com.netscape.certsrv.logging.ILogger;
 import com.netscape.certsrv.ocsp.IDefStore;
-import com.netscape.certsrv.util.IStatsSubsystem;
 import com.netscape.cms.servlet.base.CMSServlet;
 import com.netscape.cms.servlet.common.CMSRequest;
 import com.netscape.cms.servlet.common.CMSTemplate;
@@ -56,23 +61,33 @@ import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ArgBlock;
 import com.netscape.cmscore.dbs.CRLIssuingPointRecord;
 import com.netscape.cmscore.dbs.RepositoryRecord;
+import com.netscape.cmscore.logging.Auditor;
+import com.netscape.cmscore.util.StatsSubsystem;
 import com.netscape.cmsutil.crypto.CryptoUtil;
 import com.netscape.ocsp.OCSPAuthority;
 
 /**
  * Update the OCSP responder with a new CRL
- *
- * @version $Revision$ $Date$
  */
+@WebServlet(
+        name = "ocspAddCRL",
+        urlPatterns = "/agent/ocsp/addCRL",
+        initParams = {
+                @WebInitParam(name="GetClientCert", value="true"),
+                @WebInitParam(name="AuthzMgr",      value="BasicAclAuthz"),
+                @WebInitParam(name="interface",     value="agent"),
+                @WebInitParam(name="authority",     value="ocsp"),
+                @WebInitParam(name="ID",            value="ocspAddCRL"),
+                @WebInitParam(name="AuthMgr",       value="certUserDBAuthMgr"),
+                @WebInitParam(name="resourceID",    value="certServer.ocsp.crl"),
+                @WebInitParam(name="templatePath",  value="/agent/ocsp/addCRL.template")
+        }
+)
 public class AddCRLServlet extends CMSServlet {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(AddCRLServlet.class);
 
     private static final long serialVersionUID = 1476080474638590902L;
-    public static final String BEGIN_HEADER =
-            "-----BEGIN CERTIFICATE REVOCATION LIST-----";
-    public static final String END_HEADER =
-            "-----END CERTIFICATE REVOCATION LIST-----";
 
     private final static String TPL_FILE = "addCRL.template";
     private String mFormPath = null;
@@ -93,9 +108,12 @@ public class AddCRLServlet extends CMSServlet {
         super.init(sc);
         // override success to display own output.
 
-        mFormPath = "/" + mAuthority.getId() + "/" + TPL_FILE;
+        mFormPath = "/ocsp/" + TPL_FILE;
         mTemplates.remove(CMSRequest.SUCCESS);
-        mOCSPAuthority = (OCSPAuthority) mAuthority;
+
+        OCSPEngine engine = OCSPEngine.getInstance();
+        mOCSPAuthority = engine.getOCSP();
+
         if (mOutputTemplatePath != null)
             mFormPath = mOutputTemplatePath;
     }
@@ -128,11 +146,13 @@ public class AddCRLServlet extends CMSServlet {
 
         boolean CRLFetched = false;
         boolean CRLValidated = false;
+
+        Auditor auditor = engine.getAuditor();
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
         String auditCRLNum = ILogger.SIGNED_AUDIT_EMPTY_VALUE;
 
-        IStatsSubsystem statsSub = (IStatsSubsystem) engine.getSubsystem(IStatsSubsystem.ID);
+        StatsSubsystem statsSub = (StatsSubsystem) engine.getSubsystem(StatsSubsystem.ID);
         if (statsSub != null) {
             statsSub.startTiming("add_crl", true /* main action */);
         }
@@ -162,7 +182,7 @@ public class AddCRLServlet extends CMSServlet {
                         ILogger.FAILURE,
                         auditCRLNum);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 return;
             }
@@ -179,7 +199,7 @@ public class AddCRLServlet extends CMSServlet {
             }
 
             String b64 = cmsReq.getHttpReq().getParameter("crl");
-            logger.info("AddCRLServlet: CRL: " + b64);
+            logger.debug("AddCRLServlet: CRL:\n" + b64);
 
             if (b64 == null) {
                 // store a message in the signed audit log file
@@ -189,7 +209,7 @@ public class AddCRLServlet extends CMSServlet {
                         ILogger.FAILURE,
                         auditCRLNum);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 throw new ECMSGWException(
                         CMS.getUserMessage("CMS_GW_MISSING_CRL"));
@@ -222,7 +242,7 @@ public class AddCRLServlet extends CMSServlet {
                         ILogger.FAILURE,
                         auditCRLNum);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 throw new ECMSGWException(
                         CMS.getUserMessage("CMS_GW_DISPLAY_TEMPLATE_ERROR"));
@@ -232,7 +252,7 @@ public class AddCRLServlet extends CMSServlet {
             ArgBlock fixed = new ArgBlock();
             CMSTemplateParams argSet = new CMSTemplateParams(header, fixed);
 
-            if (b64.indexOf(BEGIN_HEADER) == -1) {
+            if (b64.indexOf(CertUtil.CRL_HEADER) == -1) {
                 logger.error(CMS.getLogMessage("CMSGW_MISSING_CRL_HEADER"));
 
                 // store a message in the signed audit log file
@@ -242,12 +262,12 @@ public class AddCRLServlet extends CMSServlet {
                         ILogger.FAILURE,
                         auditCRLNum);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 throw new ECMSGWException(CMS.getUserMessage(getLocale(req),
                                           "CMS_GW_MISSING_CRL_HEADER"));
             }
-            if (b64.indexOf(END_HEADER) == -1) {
+            if (b64.indexOf(CertUtil.CRL_FOOTER) == -1) {
                 logger.error(CMS.getLogMessage("CMSGW_MISSING_CRL_FOOTER"));
 
                 // store a message in the signed audit log file
@@ -257,7 +277,7 @@ public class AddCRLServlet extends CMSServlet {
                         ILogger.FAILURE,
                         auditCRLNum);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 throw new ECMSGWException(CMS.getUserMessage(getLocale(req),
                                           "CMS_GW_MISSING_CRL_FOOTER"));
@@ -294,12 +314,13 @@ public class AddCRLServlet extends CMSServlet {
                         ILogger.SUCCESS,
                         auditCRLNum);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 // acknowledge that the CRL has been retrieved
                 CRLFetched = true;
+
             } catch (Exception e) {
-                // error
+                logger.error("AddCRLServlet: Unable to parse CRL: " + e.getMessage(), e);
 
                 // store a message in the signed audit log file
                 auditMessage = CMS.getLogMessage(
@@ -308,12 +329,22 @@ public class AddCRLServlet extends CMSServlet {
                         ILogger.FAILURE,
                         auditCRLNum);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 throw new ECMSGWException(
                         CMS.getUserMessage("CMS_GW_DECODING_CRL_ERROR"));
             }
-            logger.info("AddCRLServlet: CRL Issuer DN " + crl.getIssuerDN().getName());
+
+            logger.info("AddCRLServlet: Issuer DN: " + crl.getIssuerDN().getName());
+
+            logger.info("AddCRLServlet: Revoked certs:");
+            Set<RevokedCertificate> certs = crl.getRevokedCertificates();
+            if (certs != null) {
+                for (RevokedCertificate cert : certs) {
+                    CertId certID = new CertId(cert.getSerialNumber());
+                    logger.info("AddCRLServlet: - " + certID.toHexString());
+                }
+            }
 
             CRLIssuingPointRecord pt = null;
 
@@ -321,7 +352,7 @@ public class AddCRLServlet extends CMSServlet {
                 pt = defStore.readCRLIssuingPoint(
                             crl.getIssuerDN().getName());
             } catch (Exception e) {
-                logger.error(CMS.getLogMessage("CMSGW_NO_CRL_ISSUING_POINT_FOUND", crl.getIssuerDN().getName()), e);
+                logger.error("Unable to retrieve CRL issuing point: " + e.getMessage(), e);
 
                 // store a message in the signed audit log file
                 auditMessage = CMS.getLogMessage(
@@ -329,12 +360,12 @@ public class AddCRLServlet extends CMSServlet {
                         auditSubjectID,
                         ILogger.FAILURE);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
-                throw new ECMSGWException(
-                        CMS.getUserMessage("CMS_GW_DECODING_CRL_ERROR"));
+                throw new ECMSGWException("Unable to retrieve CRL issuing point: " + e.getMessage(), e);
             }
-            logger.info("AddCRLServlet: IssuingPoint " + pt.getThisUpdate());
+
+            logger.info("AddCRLServlet: Issuing Point: " + pt.getThisUpdate());
 
             // verify CRL
             CryptoManager cmanager = null;
@@ -380,7 +411,7 @@ public class AddCRLServlet extends CMSServlet {
                             auditSubjectID,
                             ILogger.SUCCESS);
 
-                    audit(auditMessage);
+                    auditor.log(auditMessage);
 
                     // acknowledge that the CRL has been validated
                     CRLValidated = true;
@@ -394,7 +425,7 @@ public class AddCRLServlet extends CMSServlet {
                             auditSubjectID,
                             ILogger.FAILURE);
 
-                    audit(auditMessage);
+                    auditor.log(auditMessage);
 
                     throw new ECMSGWException(
                             CMS.getUserMessage("CMS_GW_DECODING_CRL_ERROR"));
@@ -409,14 +440,14 @@ public class AddCRLServlet extends CMSServlet {
                     (pt.getThisUpdate().getTime() >=
                     crl.getThisUpdate().getTime())) {
 
-                logger.warn("AddCRLServlet: no update, received CRL is older than current CRL");
+                logger.warn("AddCRLServlet: no update, received CRL is not newer than current CRL");
 
                 if (noUI) {
                     try {
                         resp.setContentType("application/text");
                         resp.getOutputStream().write("status=1\n".getBytes());
                         resp.getOutputStream().write(
-                                "error=Sent CRL is older than the current CRL\n".getBytes());
+                                "error=Sent CRL is not newer than the current CRL\n".getBytes());
                         resp.getOutputStream().flush();
                         cmsReq.setStatus(CMSRequest.SUCCESS);
 
@@ -426,10 +457,13 @@ public class AddCRLServlet extends CMSServlet {
                         //        already been logged at this point!
 
                         return;
+
                     } catch (Exception e) {
+                        logger.error("AddCRLServlet: " + e.getMessage(), e);
                     }
+
                 } else {
-                    logger.error("AddCRLServlet: CRL is older");
+                    logger.error("AddCRLServlet: CRL is not newer");
 
                     // NOTE:  The signed audit events
                     //        LOGGING_SIGNED_AUDIT_CRL_RETRIEVAL and
@@ -456,7 +490,9 @@ public class AddCRLServlet extends CMSServlet {
 
                         return;
                     } catch (Exception e) {
+                        logger.error("AddCRLServlet: " + e.getMessage(), e);
                     }
+
                 } else {
                     throw new ECMSGWException(CMS.getUserMessage("CMS_GW_DELTA_CRL_NOT_SUPPORTED"));
                 }
@@ -480,7 +516,7 @@ public class AddCRLServlet extends CMSServlet {
                         repRec);
                 logger.info("AddCRLServlet: Added CRL Updated " + Long.toString(crl.getThisUpdate().getTime()));
             } catch (Exception e) {
-                logger.warn("AddCRLServlet: add repository: " + e.getMessage(), e);
+                logger.error("AddCRLServlet: " + e.getMessage(), e);
             }
 
             logger.info("AddCRLServlet: Created CRL Repository " + Long.toString(crl.getThisUpdate().getTime()));
@@ -525,7 +561,9 @@ public class AddCRLServlet extends CMSServlet {
 
                 throw new ECMSGWException(CMS.getUserMessage("CMS_GW_DISPLAY_TEMPLATE_ERROR"), e);
             }
-        } catch (EBaseException eAudit1) {
+        } catch (EBaseException e) {
+            logger.error("AddCRLServlet: " + e.getMessage(), e);
+
             if (!CRLFetched) {
                 // store a message in the signed audit log file
                 auditMessage = CMS.getLogMessage(
@@ -534,7 +572,7 @@ public class AddCRLServlet extends CMSServlet {
                         ILogger.FAILURE,
                         auditCRLNum);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
             } else {
                 if (!CRLValidated) {
                     // store a message in the signed audit log file
@@ -543,10 +581,10 @@ public class AddCRLServlet extends CMSServlet {
                             auditSubjectID,
                             ILogger.FAILURE);
 
-                    audit(auditMessage);
+                    auditor.log(auditMessage);
                 }
             }
-            throw eAudit1;
+            throw e;
         }
         if (statsSub != null) {
             statsSub.endTiming("add_crl");

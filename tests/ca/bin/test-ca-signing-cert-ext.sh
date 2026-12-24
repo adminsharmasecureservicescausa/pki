@@ -24,3 +24,7 @@ echo "X509v3 Key Usage: critical" > expected
 echo "Digital Signature, Non Repudiation, Certificate Sign, CRL Sign" >> expected
 sed -En 'N; s/^ *(X509v3 Key Usage: .*)\n *(.*)$/\1\n\2/p; D' output | tee actual
 diff actual expected
+
+# verify there is no AIA extensions
+sed -En 'N; s/^ *(Authority Information Access: .*)\n *(.*)$/\1\n\2/p; D' output | tee actual
+diff actual /dev/null

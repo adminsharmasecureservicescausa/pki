@@ -17,10 +17,9 @@
 //--- END COPYRIGHT BLOCK ---
 package com.netscape.certsrv.account;
 
-import javax.ws.rs.core.Response;
-
 import com.netscape.certsrv.client.Client;
 import com.netscape.certsrv.client.PKIClient;
+import com.netscape.certsrv.client.SubsystemClient;
 
 /**
  * @author Endi S. Dewata
@@ -31,8 +30,12 @@ public class AccountClient extends Client {
 
     public boolean loggedIn;
 
+    public AccountClient(SubsystemClient subsystemClient) throws Exception {
+        this(subsystemClient.client, subsystemClient.name);
+    }
+
     public AccountClient(PKIClient client, String subsystem) throws Exception {
-        super(client, subsystem, null, "account");
+        super(client, subsystem, "account");
     }
 
     public AccountClient(PKIClient client, String subsystem, String prefix) throws Exception {
@@ -40,8 +43,7 @@ public class AccountClient extends Client {
     }
 
     public Account login() throws Exception {
-        Response response = get("login");
-        Account account = client.getEntity(response, Account.class);
+        Account account = get("login", Account.class);
         loggedIn = true;
 
         logger.info("Account:");
@@ -60,8 +62,7 @@ public class AccountClient extends Client {
     public void logout() throws Exception {
         if (!loggedIn) return;
 
-        Response response = get("logout");
-        client.getEntity(response, Void.class);
+        get("logout", Void.class);
         loggedIn = false;
     }
 }

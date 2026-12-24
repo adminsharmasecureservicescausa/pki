@@ -23,21 +23,26 @@ import java.io.InputStreamReader;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
-import org.dogtagpki.cli.CommandCLI;
+import org.dogtagpki.cli.CLIException;
 import org.mozilla.jss.netscape.security.x509.RevocationReason;
 
 import com.netscape.certsrv.ca.CACertClient;
 import com.netscape.certsrv.cert.CertData;
 import com.netscape.certsrv.cert.CertRequestInfo;
 import com.netscape.certsrv.cert.CertRevokeRequest;
+import com.netscape.certsrv.client.PKIClient;
+import com.netscape.certsrv.client.SubsystemClient;
 import com.netscape.certsrv.dbs.certdb.CertId;
 import com.netscape.certsrv.request.RequestStatus;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
 /**
  * @author Endi S. Dewata
+ *
+ * TODO: Add support for invalidity date
  */
-public class CACertHoldCLI extends CommandCLI {
+public class CACertHoldCLI extends SubsystemCommandCLI {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CACertHoldCLI.class);
 
@@ -50,11 +55,14 @@ public class CACertHoldCLI extends CommandCLI {
 
     @Override
     public void printHelp() {
-        formatter.printHelp(getFullName() + " <Serial Number> [OPTIONS...]", options);
+        formatter.printHelp(getFullName() + " [OPTIONS] <serial numbers>", options);
     }
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
+
         Option option = new Option(null, "comments", true, "Comments");
         option.setArgName("comments");
         options.addOption(option);
@@ -62,24 +70,18 @@ public class CACertHoldCLI extends CommandCLI {
         options.addOption(null, "force", false, "Force");
     }
 
-    @Override
-    public void execute(CommandLine cmd) throws Exception {
-
-        String[] cmdArgs = cmd.getArgs();
-
-        if (cmdArgs.length != 1) {
-            throw new Exception("Missing Serial Number.");
-        }
-
-        CertId certID = new CertId(cmdArgs[0]);
+    public void holdCert(
+            CACertClient certClient,
+            CertId certID,
+            String comments,
+            boolean force) throws Exception {
 
         MainCLI mainCLI = (MainCLI) getRoot();
         mainCLI.init();
 
-        CACertClient certClient = certCLI.getCertClient();
         CertData certData = certClient.reviewCert(certID);
 
-        if (!cmd.hasOption("force")) {
+        if (!force) {
 
             System.out.println("Placing certificate on-hold:");
 
@@ -98,7 +100,7 @@ public class CACertHoldCLI extends CommandCLI {
 
         CertRevokeRequest request = new CertRevokeRequest();
         request.setReason(RevocationReason.CERTIFICATE_HOLD.getLabel());
-        request.setComments(cmd.getOptionValue("comments"));
+        request.setComments(comments);
         request.setNonce(certData.getNonce());
 
         CertRequestInfo certRequestInfo = certClient.revokeCert(certID, request);
@@ -120,8 +122,40 @@ public class CACertHoldCLI extends CommandCLI {
                 CACertCLI.printCertData(certData, false, false);
             }
         } else {
-            MainCLI.printMessage("Request \"" + certRequestInfo.getRequestID() + "\": "
+            MainCLI.printMessage("Request \"" + certRequestInfo.getRequestID().toHexString() + "\": "
                     + certRequestInfo.getRequestStatus());
+        }
+    }
+
+    @Override
+    public void execute(CommandLine cmd) throws Exception {
+
+        String[] cmdArgs = cmd.getArgs();
+
+        if (cmdArgs.length == 0) {
+            throw new CLIException("Missing serial numbers");
+        }
+
+        String comments = cmd.getOptionValue("comments");
+        boolean force = cmd.hasOption("force");
+
+        MainCLI mainCLI = (MainCLI) getRoot();
+        mainCLI.init();
+
+        PKIClient client = getPKIClient();
+        SubsystemClient subsystemClient = getSubsystemClient(client);
+        CACertClient certClient = new CACertClient(subsystemClient);
+
+        for (String cmdArg : cmdArgs) {
+            CertId certID = null;
+            try {
+                certID = new CertId(cmdArg);
+                holdCert(certClient, certID, comments, force);
+            } catch (Exception e) {
+                mainCLI.handleException(new CLIException("Unable to hold certificate " + cmdArg + ": " + e.getMessage(), e));
+                // continue to the next cert
+            }
+
         }
     }
 }

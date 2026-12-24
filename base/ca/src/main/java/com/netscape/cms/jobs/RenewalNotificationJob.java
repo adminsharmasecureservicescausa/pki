@@ -20,29 +20,26 @@ package com.netscape.cms.jobs;
 import java.io.IOException;
 import java.text.DateFormat;
 import java.util.Date;
-import java.util.Enumeration;
 import java.util.StringTokenizer;
 
 import org.dogtagpki.server.ca.CAEngine;
 import org.dogtagpki.server.ca.CAEngineConfig;
 
-import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.IExtendedPluginInfo;
-import com.netscape.certsrv.base.ISubsystem;
 import com.netscape.certsrv.base.MetaInfo;
 import com.netscape.certsrv.notification.ENotificationException;
-import com.netscape.certsrv.notification.IEmailFormProcessor;
-import com.netscape.certsrv.notification.IEmailResolver;
-import com.netscape.certsrv.notification.IEmailResolverKeys;
-import com.netscape.certsrv.notification.IMailNotification;
+import com.netscape.certsrv.notification.EmailResolver;
 import com.netscape.certsrv.request.RequestId;
+import com.netscape.cms.notification.MailNotification;
 import com.netscape.cmscore.apps.CMS;
+import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.dbs.CertRecord;
 import com.netscape.cmscore.dbs.CertificateRepository;
+import com.netscape.cmscore.dbs.DBSearchResults;
 import com.netscape.cmscore.dbs.ElementProcessor;
-import com.netscape.cmscore.jobs.JobCron;
+import com.netscape.cmscore.jobs.JobConfig;
 import com.netscape.cmscore.jobs.JobsScheduler;
 import com.netscape.cmscore.notification.EmailFormProcessor;
 import com.netscape.cmscore.notification.EmailResolverKeys;
@@ -176,7 +173,6 @@ public class RenewalNotificationJob
         };
 
     protected CertificateRepository mCertDB;
-    protected CertificateAuthority mCA;
     protected boolean mSummary = false;
     protected String mEmailSender = null;
     protected String mEmailSubject = null;
@@ -257,24 +253,12 @@ public class RenewalNotificationJob
      * @exception EBaseException
      */
     @Override
-    public void init(ISubsystem owner, String id, String implName, ConfigStore config) throws EBaseException {
-        mConfig = config;
-        mId = id;
-        mImplName = implName;
+    public void init(JobsScheduler scheduler, String id, String implName, JobConfig config) throws EBaseException {
 
-        CAEngine engine = CAEngine.getInstance();
-        mCA = engine.getCA();
-        mCertDB = engine.getCertificateRepository();
+        super.init(scheduler, id, implName, config);
 
-        mCron = mConfig.getString(JobCron.PROP_CRON);
-        if (mCron == null) {
-            return;
-        }
-
-        // parse cron string into a JobCron class
-        JobsScheduler scheduler = (JobsScheduler) owner;
-
-        mJobCron = scheduler.createJobCron(mCron);
+        CAEngine caEngine = (CAEngine) engine;
+        mCertDB = caEngine.getCertificateRepository();
     }
 
     /**
@@ -283,12 +267,12 @@ public class RenewalNotificationJob
      */
     @Override
     public void run() {
-        CAEngine engine = CAEngine.getInstance();
-        CAEngineConfig cs = engine.getConfig();
+        CAEngine caEngine = (CAEngine) engine;
+        CAEngineConfig cs = caEngine.getConfig();
         try {
             // for forming renewal URL at template
             mHttpHost = cs.getHostname();
-            mHttpPort = engine.getEESSLPort();
+            mHttpPort = caEngine.getEESSLPort();
 
             // read from the configuration file
             mPreDays = mConfig.getInteger(PROP_NOTIFYTRIGGEROFFSET, 30); // in days
@@ -410,14 +394,14 @@ public class RenewalNotificationJob
                 }
 
                 ItemCounter ic = new ItemCounter();
-                CertRecProcessor cp = new CertRecProcessor(this, emailTemplate, summaryItemTemplate, ic);
+                CertRecProcessor cp = new CertRecProcessor(engine, this, emailTemplate, summaryItemTemplate, ic);
                 //CertRecordList list = mCertDB.findCertRecordsInList(filter, null, "serialno", 5);
                 //list.processCertRecords(0, list.getSize() - 1, cp);
 
-                Enumeration<Object> en = mCertDB.findCertRecs(filter);
+                DBSearchResults en = mCertDB.findCertRecs(filter);
 
                 while (en.hasMoreElements()) {
-                    Object element = en.nextElement();
+                    CertRecord element = (CertRecord) en.nextElement();
 
                     try {
                         cp.process(element);
@@ -436,19 +420,18 @@ public class RenewalNotificationJob
 
                         mSummaryHTML = mMailHTML;
 
-                        buildContentParams(IEmailFormProcessor.TOKEN_ID,
-                                mId);
+                        buildContentParams(EmailFormProcessor.TOKEN_ID, mId);
 
-                        buildContentParams(IEmailFormProcessor.TOKEN_SUMMARY_ITEM_LIST,
+                        buildContentParams(EmailFormProcessor.TOKEN_SUMMARY_ITEM_LIST,
                                 ic.mItemListContent);
-                        buildContentParams(IEmailFormProcessor.TOKEN_SUMMARY_TOTAL_NUM,
+                        buildContentParams(EmailFormProcessor.TOKEN_SUMMARY_TOTAL_NUM,
                                 String.valueOf(ic.mNumFail + ic.mNumSuccessful));
-                        buildContentParams(IEmailFormProcessor.TOKEN_SUMMARY_SUCCESS_NUM,
+                        buildContentParams(EmailFormProcessor.TOKEN_SUMMARY_SUCCESS_NUM,
                                 String.valueOf(ic.mNumSuccessful));
-                        buildContentParams(IEmailFormProcessor.TOKEN_SUMMARY_FAILURE_NUM,
+                        buildContentParams(EmailFormProcessor.TOKEN_SUMMARY_FAILURE_NUM,
                                 String.valueOf(ic.mNumFail));
 
-                        buildContentParams(IEmailFormProcessor.TOKEN_EXECUTION_TIME,
+                        buildContentParams(EmailFormProcessor.TOKEN_EXECUTION_TIME,
                                 nowString);
 
                         EmailFormProcessor summaryEmfp = new EmailFormProcessor();
@@ -478,56 +461,6 @@ public class RenewalNotificationJob
         }
     }
 
-    /**
-     * get instance id.
-     *
-     * @return a String identifier
-     */
-    @Override
-    public String getId() {
-        return mId;
-    }
-
-    /**
-     * set instance id.
-     *
-     * @param id String id of the instance
-     */
-    @Override
-    public void setId(String id) {
-        mId = id;
-    }
-
-    /**
-     * get cron string associated with this job
-     *
-     * @return a JobCron object that represents the schedule of this job
-     */
-    @Override
-    public JobCron getJobCron() {
-        return mJobCron;
-    }
-
-    /**
-     * gets the plugin name of this job.
-     *
-     * @return a String that is the name of this implementation
-     */
-    @Override
-    public String getImplName() {
-        return mImplName;
-    }
-
-    /**
-     * Gets the configuration substore used by this job
-     *
-     * @return configuration store
-     */
-    @Override
-    public ConfigStore getConfigStore() {
-        return mConfig;
-    }
-
     protected void mailUser(String subject,
             String msg,
             String sender,
@@ -535,8 +468,8 @@ public class RenewalNotificationJob
             CertRecord cr)
             throws IOException, ENotificationException, EBaseException {
 
-        CAEngine engine = CAEngine.getInstance();
-        IMailNotification mn = engine.getMailNotification();
+        CAEngine caEngine = (CAEngine) engine;
+        MailNotification mn = caEngine.getMailNotification();
 
         String rcp = null;
         //		boolean sendFailed = false;
@@ -546,17 +479,17 @@ public class RenewalNotificationJob
 
         try {
             if (req != null) {
-                keys.set(IEmailResolverKeys.KEY_REQUEST, req);
+                keys.set(EmailResolverKeys.KEY_REQUEST, req);
             }
             if (cr != null) {
                 Object c = cr.getCertificate();
 
                 if (c != null) {
-                    keys.set(IEmailResolverKeys.KEY_CERT, cr.getCertificate());
+                    keys.set(EmailResolverKeys.KEY_CERT, cr.getCertificate());
                 }
             }
 
-            IEmailResolver er = new ReqCertSANameEmailResolver();
+            EmailResolver er = new ReqCertSANameEmailResolver();
 
             rcp = er.getEmail(keys);
 
@@ -600,17 +533,23 @@ public class RenewalNotificationJob
     }
 }
 
-class CertRecProcessor extends ElementProcessor {
+class CertRecProcessor extends ElementProcessor<CertRecord> {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CertRecProcessor.class);
 
+    protected CMSEngine engine;
     protected RenewalNotificationJob mJob;
     protected String mEmailTemplate;
     protected String mSummaryItemTemplate;
     protected ItemCounter mIC;
 
-    public CertRecProcessor(RenewalNotificationJob job, String emailTemplate,
-            String summaryItemTemplate, ItemCounter ic) {
+    public CertRecProcessor(
+            CMSEngine engine,
+            RenewalNotificationJob job,
+            String emailTemplate,
+            String summaryItemTemplate,
+            ItemCounter ic) {
+        this.engine = engine;
         mJob = job;
         mEmailTemplate = emailTemplate;
         mSummaryItemTemplate = summaryItemTemplate;
@@ -618,19 +557,15 @@ class CertRecProcessor extends ElementProcessor {
     }
 
     @Override
-    public void process(Object o) throws EBaseException {
-
-        // Get each certRecord
-        CertRecord cr = (CertRecord) o;
+    public void process(CertRecord cr) throws EBaseException {
 
         String ridString = null;
         boolean numFailCounted = false;
 
         if (cr != null) {
             mJob.buildItemParams(cr.getCertificate());
-            mJob.buildItemParams(IEmailFormProcessor.TOKEN_HTTP_HOST,
-                    mJob.mHttpHost);
-            mJob.buildItemParams(IEmailFormProcessor.TOKEN_HTTP_PORT, mJob.mHttpPort);
+            mJob.buildItemParams(EmailFormProcessor.TOKEN_HTTP_HOST, mJob.mHttpHost);
+            mJob.buildItemParams(EmailFormProcessor.TOKEN_HTTP_PORT, mJob.mHttpPort);
 
             MetaInfo metaInfo = null;
 
@@ -639,8 +574,7 @@ class CertRecProcessor extends ElementProcessor {
                 mIC.mNumFail++;
                 numFailCounted = true;
                 if (mJob.mSummary == true)
-                    mJob.buildItemParams(IEmailFormProcessor.TOKEN_STATUS,
-                            Job.STATUS_FAILURE);
+                    mJob.buildItemParams(EmailFormProcessor.TOKEN_STATUS, Job.STATUS_FAILURE);
                 logger.warn("CertRecProcessor: " + CMS.getLogMessage("JOBS_GET_CERT_ERROR",
                                 cr.getCertificate().getSerialNumber().toString(16)));
             } else {
@@ -648,14 +582,14 @@ class CertRecProcessor extends ElementProcessor {
             }
         }
 
-        CAEngine engine = CAEngine.getInstance();
+        CAEngine caEngine = (CAEngine) engine;
         Request req = null;
 
         if (ridString != null) {
             RequestId rid = new RequestId(ridString);
 
             try {
-                req = engine.getRequestRepository().readRequest(rid);
+                req = caEngine.getRequestRepository().readRequest(rid);
             } catch (Exception e) {
                 // it is ok not to be able to get the request. The main reason
                 // to get the request is to retrieve the requestor's email.
@@ -680,14 +614,13 @@ class CertRecProcessor extends ElementProcessor {
                     req,
                     cr);
 
-            mJob.buildItemParams(IEmailFormProcessor.TOKEN_STATUS,
-                    Job.STATUS_SUCCESS);
+            mJob.buildItemParams(EmailFormProcessor.TOKEN_STATUS, Job.STATUS_SUCCESS);
 
             mIC.mNumSuccessful++;
 
         } catch (Exception e) {
             logger.warn("RenewalNotificationJob: " + e.getMessage(), e);
-            mJob.buildItemParams(IEmailFormProcessor.TOKEN_STATUS, Job.STATUS_FAILURE);
+            mJob.buildItemParams(EmailFormProcessor.TOKEN_STATUS, Job.STATUS_FAILURE);
             if (numFailCounted == false) {
                 mIC.mNumFail++;
             }

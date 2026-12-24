@@ -28,7 +28,6 @@ import subprocess
 import traceback
 
 import pki.server.deployment
-import pki.server.instance
 
 from pki.server.deployment import pkiconfig as config
 from pki.server.deployment.pkiparser import PKIConfigParser
@@ -68,7 +67,8 @@ def main(argv):
         dest='pki_deployed_instance_name',
         action='store',
         nargs=1, metavar='<instance>',
-        help='FORMAT:  ${pki_instance_name}')
+        help='FORMAT:  ${pki_instance_name}',
+        default='pki-tomcat')
 
     parser.optional.add_argument(
         '-u',
@@ -92,10 +92,17 @@ def main(argv):
     )
 
     parser.optional.add_argument(
+        '--remove-conf',
+        dest='remove_conf',
+        action='store_true',
+        help='Remove config folder'
+    )
+
+    parser.optional.add_argument(
         '--remove-logs',
         dest='remove_logs',
         action='store_true',
-        help='remove subsystem logs'
+        help='Remove logs folder'
     )
 
     parser.optional.add_argument(
@@ -108,21 +115,17 @@ def main(argv):
 
     interactive = False
 
-    # Only run this program as "root".
-    if not os.geteuid() == 0:
-        sys.exit("'%s' must be run as root!" % argv[0])
-
     while True:
 
         # -s <subsystem>
         if args.pki_subsystem is None:
             interactive = True
-            deployer.subsystem_name = parser.read_text(
-                'Subsystem (CA/KRA/OCSP/TKS/TPS)',
-                options=['CA', 'KRA', 'OCSP', 'TKS', 'TPS'],
+            deployer.subsystem_type = parser.read_text(
+                'Subsystem (CA/KRA/OCSP/TKS/TPS/EST)',
+                options=['CA', 'KRA', 'OCSP', 'TKS', 'TPS', 'EST'],
                 default='CA', case_sensitive=False).upper()
         else:
-            deployer.subsystem_name = str(args.pki_subsystem).strip('[\']')
+            deployer.subsystem_type = str(args.pki_subsystem).strip('[\']')
 
         # -i <instance name>
         if args.pki_deployed_instance_name is None:
@@ -167,46 +170,44 @@ def main(argv):
     # --force
     deployer.force = args.force
 
+    # --remove-conf
+    deployer.remove_conf = args.remove_conf
+
     # --remove-logs
     deployer.remove_logs = args.remove_logs
 
-    # verify that previously deployed instance exists
-    deployed_pki_instance_path = os.path.join(
-        config.PKI_DEPLOYMENT_BASE_ROOT, config.pki_deployed_instance_name
-    )
-    if not os.path.exists(deployed_pki_instance_path) and not deployer.force:
-        print("ERROR:  " + log.PKI_INSTANCE_DOES_NOT_EXIST_1 %
-              deployed_pki_instance_path)
-        print()
-        parser.arg_parser.exit(-1)
+    instance_name = config.pki_deployed_instance_name
+    deployer.instance = pki.server.PKIServerFactory.create(instance_name)
 
-    # verify that previously deployed subsystem for this instance exists
-    deployed_pki_subsystem_path = os.path.join(
-        deployed_pki_instance_path, deployer.subsystem_name.lower()
-    )
+    if not deployer.instance.exists():
+        logger.error('No such instance: %s', instance_name)
+        sys.exit(1)
 
-    if not os.path.exists(deployed_pki_subsystem_path) and not deployer.force:
-        print("ERROR:  " + log.PKI_SUBSYSTEM_DOES_NOT_EXIST_2 %
-              (deployer.subsystem_name, deployed_pki_instance_path))
-        print()
-        parser.arg_parser.exit(-1)
+    deployer.instance.load()
 
-    config.default_deployment_cfg = \
-        config.PKI_DEPLOYMENT_DEFAULT_CONFIGURATION_FILE
+    subsystem_name = deployer.subsystem_type.lower()
+    subsystem = deployer.instance.get_subsystem(subsystem_name)
+
+    if not subsystem:
+        logger.error('No %s subsystem in %s instance',
+                     deployer.subsystem_type, instance_name)
+        sys.exit(1)
 
     # establish complete path to previously deployed configuration file
     config.user_deployment_cfg = os.path.join(
-        deployed_pki_subsystem_path,
+        subsystem.base_dir,
         "registry",
-        deployer.subsystem_name.lower(),
+        deployer.subsystem_type.lower(),
         config.USER_DEPLOYMENT_CONFIGURATION
     )
 
-    if deployer.force and not os.path.exists(config.user_deployment_cfg):
-        # During force destroy, try to load the file. If file doesn't exist, we ignore it
+    if not os.path.exists(config.user_deployment_cfg):
+        # if file doesn't exist, we ignore it
         config.user_deployment_cfg = None
 
-    parser.validate()
+    if config.user_deployment_cfg:
+        parser.validate(config.user_deployment_cfg)
+
     parser.init_config(pki_instance_name=config.pki_deployed_instance_name)
 
     if args.pki_verbosity > 1:
@@ -214,52 +215,40 @@ def main(argv):
                        'v' * args.pki_verbosity)
 
     # Read the specified PKI configuration file.
-    rv = parser.read_pki_configuration_file()
-    if rv != 0:
-        sys.exit(1)
+    if config.user_deployment_cfg:
+        rv = parser.read_pki_configuration_file(config.user_deployment_cfg)
+        if rv != 0:
+            sys.exit(1)
 
     # Combine the various sectional dictionaries into a PKI master dictionary
-    parser.compose_pki_master_dictionary()
-    deployer.init()
+    parser.compose_pki_master_dictionary(config.user_deployment_cfg)
 
-    instance = pki.server.instance.PKIInstance(
-        deployer.mdict['pki_instance_name'],
-        user=deployer.mdict['pki_user'],
-        group=deployer.mdict['pki_group'])
+    deployer.init()
 
     if args.log_file:
         print('Uninstallation log: %s' % args.log_file)
 
     if args.log_file:
-        pkilogging.enable_pki_logger(args.log_file)
+        deployer.init_logger(args.log_file)
 
     logger.debug(log.PKI_DICTIONARY_MASTER)
     logger.debug(pkilogging.log_format(parser.mdict))
 
-    print("Uninstalling " + deployer.subsystem_name + " from " +
-          deployed_pki_instance_path + ".")
-
-    # Process the various "scriptlets" to remove the specified PKI subsystem.
-    pki_subsystem_scriptlets = parser.mdict['destroy_scriplets'].split()
-
     try:
-        for scriptlet_name in pki_subsystem_scriptlets:
-
-            scriptlet_module = __import__(
-                "pki.server.deployment.scriptlets." + scriptlet_name,
-                fromlist=[scriptlet_name])
-
-            scriptlet = scriptlet_module.PkiScriptlet()
-            scriptlet.deployer = deployer
-            scriptlet.instance = instance
-            scriptlet.destroy(deployer)
+        deployer.destroy()
 
     except subprocess.CalledProcessError as e:
         log_error_details()
         print()
         print("Uninstallation failed: Command failed: %s" % ' '.join(e.cmd))
         if e.output:
-            print(e.output)
+            print(e.output.decode('UTF-8'))
+        print()
+        sys.exit(1)
+
+    except pki.cli.CLIException as e:
+        print()
+        print('Uninstallation failed: %s' % str(e))
         print()
         sys.exit(1)
 

@@ -27,9 +27,9 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
-import java.util.StringTokenizer;
 
 import javax.servlet.ServletConfig;
+import javax.servlet.ServletContext;
 import javax.servlet.ServletException;
 import javax.servlet.http.HttpServlet;
 import javax.servlet.http.HttpServletRequest;
@@ -50,13 +50,10 @@ import com.netscape.certsrv.base.SessionContext;
 import com.netscape.certsrv.common.Constants;
 import com.netscape.certsrv.common.NameValuePairs;
 import com.netscape.certsrv.logging.ILogger;
-import com.netscape.certsrv.logging.LogEvent;
 import com.netscape.certsrv.logging.event.AuthEvent;
 import com.netscape.certsrv.logging.event.AuthzEvent;
 import com.netscape.certsrv.logging.event.RoleAssumeEvent;
 import com.netscape.certsrv.usrgrp.EUsrGrpException;
-import com.netscape.cms.logging.Logger;
-import com.netscape.cms.logging.SignedAuditLogger;
 import com.netscape.cms.servlet.base.UserInfo;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.apps.CMSEngine;
@@ -98,14 +95,14 @@ import com.netscape.cmscore.usrgrp.User;
 public class AdminServlet extends HttpServlet {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(AdminServlet.class);
-    private static Logger signedAuditLogger = SignedAuditLogger.getLogger();
 
     private static final long serialVersionUID = 7740464244137421542L;
     private final static String HDR_AUTHORIZATION = "Authorization";
     private final static String HDR_LANG = "accept-language";
 
-    protected Auditor auditor = Auditor.getAuditor();
-    private UGSubsystem mUG = null;
+    protected ServletConfig servletConfig;
+    protected ServletContext servletContext;
+
     protected EngineConfig mConfig = null;
     protected AuthzSubsystem mAuthz;
 
@@ -123,9 +120,6 @@ public class AdminServlet extends HttpServlet {
     public final static String AUTHZ_MGR_LDAP = "DirAclAuthz";
     public final static String PROP_ID = "ID";
 
-    public final static String AUTHZ_SRC_TYPE = "sourceType";
-    public final static String AUTHZ_SRC_LDAP = "ldap";
-    public final static String AUTHZ_SRC_XML = "web.xml";
     public static final String CERT_ATTR =
             "javax.servlet.request.X509Certificate";
 
@@ -138,6 +132,10 @@ public class AdminServlet extends HttpServlet {
     public AdminServlet() {
     }
 
+    public CMSEngine getCMSEngine() {
+        return (CMSEngine) servletContext.getAttribute("engine");
+    }
+
     /**
      * Initializes the servlet.
      */
@@ -145,15 +143,17 @@ public class AdminServlet extends HttpServlet {
     public void init(ServletConfig sc) throws ServletException {
         super.init(sc);
 
-        CMSEngine engine = CMS.getCMSEngine();
-        mUG = engine.getUGSubsystem();
+        servletConfig = sc;
+        servletContext = sc.getServletContext();
+
+        CMSEngine engine = getCMSEngine();
         mConfig = engine.getConfig();
 
-        String srcType = AUTHZ_SRC_LDAP;
+        String srcType = AuthorizationConfig.SOURCE_TYPE_LDAP;
 
         try {
             AuthorizationConfig authzConfig = mConfig.getAuthorizationConfig();
-            srcType = authzConfig.getString(AUTHZ_SRC_TYPE, AUTHZ_SRC_LDAP);
+            srcType = authzConfig.getSourceType();
         } catch (EBaseException e) {
             logger.warn("AdminServlet: " + CMS.getLogMessage("ADMIN_SRVLT_FAIL_SRC_TYPE") + ": " + e.getMessage(), e);
         }
@@ -162,7 +162,7 @@ public class AdminServlet extends HttpServlet {
         mServletID = getSCparam(sc, PROP_ID, "servlet id unknown");
         logger.debug("AdminServlet: " + CMS.getLogMessage("ADMIN_SRVLT_AUTHZ_INITED", mServletID));
 
-        if (srcType.equalsIgnoreCase(AUTHZ_SRC_XML)) {
+        if (srcType.equalsIgnoreCase(AuthorizationConfig.SOURCE_TYPE_XML)) {
             logger.debug("AdminServlet: " + CMS.getLogMessage("ADMIN_SRVLT_AUTHZ_INITED", ""));
             // get authz mgr from xml file;  if not specified, use
             //			ldap by default
@@ -173,7 +173,7 @@ public class AdminServlet extends HttpServlet {
 
                 if (aclInfo != null) {
                     try {
-                        addACLInfo(aclInfo);
+                        mAuthz.addACLInfo(mAclMethod, aclInfo);
                         //mAuthz.authzMgrAccessInit(mAclMethod, aclInfo);
                     } catch (EBaseException e) {
                         logger.error(CMS.getLogMessage("ADMIN_SRVLT_AUTHZ_MGR_INIT_FAIL"), e);
@@ -221,7 +221,7 @@ public class AdminServlet extends HttpServlet {
     @Override
     public void service(HttpServletRequest req, HttpServletResponse resp)
             throws ServletException, IOException {
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
         boolean running_state = engine.isInRunningState();
 
         if (!running_state)
@@ -233,23 +233,9 @@ public class AdminServlet extends HttpServlet {
         }
     }
 
-    private void addACLInfo(String info) throws EBaseException {
-        StringTokenizer tokenizer = new StringTokenizer(info, "#");
-
-        while (tokenizer.hasMoreTokens()) {
-            String acl = tokenizer.nextToken();
-
-            mAuthz.authzMgrAccessInit(mAclMethod, acl);
-        }
-    }
-
     private String getSCparam(ServletConfig sc, String param, String defVal) {
         String val = sc.getInitParameter(param);
-
-        if (val == null)
-            return defVal;
-        else
-            return val;
+        return val == null ? defVal : val;
     }
 
     /**
@@ -268,9 +254,11 @@ public class AdminServlet extends HttpServlet {
     protected void authenticate(HttpServletRequest req) throws
             IOException {
 
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
+        UGSubsystem mUG = engine.getUGSubsystem();
         EngineConfig configStore = engine.getConfig();
 
+        Auditor auditor = engine.getAuditor();
         String auditUID = ILogger.UNIDENTIFIED;
         String authType = "";
 
@@ -291,7 +279,7 @@ public class AdminServlet extends HttpServlet {
 
                 if (allCerts == null || allCerts.length == 0) {
 
-                    audit(AuthEvent.createFailureEvent(
+                    auditor.log(AuthEvent.createFailureEvent(
                                 ILogger.UNIDENTIFIED,
                                 CERTUSERDB,
                                 auditUID));
@@ -377,14 +365,14 @@ public class AdminServlet extends HttpServlet {
 
                 if (authType.equals("sslclientauth")) {
 
-                    audit(AuthEvent.createFailureEvent(
+                    auditor.log(AuthEvent.createFailureEvent(
                                 ILogger.UNIDENTIFIED,
                                 CERTUSERDB,
                                 auditUID));
 
                 } else {
 
-                    audit(AuthEvent.createFailureEvent(
+                    auditor.log(AuthEvent.createFailureEvent(
                                 ILogger.UNIDENTIFIED,
                                 PASSWDUSERDB,
                                 auditUID));
@@ -402,14 +390,14 @@ public class AdminServlet extends HttpServlet {
 
                     if (authType.equals("sslclientauth")) {
 
-                        audit(AuthEvent.createFailureEvent(
+                        auditor.log(AuthEvent.createFailureEvent(
                                     ILogger.UNIDENTIFIED,
                                     CERTUSERDB,
                                     auditUID));
 
                     } else {
 
-                        audit(AuthEvent.createFailureEvent(
+                        auditor.log(AuthEvent.createFailureEvent(
                                     ILogger.UNIDENTIFIED,
                                     PASSWDUSERDB,
                                     auditUID));
@@ -429,14 +417,14 @@ public class AdminServlet extends HttpServlet {
 
                     if (authType.equals("sslclientauth")) {
 
-                        audit(AuthEvent.createFailureEvent(
+                        auditor.log(AuthEvent.createFailureEvent(
                                     ILogger.UNIDENTIFIED,
                                     CERTUSERDB,
                                     auditUID));
 
                     } else {
 
-                        audit(AuthEvent.createFailureEvent(
+                        auditor.log(AuthEvent.createFailureEvent(
                                     ILogger.UNIDENTIFIED,
                                     PASSWDUSERDB,
                                     auditUID));
@@ -457,14 +445,14 @@ public class AdminServlet extends HttpServlet {
 
                 if (authType.equals("sslclientauth")) {
 
-                    audit(AuthEvent.createFailureEvent(
+                    auditor.log(AuthEvent.createFailureEvent(
                                 ILogger.UNIDENTIFIED,
                                 CERTUSERDB,
                                 auditUID));
 
                 } else {
 
-                    audit(AuthEvent.createFailureEvent(
+                    auditor.log(AuthEvent.createFailureEvent(
                                 ILogger.UNIDENTIFIED,
                                 PASSWDUSERDB,
                                 auditUID));
@@ -480,26 +468,26 @@ public class AdminServlet extends HttpServlet {
 
             if (authType.equals("sslclientauth")) {
 
-                audit(AuthEvent.createSuccessEvent(
+                auditor.log(AuthEvent.createSuccessEvent(
                             auditSubjectID(),
                             CERTUSERDB));
 
             } else {
-                audit(AuthEvent.createSuccessEvent(
+                auditor.log(AuthEvent.createSuccessEvent(
                             auditSubjectID(),
                             PASSWDUSERDB));
             }
         } catch (IOException eAudit1) {
             if (authType.equals("sslclientauth")) {
 
-                audit(AuthEvent.createFailureEvent(
+                auditor.log(AuthEvent.createFailureEvent(
                             ILogger.UNIDENTIFIED,
                             CERTUSERDB,
                             auditUID));
 
             } else {
 
-                audit(AuthEvent.createFailureEvent(
+                auditor.log(AuthEvent.createFailureEvent(
                             ILogger.UNIDENTIFIED,
                             PASSWDUSERDB,
                             auditUID));
@@ -545,6 +533,9 @@ public class AdminServlet extends HttpServlet {
      */
     protected AuthzToken authorize(HttpServletRequest req) {
 
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
+
         String auditSubjectID = auditSubjectID();
         String auditACLResource = ILogger.SIGNED_AUDIT_EMPTY_VALUE;
         String auditOperation = ILogger.SIGNED_AUDIT_EMPTY_VALUE;
@@ -583,12 +574,12 @@ public class AdminServlet extends HttpServlet {
         } catch (EAuthzAccessDenied e) {
             logger.error(CMS.getLogMessage("ADMIN_SRVLT_AUTH_FAILURE", e.toString()), e);
 
-            audit(AuthzEvent.createFailureEvent(
+            auditor.log(AuthzEvent.createFailureEvent(
                         auditSubjectID,
                         auditACLResource,
                         auditOperation));
 
-            audit(RoleAssumeEvent.createFailureEvent(
+            auditor.log(RoleAssumeEvent.createFailureEvent(
                         auditSubjectID,
                         auditGroups(auditSubjectID)));
 
@@ -596,36 +587,36 @@ public class AdminServlet extends HttpServlet {
         } catch (EBaseException e) {
             logger.error(CMS.getLogMessage("ADMIN_SRVLT_AUTH_FAILURE", e.toString()), e);
 
-            audit(AuthzEvent.createFailureEvent(
+            auditor.log(AuthzEvent.createFailureEvent(
                         auditSubjectID,
                         auditACLResource,
                         auditOperation));
 
-            audit(RoleAssumeEvent.createFailureEvent(
+            auditor.log(RoleAssumeEvent.createFailureEvent(
                         auditSubjectID,
                         auditGroups(auditSubjectID)));
 
             return null;
         } catch (Exception e) {
 
-            audit(AuthzEvent.createFailureEvent(
+            auditor.log(AuthzEvent.createFailureEvent(
                         auditSubjectID,
                         auditACLResource,
                         auditOperation));
 
-            audit(RoleAssumeEvent.createFailureEvent(
+            auditor.log(RoleAssumeEvent.createFailureEvent(
                         auditSubjectID,
                         auditGroups(auditSubjectID)));
 
             return null;
         }
 
-        audit(AuthzEvent.createSuccessEvent(
+        auditor.log(AuthzEvent.createSuccessEvent(
                     auditSubjectID,
                     auditACLResource,
                     auditOperation));
 
-        audit(RoleAssumeEvent.createSuccessEvent(
+        auditor.log(RoleAssumeEvent.createSuccessEvent(
                     auditSubjectID,
                     auditGroups(auditSubjectID)));
 
@@ -828,6 +819,8 @@ public class AdminServlet extends HttpServlet {
 
             // get user.
             // this either returns null or throws exception when user not found
+            CMSEngine engine = getCMSEngine();
+            UGSubsystem mUG = engine.getUGSubsystem();
             User user = mUG.getUser(userid);
 
             if (user == null) {
@@ -853,24 +846,23 @@ public class AdminServlet extends HttpServlet {
                     }
                 }
                 return true;
-            } else {
-                for (int i = 0; i < mGroupNames.length; i++) {
-                    if (mUG.isMemberOf(user, mGroupNames[i])) {
-                        logger.info(CMS.getLogMessage("ADMIN_SRVLT_GRP_AUTH_SUCC_USER", userid,
-                                        mGroupNames[i]));
-                        return true;
-                    }
-                }
-                StringBuffer groups = new StringBuffer();
-                groups.append(mGroupNames[0]);
-
-                for (int j = 1; j < mGroupNames.length; j++) {
-                    groups.append(",");
-                    groups.append(mGroupNames[j]);
-                }
-                logger.error(CMS.getLogMessage("ADMIN_SRVLT_USER_NOT_ANY_GRP", userid, groups.toString()));
-                return false;
             }
+            for (int i = 0; i < mGroupNames.length; i++) {
+                if (mUG.isMemberOf(user, mGroupNames[i])) {
+                    logger.info(CMS.getLogMessage("ADMIN_SRVLT_GRP_AUTH_SUCC_USER", userid,
+                                    mGroupNames[i]));
+                    return true;
+                }
+            }
+            StringBuffer groups = new StringBuffer();
+            groups.append(mGroupNames[0]);
+
+            for (int j = 1; j < mGroupNames.length; j++) {
+                groups.append(",");
+                groups.append(mGroupNames[j]);
+            }
+            logger.error(CMS.getLogMessage("ADMIN_SRVLT_USER_NOT_ANY_GRP", userid, groups.toString()));
+            return false;
         } catch (EUsrGrpException e) {
             logger.error(CMS.getLogMessage("ADMIN_SRVLT_USR_GRP_ERR", e.toString()), e);
             return false;
@@ -891,23 +883,6 @@ public class AdminServlet extends HttpServlet {
     }
 
     /**
-     * Signed Audit Log
-     *
-     * This method is inherited by all extended admin servlets
-     * and is called to store messages to the signed audit log.
-     * <P>
-     *
-     * @param msg signed audit log message
-     */
-    protected void audit(String msg) {
-        signedAuditLogger.log(msg);
-    }
-
-    protected void audit(LogEvent event) {
-        signedAuditLogger.log(event);
-    }
-
-    /**
      * Signed Audit Log Subject ID
      *
      * This method is inherited by all extended "CMSServlet"s,
@@ -918,7 +893,11 @@ public class AdminServlet extends HttpServlet {
      * @return id string containing the signed audit log message SubjectID
      */
     protected String auditSubjectID() {
+
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
         if (auditor == null) return null;
+
         return auditor.getSubjectID();
     }
 
@@ -935,6 +914,9 @@ public class AdminServlet extends HttpServlet {
      * @return a delimited string of one or more delimited name/value pairs
      */
     protected String auditParams(HttpServletRequest req) {
+
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
         if (auditor == null) return null;
 
         // always identify the scope of the request
@@ -971,19 +953,18 @@ public class AdminServlet extends HttpServlet {
     }
 
     /**
-     * Signed Audit Groups
+     * Get signed audit groups
      *
-     * This method is called to extract all "groups" associated
-     * with the "auditSubjectID()".
-     * <P>
+     * This method is called to extract all groups associated
+     * with the audit subject ID.
      *
-     * @param subjectID string containing the signed audit log message SubjectID
-     * @return a delimited string of groups associated
-     *         with the "auditSubjectID()"
+     * @param subjectID audit subject ID
+     * @return a comma-delimited string of groups associated
+     *         with the audit subject ID
      */
     private String auditGroups(String subjectID) {
-        if (auditor == null) return null;
-        return auditor.getGroups(subjectID);
+        CMSEngine engine = getCMSEngine();
+        return engine.getAuditGroups(subjectID);
     }
 
     protected NameValuePairs convertStringArrayToNVPairs(String[] s) {

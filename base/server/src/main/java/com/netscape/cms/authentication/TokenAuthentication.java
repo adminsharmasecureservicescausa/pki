@@ -18,29 +18,30 @@
 package com.netscape.cms.authentication;
 
 import java.io.ByteArrayInputStream;
+import java.util.ArrayList;
 import java.util.Enumeration;
+import java.util.List;
 import java.util.Locale;
 import java.util.Vector;
 
-import javax.ws.rs.core.MultivaluedHashMap;
-import javax.ws.rs.core.MultivaluedMap;
-
+import org.apache.commons.lang3.StringUtils;
+import org.apache.http.NameValuePair;
+import org.apache.http.message.BasicNameValuePair;
 import org.dogtagpki.server.authentication.AuthManager;
 import org.dogtagpki.server.authentication.AuthManagerConfig;
 import org.dogtagpki.server.authentication.AuthToken;
+import org.dogtagpki.server.authentication.AuthenticationConfig;
 
 import com.netscape.certsrv.authentication.AuthCredentials;
 import com.netscape.certsrv.authentication.EInvalidCredentials;
 import com.netscape.certsrv.authentication.EMissingCredential;
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.SessionContext;
+import com.netscape.certsrv.client.ClientConfig;
 import com.netscape.certsrv.client.PKIClient;
 import com.netscape.certsrv.profile.EProfileException;
 import com.netscape.certsrv.property.IDescriptor;
-import com.netscape.cms.profile.ProfileAuthenticator;
-import com.netscape.cms.servlet.csadmin.Configurator;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.apps.EngineConfig;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.request.Request;
@@ -53,20 +54,13 @@ import com.netscape.cmsutil.xml.XMLObject;
  *
  * @version $Revision$, $Date$
  */
-public class TokenAuthentication implements ProfileAuthenticator {
+public class TokenAuthentication extends AuthManager {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(TokenAuthentication.class);
 
     /* required credentials */
     public static final String CRED_SESSION_ID = AuthManager.CRED_SESSION_ID;
     protected String[] mRequiredCreds = { CRED_SESSION_ID };
-
-    /* config parameters to pass to console (none) */
-    protected static String[] mConfigParams = null;
-
-    private String mName = null;
-    private String mImplName = null;
-    private AuthManagerConfig mConfig;
 
     public TokenAuthentication() {
     }
@@ -81,27 +75,14 @@ public class TokenAuthentication implements ProfileAuthenticator {
      * @param config The configuration store for this authentication manager.
      */
     @Override
-    public void init(String name, String implName, AuthManagerConfig config)
+    public void init(
+            AuthenticationConfig authenticationConfig,
+            String name, String implName, AuthManagerConfig config)
             throws EBaseException {
+        this.authenticationConfig = authenticationConfig;
         mName = name;
         mImplName = implName;
         mConfig = config;
-    }
-
-    /**
-     * Gets the name of this authentication manager.
-     */
-    @Override
-    public String getName() {
-        return mName;
-    }
-
-    /**
-     * Gets the plugin name of authentication manager.
-     */
-    @Override
-    public String getImplName() {
-        return mImplName;
     }
 
     @Override
@@ -128,9 +109,21 @@ public class TokenAuthentication implements ProfileAuthenticator {
     public AuthToken authenticate(AuthCredentials authCred)
             throws EMissingCredential, EInvalidCredentials, EBaseException {
 
-        logger.debug("TokenAuthentication: start");
+        String sessionId = (String) authCred.get(CRED_SESSION_ID);
+        logger.info("TokenAuthentication: Authenticating session " + sessionId);
 
-        CMSEngine engine = CMS.getCMSEngine();
+        if (StringUtils.isEmpty(sessionId)) {
+            logger.error("TokenAuthentication: Missing session ID");
+            throw new EBaseException("Missing session ID");
+        }
+
+        String givenHost = (String) authCred.get("clientHost");
+        logger.debug("TokenAuthentication: - client host: " + givenHost);
+
+        if (StringUtils.isEmpty(sessionId)) {
+            logger.error("TokenAuthentication: Missing client host");
+            throw new EBaseException("Missing client host");
+        }
 
         // force SSL handshake
         SessionContext context = SessionContext.getExistingContext();
@@ -141,23 +134,23 @@ public class TokenAuthentication implements ProfileAuthenticator {
         // get group name from configuration file
         EngineConfig sconfig = engine.getConfig();
 
-        String sessionId = (String) authCred.get(CRED_SESSION_ID);
-        String givenHost = (String) authCred.get("clientHost");
         String authHost = sconfig.getString("securitydomain.host");
         int authAdminPort = sconfig.getInteger("securitydomain.httpsadminport");
         String authPath = "ca/admin/ca/tokenAuthenticate";
 
         String authURL = "https://" + authHost + ":" + authAdminPort + "/" + authPath;
-        logger.info("TokenAuthentication: Authenticating session ID against security domain at " + authURL);
+        logger.debug("TokenAuthentication: - security domain URL: " + authURL);
 
-        MultivaluedMap<String, String> content = new MultivaluedHashMap<>();
-        content.putSingle(CRED_SESSION_ID, sessionId);
-        content.putSingle("hostname", givenHost);
-        logger.debug("TokenAuthentication: content: " + content);
+        List<NameValuePair> content = new ArrayList<>();
+        content.add(new BasicNameValuePair(CRED_SESSION_ID, sessionId));
+        content.add(new BasicNameValuePair("hostname", givenHost));
+        logger.debug("TokenAuthentication: Request:\n" + content);
 
         String c = null;
         try {
             c = sendAuthRequest(authHost, authAdminPort, authPath, content);
+            logger.debug("TokenAuthentication: Response:\n" + c);
+
             // in case where the new interface does not exist, EE will return a badly
             // formatted response which will throw an exception during parsing
             if (c != null) {
@@ -215,12 +208,17 @@ public class TokenAuthentication implements ProfileAuthenticator {
         return authToken;
     }
 
-    private String sendAuthRequest(String authHost, int authPort, String authUrl, MultivaluedMap<String, String> content)
+    private String sendAuthRequest(String authHost, int authPort, String authUrl, List<NameValuePair> content)
             throws Exception {
 
         String serverURL = "https://" + authHost + ":" + authPort;
-        PKIClient client = Configurator.createClient(serverURL, null, null);
-        return client.post(authUrl, content, String.class);
+
+        ClientConfig config = new ClientConfig();
+        config.setServerURL(serverURL);
+
+        try (PKIClient client = new PKIClient(config)) {
+            return client.post(authUrl, content, String.class);
+        }
     }
 
     /**
@@ -238,38 +236,10 @@ public class TokenAuthentication implements ProfileAuthenticator {
     }
 
     /**
-     * get the list of configuration parameter names
-     * required by this authentication manager. Generally used by
-     * the Certificate Server Console to display the table for
-     * configuration purposes. CertUserDBAuthentication is currently not
-     * exposed in this case, so this method is not to be used.
-     *
-     * @return configuration parameter names in Hashtable of Vectors
-     *         where each hashtable entry's key is the substore name, value is a
-     *         Vector of parameter names. If no substore, the parameter name
-     *         is the Hashtable key itself, with value same as key.
-     */
-    @Override
-    public String[] getConfigParams() {
-        return (mConfigParams);
-    }
-
-    /**
      * prepare this authentication manager for shutdown.
      */
     @Override
     public void shutdown() {
-    }
-
-    /**
-     * gets the configuretion substore used by this authentication
-     * manager
-     *
-     * @return configuration store
-     */
-    @Override
-    public AuthManagerConfig getConfigStore() {
-        return mConfig;
     }
 
     // Profile-related methods

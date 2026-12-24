@@ -18,8 +18,9 @@
 
 package org.dogtagpki.common;
 
-import javax.ws.rs.core.Response;
+import org.mozilla.jss.crypto.KeyWrapAlgorithm;
 
+import com.netscape.certsrv.base.PKIException;
 import com.netscape.certsrv.client.Client;
 import com.netscape.certsrv.client.PKIClient;
 
@@ -27,21 +28,47 @@ import com.netscape.certsrv.client.PKIClient;
  * @author Ade Lee
  */
 public class CAInfoClient extends Client {
-
-    public CAInfoResource resource;
+    public static final String KEYWRAP_MECHANISM = "keywrap";
 
     public CAInfoClient(PKIClient client, String subsystem) throws Exception {
-        super(client, subsystem, "info");
-        init();
-    }
-
-    public void init() throws Exception {
-        resource = createProxy(CAInfoResource.class);
+        super(client, subsystem, "v2", "info");
     }
 
     public CAInfo getInfo() throws Exception {
-        Response response = resource.getInfo();
-        return client.getEntity(response, CAInfo.class);
+        return get(CAInfo.class);
+    }
+
+    public String getKeyWrapAlgotihm() throws Exception {
+
+        String archivalMechanism = KEYWRAP_MECHANISM;
+        String kwAlg = null;
+
+        try {
+            CAInfo info = getInfo();
+            archivalMechanism = info.getArchivalMechanism();
+            kwAlg = info.getKeyWrapAlgorithm();
+
+        } catch (PKIException e) {
+            if (e.getCode() == 404) {
+                // assume this is an older server
+                archivalMechanism = KEYWRAP_MECHANISM;
+                kwAlg = KeyWrapAlgorithm.DES3_CBC_PAD.toString();
+
+            } else {
+                throw new Exception("Failed to retrieve archive wrapping information from the CA: " + e, e);
+            }
+
+        } catch (Exception e) {
+            throw new Exception("Failed to retrieve archive wrapping information from the CA: " + e, e);
+        }
+
+        if (!archivalMechanism.equals(KEYWRAP_MECHANISM)) {
+            // new server with encryption set.  Use something we know will
+            // work.  AES-128-CBC
+            kwAlg = KeyWrapAlgorithm.AES_CBC_PAD.toString();
+        }
+
+        return kwAlg;
     }
 }
 

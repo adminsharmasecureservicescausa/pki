@@ -23,6 +23,8 @@ import java.util.Locale;
 
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
@@ -45,6 +47,7 @@ import com.netscape.cms.servlet.base.UserInfo;
 import com.netscape.cms.servlet.common.CMSRequest;
 import com.netscape.cms.servlet.common.ICMSTemplateFiller;
 import com.netscape.cmscore.apps.CMS;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.usrgrp.Group;
 import com.netscape.cmscore.usrgrp.UGSubsystem;
 import com.netscape.cmscore.usrgrp.User;
@@ -59,6 +62,18 @@ import com.netscape.cmsutil.json.JSONObject;
  *
  * See also SubsystemGroupUpdater.
  */
+@WebServlet(
+        name = "caUpdateConnector",
+        urlPatterns = "/admin/ca/updateConnector",
+        initParams = {
+                @WebInitParam(name="GetClientCert", value="false"),
+                @WebInitParam(name="authority",     value="ca"),
+                @WebInitParam(name="ID",            value="caUpdateConnector"),
+                @WebInitParam(name="AuthMgr",       value="TokenAuth"),
+                @WebInitParam(name="AuthzMgr",      value="BasicAclAuthz"),
+                @WebInitParam(name="resourceID",    value="certServer.ca.connectorInfo")
+        }
+)
 public class UpdateConnector extends CMSServlet {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(UpdateConnector.class);
@@ -148,7 +163,13 @@ public class UpdateConnector extends CMSServlet {
 
         String status = SUCCESS;
         String error = "";
+
+        CAEngine engine = CAEngine.getInstance();
+
         KRAConnectorProcessor processor = new KRAConnectorProcessor(getLocale(httpReq));
+        processor.setCMSEngine(engine);
+        processor.init();
+
         KRAConnectorInfo info = createConnectorInfo(httpReq);
 
         String url = "https://" + info.getHost() + ":" + info.getPort();
@@ -164,13 +185,13 @@ public class UpdateConnector extends CMSServlet {
             return;
         }
 
-        CAEngine engine = CAEngine.getInstance();
         UGSubsystem ugSubsystem = engine.getUGSubsystem();
 
         String uid = "KRA-" + info.getHost() + "-" + info.getPort();
         String fullName = "KRA " + info.getHost() + " " + info.getPort();
         logger.info("UpdateConnector: Adding " + uid + " user");
 
+        Auditor auditor = engine.getAuditor();
         String auditSubjectID = auditSubjectID();
         String auditParams = "Scope;;users+Operation;;OP_ADD+source;;UpdateConnector" +
                 "+Resource;;" + uid +
@@ -189,7 +210,7 @@ public class UpdateConnector extends CMSServlet {
 
             ugSubsystem.addUser(user);
 
-            signedAuditLogger.log(new ConfigRoleEvent(
+            auditor.log(new ConfigRoleEvent(
                                auditSubjectID,
                                ILogger.SUCCESS,
                                auditParams));
@@ -201,7 +222,7 @@ public class UpdateConnector extends CMSServlet {
             String message = "Unable to add " + uid + " user: " + e.getMessage();
             logger.error("UpdateConnector: " + message, e);
 
-            signedAuditLogger.log(new ConfigRoleEvent(
+            auditor.log(new ConfigRoleEvent(
                                auditSubjectID,
                                ILogger.FAILURE,
                                auditParams));
@@ -222,7 +243,7 @@ public class UpdateConnector extends CMSServlet {
             X509CertImpl certImpl = new X509CertImpl(binCert);
             ugSubsystem.addUserCert(uid, certImpl);
 
-            signedAuditLogger.log(new ConfigRoleEvent(
+            auditor.log(new ConfigRoleEvent(
                                auditSubjectID,
                                ILogger.SUCCESS,
                                auditParams));
@@ -234,7 +255,7 @@ public class UpdateConnector extends CMSServlet {
             String message = "Unable to add cert for " + uid + " user: " + e.getMessage();
             logger.error("UpdateConnector: " + message, e);
 
-            signedAuditLogger.log(new ConfigRoleEvent(
+            auditor.log(new ConfigRoleEvent(
                                auditSubjectID,
                                ILogger.FAILURE,
                                auditParams));
@@ -267,7 +288,7 @@ public class UpdateConnector extends CMSServlet {
                 group.addMemberName(uid);
                 ugSubsystem.modifyGroup(group);
 
-                signedAuditLogger.log(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                                auditSubjectID,
                                ILogger.SUCCESS,
                                auditParams));
@@ -280,7 +301,7 @@ public class UpdateConnector extends CMSServlet {
             String message = "Unable to add " + uid + " user into " + groupName + ": " + e.getMessage();
             logger.error("UpdateConnector: " + message, e);
 
-            signedAuditLogger.log(new ConfigRoleEvent(
+            auditor.log(new ConfigRoleEvent(
                                auditSubjectID,
                                ILogger.FAILURE,
                                auditParams));

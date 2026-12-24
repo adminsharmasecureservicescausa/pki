@@ -18,14 +18,13 @@
 # All rights reserved.
 #
 
-from __future__ import absolute_import
-from __future__ import print_function
-import getopt
+import argparse
+import getpass
 import logging
-import sys
 
 import pki.cli
-import pki.server.instance
+
+logger = logging.getLogger(__name__)
 
 
 class PasswordCLI(pki.cli.CLI):
@@ -36,6 +35,8 @@ class PasswordCLI(pki.cli.CLI):
         self.add_module(PasswordFindCLI())
         self.add_module(PasswordAddCLI())
         self.add_module(PasswordRemoveCLI())
+        self.add_module(PasswordSetCLI())
+        self.add_module(PasswordUnsetCLI())
 
     @staticmethod
     def print_password(name):
@@ -47,6 +48,26 @@ class PasswordFindCLI(pki.cli.CLI):
     def __init__(self):
         super().__init__('find', 'Find passwords')
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+
     def print_help(self):
         print('Usage: pki-server password-find [OPTIONS]')
         print()
@@ -56,40 +77,24 @@ class PasswordFindCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=', 'force',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            print('ERROR: %s' % e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
+        instance_name = args.instance
 
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                print('ERROR: unknown option: %s' % o)
-                self.print_help()
-                sys.exit(1)
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             raise Exception('Invalid instance: %s' % instance_name)
@@ -111,7 +116,31 @@ class PasswordFindCLI(pki.cli.CLI):
 class PasswordAddCLI(pki.cli.CLI):
 
     def __init__(self):
-        super().__init__('add', 'Add password')
+        super().__init__('add', 'Add password', deprecated=True)
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument('--password')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'name',
+            nargs='?')
 
     def print_help(self):
         print('Usage: pki-server password-add [OPTIONS] <password ID>')
@@ -123,50 +152,33 @@ class PasswordAddCLI(pki.cli.CLI):
         print('      --help                                Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'password=',
-                'verbose', 'debug', 'help'])
+        logger.warning(
+            'The pki-server password-add has been deprecated. '
+            'Use pki-server password-set instead.')
 
-        except getopt.GetoptError as e:
-            print('ERROR: %s' % e)
+        if not args:
+            args = self.parser.parse_args(args=argv)
+
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
-        password = None
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--password':
-                password = a
+        instance_name = args.instance
+        password = args.password
+        name = args.name
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
+        if name is None:
+            raise pki.cli.CLIException('Missing password ID')
 
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                print('ERROR: Unknown option: %s' % o)
-                self.print_help()
-                sys.exit(1)
-
-        if len(args) < 1:
-            raise Exception('Missing password ID')
-
-        name = args[0]
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             raise Exception('Invalid instance: %s' % instance_name)
@@ -183,7 +195,30 @@ class PasswordAddCLI(pki.cli.CLI):
 class PasswordRemoveCLI(pki.cli.CLI):
 
     def __init__(self):
-        super().__init__('del', 'Remove password')
+        super().__init__('del', 'Remove password', deprecated=True)
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'name',
+            nargs='?')
 
     def print_help(self):
         print('Usage: pki-server password-del [OPTIONS] <password ID>')
@@ -194,45 +229,186 @@ class PasswordRemoveCLI(pki.cli.CLI):
         print('      --help                      Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'verbose', 'debug', 'help'])
+        logger.warning(
+            'The pki-server password-del has been deprecated. '
+            'Use pki-server password-unset instead.')
 
-        except getopt.GetoptError as e:
-            print('ERROR: %s' % e)
+        if not args:
+            args = self.parser.parse_args(args=argv)
+
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
+        instance_name = args.instance
+        name = args.name
 
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
+        if name is None:
+            raise pki.cli.CLIException('Missing password ID')
 
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
-            else:
-                print('ERROR: Unknown option: %s' % o)
-                self.print_help()
-                sys.exit(1)
+        if not instance.exists():
+            raise Exception('Invalid instance: %s' % instance_name)
 
-        if len(args) < 1:
-            raise Exception('Missing password ID')
+        instance.load()
 
-        name = args[0]
+        instance.passwords.pop(name)
+        instance.store_passwords()
 
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+
+class PasswordSetCLI(pki.cli.CLI):
+
+    def __init__(self):
+        super().__init__('set', 'Set password')
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument('--password')
+        self.parser.add_argument('--password-file')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'name',
+            nargs='?')
+
+    def print_help(self):
+        print('Usage: pki-server password-set [OPTIONS] <password ID>')
+        print()
+        print('  -i, --instance <instance ID>              Instance ID (default: pki-tomcat).')
+        print('      --password <password>                 Password.')
+        print('      --password-file <path>                Password file.')
+        print('  -v, --verbose                             Run in verbose mode.')
+        print('      --debug                               Run in debug mode.')
+        print('      --help                                Show help message.')
+        print()
+
+    def execute(self, argv, args=None):
+
+        if not args:
+            args = self.parser.parse_args(args=argv)
+
+        if args.help:
+            self.print_help()
+            return
+
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
+
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
+
+        instance_name = args.instance
+        password = args.password
+        password_file = args.password_file
+        name = args.name
+
+        if name is None:
+            raise pki.cli.CLIException('Missing password ID')
+
+        instance = pki.server.PKIServerFactory.create(instance_name)
+
+        if not instance.exists():
+            raise Exception('Invalid instance: %s' % instance_name)
+
+        instance.load()
+
+        if password is not None:
+            pass
+
+        elif password_file is not None:
+            with open(password_file, encoding='utf-8') as f:
+                password = f.read().splitlines()[0]
+
+        else:
+            password = getpass.getpass(prompt='Enter password: ')
+
+        instance.passwords[name] = password
+        instance.store_passwords()
+
+
+class PasswordUnsetCLI(pki.cli.CLI):
+
+    def __init__(self):
+        super().__init__('unset', 'Unset password')
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'name',
+            nargs='?')
+
+    def print_help(self):
+        print('Usage: pki-server password-unset [OPTIONS] <password ID>')
+        print()
+        print('  -i, --instance <instance ID>    Instance ID (default: pki-tomcat).')
+        print('  -v, --verbose                   Run in verbose mode.')
+        print('      --debug                     Run in debug mode.')
+        print('      --help                      Show help message.')
+        print()
+
+    def execute(self, argv, args=None):
+
+        if not args:
+            args = self.parser.parse_args(args=argv)
+
+        if args.help:
+            self.print_help()
+            return
+
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
+
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
+
+        instance_name = args.instance
+        name = args.name
+
+        if name is None:
+            raise pki.cli.CLIException('Missing password ID')
+
+        instance = pki.server.PKIServerFactory.create(instance_name)
 
         if not instance.exists():
             raise Exception('Invalid instance: %s' % instance_name)

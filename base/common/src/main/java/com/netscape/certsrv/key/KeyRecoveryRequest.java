@@ -21,7 +21,7 @@
  */
 package com.netscape.certsrv.key;
 
-import javax.ws.rs.core.MultivaluedMap;
+import java.util.Map;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
@@ -53,23 +53,33 @@ public class KeyRecoveryRequest extends RESTMessage {
         setClassName(getClass().getName());
     }
 
-    public KeyRecoveryRequest(MultivaluedMap<String, String> form) {
-        if (form.containsKey(KEY_ID)) {
-            attributes.put(KEY_ID, form.getFirst(KEY_ID));
-        }
-        if (form.containsKey(REQUEST_ID)) {
-            attributes.put(REQUEST_ID, form.getFirst(REQUEST_ID));
-        }
-        attributes.put(TRANS_WRAPPED_SESSION_KEY, form.getFirst(TRANS_WRAPPED_SESSION_KEY));
-        attributes.put(SESSION_WRAPPED_PASSPHRASE, form.getFirst(SESSION_WRAPPED_PASSPHRASE));
-        attributes.put(NONCE_DATA, form.getFirst(NONCE_DATA));
-        attributes.put(CERTIFICATE, form.getFirst(CERTIFICATE));
-        attributes.put(PASSPHRASE, form.getFirst(PASSPHRASE));
+    public KeyRecoveryRequest(RESTMessage data) {
+        attributes.putAll(data.getAttributes());
         setClassName(getClass().getName());
     }
 
-    public KeyRecoveryRequest(RESTMessage data) {
-        attributes.putAll(data.getAttributes());
+    public KeyRecoveryRequest(Map<String, String[]> parameterMap) {
+        if (parameterMap.containsKey(KEY_ID)) {
+            attributes.put(KEY_ID, parameterMap.get(KEY_ID)[0]);
+        }
+        if (parameterMap.containsKey(REQUEST_ID)) {
+            attributes.put(REQUEST_ID, parameterMap.get(REQUEST_ID)[0]);
+        }
+        if (parameterMap.containsKey(TRANS_WRAPPED_SESSION_KEY)) {
+            attributes.put(TRANS_WRAPPED_SESSION_KEY, parameterMap.get(TRANS_WRAPPED_SESSION_KEY)[0]);
+        }
+        if (parameterMap.containsKey(SESSION_WRAPPED_PASSPHRASE)) {
+            attributes.put(SESSION_WRAPPED_PASSPHRASE, parameterMap.get(SESSION_WRAPPED_PASSPHRASE)[0]);
+        }
+        if (parameterMap.containsKey(NONCE_DATA)) {
+            attributes.put(NONCE_DATA, parameterMap.get(NONCE_DATA)[0]);
+        }
+        if (parameterMap.containsKey(CERTIFICATE)) {
+            attributes.put(CERTIFICATE, parameterMap.get(CERTIFICATE)[0]);
+        }
+        if (parameterMap.containsKey(PASSPHRASE)) {
+            attributes.put(PASSPHRASE, parameterMap.get(PASSPHRASE)[0]);
+        }
         setClassName(getClass().getName());
     }
 

@@ -27,20 +27,11 @@ import java.util.ResourceBundle;
 import javax.ws.rs.core.HttpHeaders;
 
 import com.netscape.certsrv.logging.AuditEvent;
-import com.netscape.cms.logging.Logger;
-import com.netscape.cms.logging.SignedAuditLogger;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.apps.CMSEngine;
-import com.netscape.cmscore.authorization.AuthzSubsystem;
 import com.netscape.cmscore.logging.Auditor;
 
 public class SubsystemService extends PKIService {
-
-    protected static Logger signedAuditLogger = SignedAuditLogger.getLogger();
-
-    CMSEngine engine = CMS.getCMSEngine();
-    protected AuthzSubsystem authz = engine.getAuthzSubsystem();
-    protected Auditor auditor = Auditor.getAuditor();
 
     public String getSubsystemName() {
         // get web application path: /<subsystem>
@@ -51,7 +42,7 @@ public class SubsystemService extends PKIService {
     }
 
     public String getSubsystemConfDir() {
-        return getInstanceDir() + File.separator + getSubsystemName() + File.separator + "conf";
+        return CMS.getInstanceDir() + File.separator + getSubsystemName() + File.separator + "conf";
     }
 
     public String getSharedSubsystemConfDir() {
@@ -78,17 +69,21 @@ public class SubsystemService extends PKIService {
 
     public void audit(String message, String scope, String type, String id, Map<String, String> params, String status) {
 
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
         String auditMessage = CMS.getLogMessage(
                 message,
                 auditor.getSubjectID(),
                 status,
                 auditor.getParamString(scope, type, id, params));
 
-        signedAuditLogger.log(auditMessage);
+        auditor.log(auditMessage);
     }
 
     public void auditConfigTokenGeneral(String status, String service, Map<String, String> params, String info) {
 
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
         String msg = CMS.getLogMessage(
                 AuditEvent.CONFIG_TOKEN_GENERAL,
                 servletRequest.getUserPrincipal().getName(),
@@ -96,6 +91,6 @@ public class SubsystemService extends PKIService {
                 service,
                 auditor.getParamString(params),
                 info);
-        signedAuditLogger.log(msg);
+        auditor.log(msg);
     }
 }

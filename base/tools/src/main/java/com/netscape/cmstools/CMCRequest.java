@@ -26,6 +26,7 @@ import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.PrintStream;
 import java.math.BigInteger;
@@ -41,6 +42,7 @@ import java.util.StringTokenizer;
 
 import javax.crypto.Mac;
 
+import org.dogtagpki.util.cert.CRMFUtil;
 import org.mozilla.jss.CryptoManager;
 import org.mozilla.jss.asn1.ANY;
 import org.mozilla.jss.asn1.ASN1Util;
@@ -113,7 +115,9 @@ import org.mozilla.jss.pkix.primitive.Name;
 import org.mozilla.jss.pkix.primitive.SubjectPublicKeyInfo;
 import org.mozilla.jss.util.Password;
 
+import com.netscape.certsrv.dbs.certdb.CertId;
 import com.netscape.cmsutil.crypto.CryptoUtil;
+import java.security.spec.NamedParameterSpec;
 
 /**
  * Tool for creating CMC full request
@@ -191,7 +195,18 @@ public class CMCRequest {
             signAlg = SignatureAlgorithm.RSASignatureWithSHA256Digest;
         } else if (signingKeyType.equalsIgnoreCase("EC")) {
             signAlg = SignatureAlgorithm.ECSignatureWithSHA256Digest;
-        } else {
+        } else if (signingKeyType.equalsIgnoreCase("ML-DSA")) {
+            if (privKey instanceof PrivateKey pKey &&
+                    pKey.getParams() instanceof NamedParameterSpec paramName) {
+                signAlg = switch(paramName.getName()) {
+                    case "ML-DSA-44" -> SignatureAlgorithm.MLDSA44;
+                    case "ML-DSA-65" -> SignatureAlgorithm.MLDSA65;
+                    case "ML-DSA-87" -> SignatureAlgorithm.MLDSA87;
+                    default -> null;
+                };
+            }
+        }
+        if (signAlg == null) {
             System.out.println(method + "Algorithm not supported:" +
                     signingKeyType);
             return null;
@@ -338,9 +353,15 @@ public class CMCRequest {
 
             byte[] digest = null;
             try {
-                SHADigest = MessageDigest.getInstance("SHA256");
-                digestAlg = DigestAlgorithm.SHA256;
-
+                if (signAlg.equals(SignatureAlgorithm.MLDSA44) ||
+                        signAlg.equals(SignatureAlgorithm.MLDSA65) ||
+                        signAlg.equals(SignatureAlgorithm.MLDSA87)) {
+                    SHADigest = MessageDigest.getInstance("SHA512");
+                    digestAlg = DigestAlgorithm.SHA512;
+                } else {
+                    SHADigest = MessageDigest.getInstance("SHA256");
+                    digestAlg = DigestAlgorithm.SHA256;
+                }
                 ByteArrayOutputStream ostream = new ByteArrayOutputStream();
 
                 pkidata.encode(ostream);
@@ -508,7 +529,7 @@ public class CMCRequest {
                         CertRequest certReq = certReqMsg.getCertReq();
                         CertTemplate certTemplate = certReq.getCertTemplate();
                         if (useSharedSecret.equals("true")) {
-                            skiExtn = (SubjectKeyIdentifierExtension) CryptoUtil.getExtensionFromCertTemplate(
+                            skiExtn = (SubjectKeyIdentifierExtension) CRMFUtil.getExtensionFromCertTemplate(
                                     certTemplate,
                                     PKIXExtensions.SubjectKey_Id);
                             if (skiExtn != null) {
@@ -1183,7 +1204,8 @@ public class CMCRequest {
                 System.out.println(method + "revocation reason must be supplied");
                 System.exit(1);
             }
-            INTEGER snumber = new INTEGER(revRequestSerial);
+            CertId certId = new CertId(revRequestSerial);
+            INTEGER snumber = new INTEGER(certId.toBigInteger());
             ENUMERATED reason = toCRLReason(revRequestReason);
 
             if ((revRequestSharedSecret != null) && (revRequestSharedSecret.length() > 0)) {
@@ -1649,9 +1671,8 @@ public class CMCRequest {
         System.out.println(method + " begins.");
 
         byte[] bb = new byte[10000];
-        FileInputStream fis = null;
-        try {
-            fis = new FileInputStream(prevResponse);
+
+        try (InputStream fis = new FileInputStream(prevResponse)) {
             while (fis.available() > 0)
                 fis.read(bb, 0, 10000);
         } catch (Exception e) {
@@ -1734,8 +1755,8 @@ public class CMCRequest {
                                 if (pi == null) {
                                     System.out.println(method + "PendInfo null...skipping");
                                     continue;
-                                } else
-                                    System.out.println(method + "PendInfo present...processing...");
+                                }
+                                System.out.println(method + "PendInfo present...processing...");
                                 if (pi.getPendTime() != null) {
                                     String datePattern = "dd/MMM/yyyy:HH:mm:ss z";
                                     SimpleDateFormat dateFormat = new SimpleDateFormat(datePattern);
@@ -2010,18 +2031,16 @@ public class CMCRequest {
                 }
             }
 
-            FileInputStream inputBlob = null;
-            FileOutputStream outputBlob = null;
-            try {
-                inputBlob = new FileInputStream(ifilename);
+            byte[] data = null;
+            try (InputStream inputBlob = new FileInputStream(ifilename)) {
+                data = new byte[inputBlob.available()];
+                inputBlob.read(data);
             } catch (FileNotFoundException e) {
                 System.out.println("can''t find file " +
                         ifilename + e);
                 System.exit(1);
             }
 
-            byte data[] = new byte[inputBlob.available()];
-            inputBlob.read(data);
             System.out.println("TEST_CMC: input read");
             ContentInfo.Template ci_template = new ContentInfo.Template();
             ContentInfo ci =

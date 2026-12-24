@@ -25,21 +25,21 @@ import java.nio.file.Paths;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
-import org.dogtagpki.cli.CommandCLI;
 import org.mozilla.jss.netscape.security.util.Cert;
 import org.mozilla.jss.netscape.security.util.Utils;
 
+import com.netscape.certsrv.client.PKIClient;
 import com.netscape.certsrv.client.SubsystemClient;
 import com.netscape.certsrv.user.UserCertData;
 import com.netscape.certsrv.user.UserClient;
 import com.netscape.certsrv.user.UserData;
 import com.netscape.cmstools.cli.MainCLI;
-import com.netscape.cmstools.cli.SubsystemCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
 /**
  * @author Endi S. Dewata
  */
-public class UserAddCLI extends CommandCLI {
+public class UserAddCLI extends SubsystemCommandCLI {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(UserAddCLI.class);
 
@@ -52,13 +52,20 @@ public class UserAddCLI extends CommandCLI {
 
     @Override
     public void printHelp() {
-        formatter.printHelp(getFullName() + " <User ID> --fullName <fullname> [OPTIONS...]", options);
+        formatter.printHelp(getFullName() + " <User ID> --full-name <fullname> [OPTIONS...]", options);
     }
 
     @Override
     public void createOptions() {
-        Option option = new Option(null, "fullName", true, "Full name");
-        option.setArgName("fullName");
+
+        super.createOptions();
+
+        Option option = new Option(null, "fullName", true, "DEPRECATED: Full name");
+        option.setArgName("full name");
+        options.addOption(option);
+
+        option = new Option(null, "full-name", true, "Full name");
+        option.setArgName("full name");
         options.addOption(option);
 
         option = new Option(null, "email", true, "Email");
@@ -73,7 +80,7 @@ public class UserAddCLI extends CommandCLI {
         option.setArgName("phone");
         options.addOption(option);
 
-        option = new Option(null, "type", true, "Type");
+        option = new Option(null, "type", true, "Type: userType, agentType, adminType, subsystemType");
         option.setArgName("type");
         options.addOption(option);
 
@@ -112,7 +119,14 @@ public class UserAddCLI extends CommandCLI {
         }
 
         String userID = cmdArgs[0];
-        String fullName = cmd.getOptionValue("fullName");
+        String fullName = cmd.getOptionValue("full-name");
+
+        if (fullName == null) {
+            fullName = cmd.getOptionValue("fullName");
+            if (fullName != null) {
+                logger.warn("The --fullName option has been deprecated. Use --full-name instead.");
+            }
+        }
 
         if (fullName == null) {
             throw new Exception("Missing full name");
@@ -157,10 +171,13 @@ public class UserAddCLI extends CommandCLI {
         MainCLI mainCLI = (MainCLI) getRoot();
         mainCLI.init();
 
+        PKIClient client = getPKIClient();
+        SubsystemClient subsystemClient = getSubsystemClient(client);
+        UserClient userClient = new UserClient(subsystemClient);
+
         String securityDomain = cmd.getOptionValue("security-domain");
         if (securityDomain == null) {
 
-            UserClient userClient = userCLI.getUserClient();
             userData = userClient.addUser(userData);
 
             if (binCert != null) { // cert is optional
@@ -185,8 +202,6 @@ public class UserAddCLI extends CommandCLI {
 
             String b64Cert = Utils.base64encodeSingleLine(binCert);
 
-            SubsystemCLI subsystemCLI = (SubsystemCLI) userCLI.getParent();
-            SubsystemClient subsystemClient = subsystemCLI.getSubsystemClient();
             subsystemClient.addUser(uri, userID, fullName, b64Cert, sessionID);
         }
 

@@ -31,8 +31,9 @@ import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.connector.IPKIMessage;
 import com.netscape.certsrv.logging.SignedAuditEvent;
 import com.netscape.certsrv.logging.event.ClientAccessSessionEstablishEvent;
-import com.netscape.cms.logging.SignedAuditLogger;
 import com.netscape.cmscore.apps.CMS;
+import com.netscape.cmscore.apps.CMSEngine;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmsutil.http.HttpClient;
 import com.netscape.cmsutil.http.HttpRequest;
 import com.netscape.cmsutil.http.HttpResponse;
@@ -48,9 +49,10 @@ import com.netscape.cmsutil.net.ISocketFactory;
 public class HttpConnection {
 
     private static Logger logger = LoggerFactory.getLogger(HttpConnection.class);
-    private static SignedAuditLogger signedAuditLogger = SignedAuditLogger.getLogger();
 
-    protected RemoteAuthority mDest;
+    protected CMSEngine engine;
+    protected RemoteAuthority dest;
+    protected ISocketFactory factory;
     protected HttpRequest mHttpreq = new HttpRequest();
     protected HttpRequestEncoder mReqEncoder;
     protected HttpClient mHttpClient = null;
@@ -59,22 +61,39 @@ public class HttpConnection {
     List<InetSocketAddress> targets;
     String localIP = "localhost";
 
+    public HttpConnection(RemoteAuthority dest, ISocketFactory factory) {
+        this(dest, factory, 0);
+    }
+
     public HttpConnection(RemoteAuthority dest, ISocketFactory factory,
             int timeout // seconds
             ) {
 
+        this.dest = dest;
+        this.factory = factory;
+        this.timeout = timeout;
+    }
+
+    public CMSEngine getCMSEngine() {
+        return engine;
+    }
+
+    public void setCMSEngine(CMSEngine engine) {
+        this.engine = engine;
+    }
+
+    public void init() {
+
         logger.debug("HttpConnection: Creating HttpConnection with timeout=" + timeout);
+
         try {
             localIP = InetAddress.getLocalHost().getHostAddress();
         } catch (UnknownHostException e) {
             // default to "localhost";
         }
 
-        mDest = dest;
         mReqEncoder = new HttpRequestEncoder();
         mHttpClient = new HttpClient(factory);
-
-        this.timeout = timeout;
 
         targets = parseTarget(dest.getHost(), dest.getPort());
 
@@ -83,8 +102,8 @@ public class HttpConnection {
 
             // in case of multi-uri, uri will be set right before send
             //   by calling setRequestURI(uri)
-            if (mDest.getURI() != null)
-                mHttpreq.setURI(mDest.getURI());
+            if (dest.getURI() != null)
+                mHttpreq.setURI(dest.getURI());
 
             String contentType = dest.getContentType();
             if (contentType != null) {
@@ -92,7 +111,9 @@ public class HttpConnection {
                 mHttpreq.setHeader("Content-Type", contentType );
             }
 
-            mHttpreq.setHeader("Connection", "Keep-Alive");
+
+            mHttpreq.setHeader("Host", dest.getHost());
+            logger.debug("HttpConnection: setting Host to " + dest.getHost());
 
             connect();
 
@@ -100,10 +121,6 @@ public class HttpConnection {
             // server's probably down. that's fine. try later.
             logger.warn("HttpConnection: Unable to create connection: " + e.getMessage(), e);
         }
-    }
-
-    public HttpConnection(RemoteAuthority dest, ISocketFactory factory) {
-        this(dest, factory, 0);
     }
 
     List<InetSocketAddress> parseTarget(String target, int port) {
@@ -138,6 +155,7 @@ public class HttpConnection {
     void connect() throws IOException {
 
         IOException exception = null;
+        Auditor auditor = engine.getAuditor();
         SignedAuditEvent auditEvent;
 
         // try all targets
@@ -163,7 +181,7 @@ public class HttpConnection {
                         Integer.toString(port),
                         "SYSTEM",
                         "connect:" +e.toString());
-                signedAuditLogger.log(auditEvent);
+                auditor.log(auditEvent);
 
                 // try the next target immediately
             }
@@ -198,7 +216,7 @@ public class HttpConnection {
      */
     public IPKIMessage send(IPKIMessage tomsg) throws EBaseException {
 
-        String url = "https://" + mDest.getHost() + ":" + mDest.getPort() + mHttpreq.getURI();
+        String url = "https://" + dest.getHost() + ":" + dest.getPort() + mHttpreq.getURI();
         logger.info("HttpConnection: Sending request to " + url);
 
         IPKIMessage replymsg = null;
@@ -252,7 +270,7 @@ public class HttpConnection {
      */
     public HttpResponse send(String content) throws EBaseException {
 
-        String url = "https://" + mDest.getHost() + ":" + mDest.getPort() + mHttpreq.getURI();
+        String url = "https://" + dest.getHost() + ":" + dest.getPort() + mHttpreq.getURI();
         logger.info("HttpConnection: Sending request to " + url);
 
         // cfu: multi-uri support
@@ -272,6 +290,7 @@ public class HttpConnection {
 
         HttpResponse resp = null;
         boolean reconnected = false;
+        Auditor auditor = engine.getAuditor();
         SignedAuditEvent auditEvent;
         String localIP = "localhost";
         try {
@@ -324,7 +343,7 @@ public class HttpConnection {
                         mHttpClient.getPort(),
                         "SYSTEM",
                         "send:" +e.toString());
-                signedAuditLogger.log(auditEvent);
+                auditor.log(auditEvent);
 
                 if (reconnected) {
                     logger.error("HttpConnection.doSend: resend failed again.");
@@ -369,13 +388,12 @@ public class HttpConnection {
                 logger.error("HttpConnection: " + msg);
                 throw new EBaseException(CMS.getUserMessage("CMS_BASE_AUTHENTICATE_FAILED", msg));
 
-            } else {
-                // XXX what to do here.
-                String msg = "HttpConnection: request no good " + statuscode + " " + resp.getReasonPhrase();
-
-                logger.error(msg);
-                throw new EBaseException(CMS.getUserMessage("CMS_BASE_INVALID_ATTRIBUTE", msg));
             }
+            // XXX what to do here.
+            String msg = "HttpConnection: request no good " + statuscode + " " + resp.getReasonPhrase();
+
+            logger.error(msg);
+            throw new EBaseException(CMS.getUserMessage("CMS_BASE_INVALID_ATTRIBUTE", msg));
         }
 
         return resp;

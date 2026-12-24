@@ -17,16 +17,20 @@
 // --- END COPYRIGHT BLOCK ---
 package com.netscape.cms.authorization;
 
+import java.util.Collection;
 import java.util.Enumeration;
+import java.util.HashMap;
 import java.util.Hashtable;
+import java.util.Map;
+import java.util.Set;
 import java.util.StringTokenizer;
 import java.util.Vector;
 
 import org.dogtagpki.server.authentication.AuthToken;
 import org.dogtagpki.server.authorization.AuthorizationConfig;
+import org.dogtagpki.server.authorization.AuthzManager;
 import org.dogtagpki.server.authorization.AuthzManagerConfig;
 import org.dogtagpki.server.authorization.AuthzToken;
-import org.dogtagpki.server.authorization.IAuthzManager;
 import org.mozilla.jss.netscape.security.util.Utils;
 
 import com.netscape.certsrv.acls.ACLEntry;
@@ -34,9 +38,8 @@ import com.netscape.certsrv.acls.EACLsException;
 import com.netscape.certsrv.authorization.EAuthzAccessDenied;
 import com.netscape.certsrv.authorization.EAuthzInternalError;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.evaluators.IAccessEvaluator;
+import com.netscape.certsrv.evaluators.AccessEvaluator;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.apps.EngineConfig;
 import com.netscape.cmscore.base.ConfigStore;
 
@@ -47,7 +50,7 @@ import com.netscape.cmscore.base.ConfigStore;
  * resources, and provides protected method <CODE>checkPermission</CODE> for code that needs to verify access before
  * performing
  * actions.
- * <P>
+ *
  * Here is a sample resourceACLS for a resource
  *
  * <PRE>
@@ -59,13 +62,12 @@ import com.netscape.cmscore.base.ConfigStore;
  *
  * To perform permission checking, code call authz mgr authorize() method to verify access. See AuthzMgr for calling
  * example.
- * <P>
- * default "evaluators" are used to evaluate the "group=.." or "user=.." rules. See evaluator for more info
  *
- * @version $Revision$, $Date$
+ * Default "evaluators" are used to evaluate the "group=.." or "user=.." rules. See evaluator for more info.
+ *
  * @see <A HREF="http://developer.netscape.com/library/documentation/enterprise/admnunix/aclfiles.htm">ACL Files</A>
  */
-public abstract class AAclAuthz implements IAuthzManager {
+public abstract class AAclAuthz extends AuthzManager {
 
     public static final org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(AAclAuthz.class);
 
@@ -77,16 +79,8 @@ public abstract class AAclAuthz implements IAuthzManager {
 
     protected static final String ACLS_ATTR = "aclResources";
 
-    /* name of this authorization manager instance */
-    private String mName = null;
-
-    /* name of the authorization manager plugin */
-    private String mImplName = null;
-
-    private AuthzManagerConfig mConfig;
-
-    private Hashtable<String, ACL> mACLs = new Hashtable<>();
-    private Hashtable<String, IAccessEvaluator> mEvaluators = new Hashtable<>();
+    private Map<String, ACL> mACLs = new HashMap<>();
+    private Hashtable<String, AccessEvaluator> mEvaluators = new Hashtable<>();
 
     /* Vector of extendedPluginInfo strings */
     protected static Vector<String> mExtendedPluginInfo = null;
@@ -109,21 +103,21 @@ public abstract class AAclAuthz implements IAuthzManager {
     @Override
     public void init(String name, String implName, AuthzManagerConfig config)
             throws EBaseException {
-        mName = name;
-        mImplName = implName;
-        mConfig = config;
+
+        this.name = name;
+        this.implName = implName;
+        this.config = config;
 
         logger.debug("AAclAuthz: init begins");
 
         // load access evaluators specified in the config file
-        CMSEngine engine = CMS.getCMSEngine();
         EngineConfig mainConfig = engine.getConfig();
 
         ConfigStore evalConfig = mainConfig.getSubStore(PROP_EVAL, ConfigStore.class);
         ConfigStore i = evalConfig.getSubStore(PROP_IMPL, ConfigStore.class);
 
-        IAccessEvaluator evaluator = null;
-        Enumeration<String> mImpls = i.getSubStoreNames();
+        AccessEvaluator evaluator = null;
+        Enumeration<String> mImpls = i.getSubStoreNames().elements();
 
         while (mImpls.hasMoreElements()) {
             String type = mImpls.nextElement();
@@ -140,13 +134,14 @@ public abstract class AAclAuthz implements IAuthzManager {
 
             // instantiate evaluator
             try {
-                evaluator = (IAccessEvaluator) Class.forName(evalClassPath).getDeclaredConstructor().newInstance();
+                evaluator = (AccessEvaluator) Class.forName(evalClassPath).getDeclaredConstructor().newInstance();
             } catch (Exception e) {
                 throw new EACLsException(CMS.getUserMessage("CMS_ACL_CLASS_LOAD_FAIL",
                             evalClassPath));
             }
 
             if (evaluator != null) {
+                evaluator.setCMSEngine(engine);
                 evaluator.init();
                 // store evaluator
                 registerEvaluator(type, evaluator);
@@ -159,46 +154,37 @@ public abstract class AAclAuthz implements IAuthzManager {
     }
 
     /**
-     * gets the name of this authorization manager instance
-     */
-    @Override
-    public String getName() {
-        return mName;
-    }
-
-    /**
-     * gets the plugin name of this authorization manager.
-     */
-    @Override
-    public String getImplName() {
-        return mImplName;
-    }
-
-    /**
      * Parse ACL resource attributes, then update the ACLs memory store
      * This is intended to be used if storing ACLs on ldap is not desired,
      * and the caller is expected to call this method to add resource
      * and acl info into acls memory store. The resACLs format should conform
      * to the following:
-     * {@Code <resource ID>:right-1[,right-n]:[allow,deny](right(s))<evaluatorType>=<value>:<comment for this resource acl>}
+     * {@code <resource ID>:right-1[,right-n]:[allow,deny](right(s))<evaluatorType>=<value>:<comment for this resource acl>}
      *
      * Example: resTurnKnob:left,right:allow(left) group="lefties":door knobs for lefties
      *
      * @param resACLs same format as the resourceACLs attribute
-     * @throws EBaseException parsing error from <code>parseACL</code>
+     * @throws EACLsException parsing error from <code>parseACL</code>
      */
-    public void addACLs(String resACLs) throws EBaseException {
+    public void addACLs(String resACLs) throws EACLsException {
         ACL acl = ACL.parseACL(resACLs);
 
-        if (acl != null) {
-            ACL curACL = mACLs.get(acl.getName());
-            if (curACL == null) {
-                mACLs.put(acl.getName(), acl);
-            } else {
-                curACL.merge(acl);
-            }
-        } else {
+        if (acl == null) {
             logger.warn("AAclAuthz: parseACL failed");
+            return;
+        }
+
+        addACLs(acl);
+    }
+
+    public void addACLs(ACL acl) throws EACLsException {
+
+        ACL curACL = mACLs.get(acl.getName());
+
+        if (curACL == null) {
+            mACLs.put(acl.getName(), acl);
+        } else {
+            curACL.merge(acl);
         }
     }
 
@@ -208,25 +194,17 @@ public abstract class AAclAuthz implements IAuthzManager {
     }
 
     @Override
-    public ACL getACL(String target) {
+    public ACL getACL(String target) throws EACLsException {
         return mACLs.get(target);
     }
 
-    protected Enumeration<String> getTargetNames() {
-        return mACLs.keys();
+    protected Set<String> getTargetNames() throws EACLsException {
+        return mACLs.keySet();
     }
 
     @Override
-    public Enumeration<ACL> getACLs() {
-        return mACLs.elements();
-    }
-
-    /**
-     * Returns the configuration store used by this Authz mgr
-     */
-    @Override
-    public AuthzManagerConfig getConfigStore() {
-        return mConfig;
+    public Collection<ACL> getACLs() throws EACLsException {
+        return mACLs.values();
     }
 
     public String[] getExtendedPluginInfo() {
@@ -250,7 +228,7 @@ public abstract class AAclAuthz implements IAuthzManager {
      * in the expressions.
      */
     @Override
-    public void registerEvaluator(String type, IAccessEvaluator evaluator) {
+    public void registerEvaluator(String type, AccessEvaluator evaluator) {
         mEvaluators.put(type, evaluator);
         logger.info("AAclAuthz: " + type + " evaluator registered");
     }
@@ -338,8 +316,8 @@ public abstract class AAclAuthz implements IAuthzManager {
      *         false if should be passed down to the next node
      * @exception EACLsException if access disallowed
      */
-    private boolean checkACLs(String name, String perm)
-            throws EACLsException {
+    protected boolean checkACLs(String name, String perm) throws EACLsException {
+
         ACL acl = mACLs.get(name);
 
         // no such resource, pass it down
@@ -460,7 +438,7 @@ public abstract class AAclAuthz implements IAuthzManager {
         int i = expression.indexOf("=");
         String type = expression.substring(0, i);
         String value = expression.substring(i + 1);
-        IAccessEvaluator evaluator = mEvaluators.get(type);
+        AccessEvaluator evaluator = mEvaluators.get(type);
 
         if (evaluator == null) {
             logger.warn("AAclAuthz: " + CMS.getLogMessage("AUTHZ_EVALUATOR_NOT_FOUND", type));
@@ -533,7 +511,7 @@ public abstract class AAclAuthz implements IAuthzManager {
     protected boolean checkAllowEntries(
             AuthToken authToken,
             Iterable<String> nodes,
-            String perm) {
+            String perm) throws EACLsException {
         for (ACLEntry entry : getEntries(ACLEntry.Type.ALLOW, nodes, perm)) {
             logger.debug("checkAllowEntries(): expressions: " + entry.getAttributeExpressions());
             if (evaluateExpressions(authToken, entry.getAttributeExpressions())) {
@@ -562,7 +540,8 @@ public abstract class AAclAuthz implements IAuthzManager {
             ACLEntry.Type entryType,
             Iterable<String> nodes,
             String operation
-    ) {
+    ) throws EACLsException {
+
         Vector<ACLEntry> v = new Vector<>();
 
         for (String name : nodes) {
@@ -689,7 +668,7 @@ public abstract class AAclAuthz implements IAuthzManager {
             type = expression.substring(0, i).trim();
             value = expression.substring(i + len).trim();
         }
-        IAccessEvaluator evaluator = mEvaluators.get(type);
+        AccessEvaluator evaluator = mEvaluators.get(type);
 
         if (evaluator == null) {
             logger.warn("AAclAuthz: " + CMS.getLogMessage("AUTHZ_EVALUATOR_NOT_FOUND", type));
@@ -763,21 +742,12 @@ public abstract class AAclAuthz implements IAuthzManager {
     }
 
     /**
-     * gets an enumeration of resources
-     *
-     * @return an enumeration of resources contained in the ACL table
-     */
-    public Enumeration<ACL> aclResElements() {
-        return mACLs.elements();
-    }
-
-    /**
      * gets an enumeration of access evaluators
      *
      * @return an enumeraton of access evaluators
      */
     @Override
-    public Enumeration<IAccessEvaluator> aclEvaluatorElements() {
+    public Enumeration<AccessEvaluator> aclEvaluatorElements() {
         return (mEvaluators.elements());
     }
 
@@ -787,7 +757,7 @@ public abstract class AAclAuthz implements IAuthzManager {
      * @return handle to the access evaluators table
      */
     @Override
-    public Hashtable<String, IAccessEvaluator> getAccessEvaluators() {
+    public Hashtable<String, AccessEvaluator> getAccessEvaluators() {
         return mEvaluators;
     }
 
@@ -796,7 +766,7 @@ public abstract class AAclAuthz implements IAuthzManager {
      *
      * @return true if unique; false otherwise
      */
-    public boolean isTypeUnique(String type) {
+    public boolean isTypeUnique(String type) throws EACLsException {
         return !mACLs.containsKey(type);
     }
 
@@ -837,7 +807,7 @@ public abstract class AAclAuthz implements IAuthzManager {
             authzToken.set(AuthzToken.TOKEN_AUTHZ_RESOURCE, resource);
             authzToken.set(AuthzToken.TOKEN_AUTHZ_OPERATION, operation);
             authzToken.set(AuthzToken.TOKEN_AUTHZ_STATUS, AuthzToken.AUTHZ_STATUS_SUCCESS);
-            logger.debug(mName + ": authorization passed");
+            logger.debug(name + ": authorization passed");
             return authzToken;
         } catch (EACLsException e) {
             // audit here later
@@ -858,9 +828,8 @@ public abstract class AAclAuthz implements IAuthzManager {
         throw new EAuthzAccessDenied(CMS.getUserMessage("CMS_AUTHORIZATION_AUTHZ_ACCESS_DENIED", params));
     }
 
-    public static EvaluationOrder getOrder() {
+    public EvaluationOrder getOrder() {
 
-        CMSEngine engine = CMS.getCMSEngine();
         EngineConfig cs = engine.getConfig();
         AuthorizationConfig authzConfig = cs.getAuthorizationConfig();
 

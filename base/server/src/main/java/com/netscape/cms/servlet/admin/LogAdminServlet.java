@@ -37,14 +37,19 @@ import com.netscape.certsrv.logging.AuditEvent;
 import com.netscape.certsrv.logging.ELogException;
 import com.netscape.certsrv.logging.ELogNotFound;
 import com.netscape.certsrv.logging.ELogPluginNotFound;
-import com.netscape.certsrv.logging.ILogEventListener;
 import com.netscape.certsrv.logging.ILogger;
+import com.netscape.certsrv.logging.LogEventListener;
 import com.netscape.certsrv.logging.LogPlugin;
 import com.netscape.certsrv.logging.event.ConfigSignedAuditEvent;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.base.ConfigStore;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.logging.LogSubsystem;
+import com.netscape.cmscore.logging.LoggerConfig;
+import com.netscape.cmscore.logging.LoggerPluginsConfig;
+import com.netscape.cmscore.logging.LoggersConfig;
+import com.netscape.cmscore.logging.LoggingConfig;
 
 /**
  * A class representings an administration servlet for logging
@@ -91,7 +96,7 @@ public class LogAdminServlet extends AdminServlet {
     @Override
     public void init(ServletConfig config) throws ServletException {
         super.init(config);
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
         logSubsystem = engine.getLogSubsystem();
     }
 
@@ -267,7 +272,7 @@ public class LogAdminServlet extends AdminServlet {
                             return;
                         }
 
-                        ILogEventListener loginst =
+                        LogEventListener loginst =
                                 logSubsystem.getLogInstance(instName);
 
                         if (loginst != null) {
@@ -294,7 +299,7 @@ public class LogAdminServlet extends AdminServlet {
                                     null, resp);
                             return;
                         }
-                        ILogEventListener loginst =
+                        LogEventListener loginst =
                                 logSubsystem.getLogInstance(instName);
 
                         if (loginst != null) {
@@ -335,12 +340,12 @@ public class LogAdminServlet extends AdminServlet {
             IOException, EBaseException {
 
         NameValuePairs params = new NameValuePairs();
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
         Enumeration<String> e = logSubsystem.getLogInsts().keys();
 
         for (; e.hasMoreElements();) {
             String name = e.nextElement();
-            ILogEventListener value = logSubsystem.getLogInstance(name);
+            LogEventListener value = logSubsystem.getLogInstance(name);
 
             if (value == null)
                 continue;
@@ -419,6 +424,9 @@ public class LogAdminServlet extends AdminServlet {
             HttpServletResponse resp, String scope)
             throws ServletException, IOException, EBaseException {
 
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
+
         String auditSubjectID = auditSubjectID();
 
         // ensure that any low-level exceptions are reported
@@ -440,7 +448,7 @@ public class LogAdminServlet extends AdminServlet {
                 // store a message in the signed audit log file
                 if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                    audit(new ConfigSignedAuditEvent(
+                    auditor.log(new ConfigSignedAuditEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditParams(req)));
@@ -457,7 +465,7 @@ public class LogAdminServlet extends AdminServlet {
                 // store a message in the signed audit log file
                 if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                    audit(new ConfigSignedAuditEvent(
+                    auditor.log(new ConfigSignedAuditEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditParams(req)));
@@ -476,7 +484,7 @@ public class LogAdminServlet extends AdminServlet {
                 // store a message in the signed audit log file
                 if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                    audit(new ConfigSignedAuditEvent(
+                    auditor.log(new ConfigSignedAuditEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditParams(req)));
@@ -488,19 +496,19 @@ public class LogAdminServlet extends AdminServlet {
                 return;
             }
 
-            ConfigStore destStore = mConfig.getSubStore("log", ConfigStore.class);
-            ConfigStore instancesConfig = destStore.getSubStore("impl", ConfigStore.class);
+            LoggingConfig destStore = mConfig.getLoggingConfig();
+            LoggerPluginsConfig instancesConfig = destStore.getLoggerPluginsConfig();
 
             // Does the class exist?
-            Class<ILogEventListener> newImpl = null;
+            Class<LogEventListener> newImpl = null;
 
             try {
-                newImpl = (Class<ILogEventListener>) Class.forName(classPath);
+                newImpl = (Class<LogEventListener>) Class.forName(classPath);
             } catch (ClassNotFoundException e) {
                 // store a message in the signed audit log file
                 if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                    audit(new ConfigSignedAuditEvent(
+                    auditor.log(new ConfigSignedAuditEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditParams(req)));
@@ -514,7 +522,7 @@ public class LogAdminServlet extends AdminServlet {
                 // store a message in the signed audit log file
                 if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                    audit(new ConfigSignedAuditEvent(
+                    auditor.log(new ConfigSignedAuditEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditParams(req)));
@@ -528,11 +536,11 @@ public class LogAdminServlet extends AdminServlet {
 
             // is the class an ILogEventListner?
             try {
-                if (ILogEventListener.class.isAssignableFrom(newImpl) == false) {
+                if (LogEventListener.class.isAssignableFrom(newImpl) == false) {
                     // store a message in the signed audit log file
                     if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                        audit(new ConfigSignedAuditEvent(
+                        auditor.log(new ConfigSignedAuditEvent(
                                     auditSubjectID,
                                     ILogger.FAILURE,
                                     auditParams(req)));
@@ -547,7 +555,7 @@ public class LogAdminServlet extends AdminServlet {
                 // store a message in the signed audit log file
                 if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                    audit(new ConfigSignedAuditEvent(
+                    auditor.log(new ConfigSignedAuditEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditParams(req)));
@@ -572,7 +580,7 @@ public class LogAdminServlet extends AdminServlet {
                 // store a message in the signed audit log file
                 if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                    audit(new ConfigSignedAuditEvent(
+                    auditor.log(new ConfigSignedAuditEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditParams(req)));
@@ -594,7 +602,7 @@ public class LogAdminServlet extends AdminServlet {
             // store a message in the signed audit log file
             if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                audit(new ConfigSignedAuditEvent(
+                auditor.log(new ConfigSignedAuditEvent(
                             auditSubjectID,
                             ILogger.SUCCESS,
                             auditParams(req)));
@@ -610,13 +618,13 @@ public class LogAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit1;
         } catch (IOException eAudit2) {
 
-            audit(new ConfigSignedAuditEvent(
+            auditor.log(new ConfigSignedAuditEvent(
                         auditSubjectID,
                         ILogger.FAILURE,
                         auditParams(req)));
@@ -631,7 +639,7 @@ public class LogAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit3;
@@ -667,6 +675,9 @@ public class LogAdminServlet extends AdminServlet {
             HttpServletResponse resp, String scope)
             throws ServletException, IOException, EBaseException {
 
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
+
         String auditSubjectID = auditSubjectID();
 
         // ensure that any low-level exceptions are reported
@@ -686,7 +697,7 @@ public class LogAdminServlet extends AdminServlet {
                 // store a message in the signed audit log file
                 if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                    audit(new ConfigSignedAuditEvent(
+                    auditor.log(new ConfigSignedAuditEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditParams(req)));
@@ -702,7 +713,7 @@ public class LogAdminServlet extends AdminServlet {
                 // store a message in the signed audit log file
                 if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                    audit(new ConfigSignedAuditEvent(
+                    auditor.log(new ConfigSignedAuditEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditParams(req)));
@@ -717,7 +728,7 @@ public class LogAdminServlet extends AdminServlet {
                 // store a message in the signed audit log file
                 if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                    audit(new ConfigSignedAuditEvent(
+                    auditor.log(new ConfigSignedAuditEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditParams(req)));
@@ -737,7 +748,7 @@ public class LogAdminServlet extends AdminServlet {
                 // store a message in the signed audit log file
                 if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                    audit(new ConfigSignedAuditEvent(
+                    auditor.log(new ConfigSignedAuditEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditParams(req)));
@@ -758,7 +769,7 @@ public class LogAdminServlet extends AdminServlet {
                 // store a message in the signed audit log file
                 if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                    audit(new ConfigSignedAuditEvent(
+                    auditor.log(new ConfigSignedAuditEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditParams(req)));
@@ -774,46 +785,43 @@ public class LogAdminServlet extends AdminServlet {
 
             Vector<String> configParams = logSubsystem.getLogDefaultParams(implname);
 
-            ConfigStore destStore = mConfig.getSubStore("log", ConfigStore.class);
-            ConfigStore instancesConfig = destStore.getSubStore("instance", ConfigStore.class);
-            ConfigStore substore = instancesConfig.makeSubStore(id);
+            LoggingConfig destStore = mConfig.getLoggingConfig();
+            LoggersConfig instancesConfig = destStore.getLoggersConfig();
+            LoggerConfig loggerConfig = instancesConfig.createLoggerConfig(id);
 
             if (configParams != null) {
                 for (int i = 0; i < configParams.size(); i++) {
                     String kv = configParams.elementAt(i);
                     int index = kv.indexOf('=');
-                    String val = req.getParameter(kv.substring(0, index));
-
+                    String key = kv.substring(0, index);
+                    String val = req.getParameter(key);
                     if (val == null) {
-                        substore.put(kv.substring(0, index),
-                                kv.substring(index + 1));
-                    } else {
-                        substore.put(kv.substring(0, index),
-                                val);
+                        val = kv.substring(index + 1);
                     }
+                    loggerConfig.put(key, val);
                 }
             }
-            substore.put("pluginName", implname);
+            loggerConfig.put("pluginName", implname);
 
             // Fix Blackflag Bug #615603:  Currently, although expiring log
             // files is no longer supported, it is still a required parameter
             // that must be present during the creation and modification of
             // custom log plugins.
-            substore.put(Constants.PR_LOG_EXPIRED_TIME, "0");
+            loggerConfig.put(Constants.PR_LOG_EXPIRED_TIME, "0");
 
             // Instantiate an object for this implementation
             String className = plugin.getClassPath();
-            ILogEventListener logInst = null;
+            LogEventListener logInst = null;
 
             try {
-                logInst = (ILogEventListener) Class.forName(className).getDeclaredConstructor().newInstance();
+                logInst = (LogEventListener) Class.forName(className).getDeclaredConstructor().newInstance();
             } catch (Exception e) {
                 instancesConfig.removeSubStore(id);
 
                 // store a message in the signed audit log file
                 if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                    audit(new ConfigSignedAuditEvent(
+                    auditor.log(new ConfigSignedAuditEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditParams(req)));
@@ -828,7 +836,8 @@ public class LogAdminServlet extends AdminServlet {
 
             // initialize the log
             try {
-                logInst.init(logSubsystem, substore);
+                logInst.setCMSEngine(engine);
+                logInst.init(logSubsystem, loggerConfig);
             } catch (EBaseException e) {
                 // don't commit in this case and cleanup the new substore.
                 instancesConfig.removeSubStore(id);
@@ -836,7 +845,7 @@ public class LogAdminServlet extends AdminServlet {
                 // store a message in the signed audit log file
                 if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                    audit(new ConfigSignedAuditEvent(
+                    auditor.log(new ConfigSignedAuditEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditParams(req)));
@@ -850,7 +859,7 @@ public class LogAdminServlet extends AdminServlet {
                 // store a message in the signed audit log file
                 if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                    audit(new ConfigSignedAuditEvent(
+                    auditor.log(new ConfigSignedAuditEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditParams(req)));
@@ -870,7 +879,7 @@ public class LogAdminServlet extends AdminServlet {
                 // store a message in the signed audit log file
                 if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                    audit(new ConfigSignedAuditEvent(
+                    auditor.log(new ConfigSignedAuditEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditParams(req)));
@@ -892,7 +901,7 @@ public class LogAdminServlet extends AdminServlet {
             // store a message in the signed audit log file
             if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                audit(new ConfigSignedAuditEvent(
+                auditor.log(new ConfigSignedAuditEvent(
                             auditSubjectID,
                             ILogger.SUCCESS,
                             auditParams(req)));
@@ -908,13 +917,13 @@ public class LogAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit1;
         } catch (IOException eAudit2) {
 
-            audit(new ConfigSignedAuditEvent(
+            auditor.log(new ConfigSignedAuditEvent(
                         auditSubjectID,
                         ILogger.FAILURE,
                         auditParams(req)));
@@ -929,7 +938,7 @@ public class LogAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit3;
@@ -950,7 +959,7 @@ public class LogAdminServlet extends AdminServlet {
             String desc = "unknown";
 
             try {
-                ILogEventListener lp = (ILogEventListener) Class.forName(c).getDeclaredConstructor().newInstance();
+                LogEventListener lp = (LogEventListener) Class.forName(c).getDeclaredConstructor().newInstance();
 
                 desc = lp.getDescription();
             } catch (Exception exp) {
@@ -964,7 +973,7 @@ public class LogAdminServlet extends AdminServlet {
         return;
     }
 
-    public String getLogPluginName(ILogEventListener log) {
+    public String getLogPluginName(LogEventListener log) {
         ConfigStore cs = log.getConfigStore();
 
         try {
@@ -993,6 +1002,9 @@ public class LogAdminServlet extends AdminServlet {
             HttpServletResponse resp, String scope)
             throws ServletException, IOException, EBaseException {
 
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
+
         String auditSubjectID = auditSubjectID();
 
         // ensure that any low-level exceptions are reported
@@ -1015,7 +1027,7 @@ public class LogAdminServlet extends AdminServlet {
                 // store a message in the signed audit log file
                 if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                    audit(new ConfigSignedAuditEvent(
+                    auditor.log(new ConfigSignedAuditEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditParams(req)));
@@ -1032,7 +1044,7 @@ public class LogAdminServlet extends AdminServlet {
                 // store a message in the signed audit log file
                 if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                    audit(new ConfigSignedAuditEvent(
+                    auditor.log(new ConfigSignedAuditEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditParams(req)));
@@ -1051,10 +1063,10 @@ public class LogAdminServlet extends AdminServlet {
             logSubsystem.getLogInsts().remove(id);
 
             // remove the configuration.
-            ConfigStore destStore = mConfig.getSubStore("log", ConfigStore.class);
-            ConfigStore instancesConfig = destStore.getSubStore("instance", ConfigStore.class);
+            LoggingConfig destStore = mConfig.getLoggingConfig();
+            LoggersConfig instancesConfig = destStore.getLoggersConfig();
+            instancesConfig.removeLoggerConfig(id);
 
-            instancesConfig.removeSubStore(id);
             // commiting
             try {
                 mConfig.commit(true);
@@ -1064,7 +1076,7 @@ public class LogAdminServlet extends AdminServlet {
                 // store a message in the signed audit log file
                 if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                    audit(new ConfigSignedAuditEvent(
+                    auditor.log(new ConfigSignedAuditEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditParams(req)));
@@ -1079,7 +1091,7 @@ public class LogAdminServlet extends AdminServlet {
             // store a message in the signed audit log file
             if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                audit(new ConfigSignedAuditEvent(
+                auditor.log(new ConfigSignedAuditEvent(
                             auditSubjectID,
                             ILogger.SUCCESS,
                             auditParams(req)));
@@ -1095,13 +1107,13 @@ public class LogAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit1;
         } catch (IOException eAudit2) {
 
-            audit(new ConfigSignedAuditEvent(
+            auditor.log(new ConfigSignedAuditEvent(
                         auditSubjectID,
                         ILogger.FAILURE,
                         auditParams(req)));
@@ -1116,7 +1128,7 @@ public class LogAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit3;
@@ -1142,6 +1154,9 @@ public class LogAdminServlet extends AdminServlet {
             HttpServletResponse resp, String scope)
             throws ServletException, IOException, EBaseException {
 
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
+
         String auditSubjectID = auditSubjectID();
 
         // ensure that any low-level exceptions are reported
@@ -1164,7 +1179,7 @@ public class LogAdminServlet extends AdminServlet {
                 // store a message in the signed audit log file
                 if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                    audit(new ConfigSignedAuditEvent(
+                    auditor.log(new ConfigSignedAuditEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditParams(req)));
@@ -1180,7 +1195,7 @@ public class LogAdminServlet extends AdminServlet {
                 // store a message in the signed audit log file
                 if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                    audit(new ConfigSignedAuditEvent(
+                    auditor.log(new ConfigSignedAuditEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditParams(req)));
@@ -1197,13 +1212,13 @@ public class LogAdminServlet extends AdminServlet {
             // DON'T remove log if any instance
             for (Enumeration<String> e = logSubsystem.getLogInsts().keys(); e.hasMoreElements();) {
                 String name = e.nextElement();
-                ILogEventListener log = logSubsystem.getLogInstance(name);
+                LogEventListener log = logSubsystem.getLogInstance(name);
 
                 if (getLogPluginName(log) == id) {
                     // store a message in the signed audit log file
                     if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                        audit(new ConfigSignedAuditEvent(
+                        auditor.log(new ConfigSignedAuditEvent(
                                     auditSubjectID,
                                     ILogger.FAILURE,
                                     auditParams(req)));
@@ -1219,8 +1234,8 @@ public class LogAdminServlet extends AdminServlet {
             // then delete this log
             logSubsystem.getLogPlugins().remove(id);
 
-            ConfigStore destStore = mConfig.getSubStore("log", ConfigStore.class);
-            ConfigStore instancesConfig = destStore.getSubStore("impl", ConfigStore.class);
+            LoggingConfig destStore = mConfig.getLoggingConfig();
+            LoggerPluginsConfig instancesConfig = destStore.getLoggerPluginsConfig();
 
             instancesConfig.removeSubStore(id);
             // commiting
@@ -1230,7 +1245,7 @@ public class LogAdminServlet extends AdminServlet {
                 // store a message in the signed audit log file
                 if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                    audit(new ConfigSignedAuditEvent(
+                    auditor.log(new ConfigSignedAuditEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditParams(req)));
@@ -1245,7 +1260,7 @@ public class LogAdminServlet extends AdminServlet {
             // store a message in the signed audit log file
             if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                audit(new ConfigSignedAuditEvent(
+                auditor.log(new ConfigSignedAuditEvent(
                             auditSubjectID,
                             ILogger.SUCCESS,
                             auditParams(req)));
@@ -1261,13 +1276,13 @@ public class LogAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit1;
         } catch (IOException eAudit2) {
 
-            audit(new ConfigSignedAuditEvent(
+            auditor.log(new ConfigSignedAuditEvent(
                         auditSubjectID,
                         ILogger.FAILURE,
                         auditParams(req)));
@@ -1282,7 +1297,7 @@ public class LogAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit3;
@@ -1312,6 +1327,9 @@ public class LogAdminServlet extends AdminServlet {
     private synchronized void modLogInst(HttpServletRequest req,
             HttpServletResponse resp, String scope)
             throws ServletException, IOException, EBaseException {
+
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
 
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
@@ -1356,7 +1374,7 @@ public class LogAdminServlet extends AdminServlet {
                 // store a message in the signed audit log file
                 if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                    audit(new ConfigSignedAuditEvent(
+                    auditor.log(new ConfigSignedAuditEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditParams(req)));
@@ -1373,7 +1391,7 @@ public class LogAdminServlet extends AdminServlet {
                 // store a message in the signed audit log file
                 if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                    audit(new ConfigSignedAuditEvent(
+                    auditor.log(new ConfigSignedAuditEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditParams(req)));
@@ -1392,7 +1410,7 @@ public class LogAdminServlet extends AdminServlet {
                 // store a message in the signed audit log file
                 if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                    audit(new ConfigSignedAuditEvent(
+                    auditor.log(new ConfigSignedAuditEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditParams(req)));
@@ -1412,7 +1430,7 @@ public class LogAdminServlet extends AdminServlet {
                 // store a message in the signed audit log file
                 if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                    audit(new ConfigSignedAuditEvent(
+                    auditor.log(new ConfigSignedAuditEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditParams(req)));
@@ -1427,7 +1445,7 @@ public class LogAdminServlet extends AdminServlet {
 
             // save old instance substore params in case new one fails.
 
-            ILogEventListener oldinst =
+            LogEventListener oldinst =
                     logSubsystem.getLogInstance(id);
             Vector<String> oldConfigParms = oldinst.getInstanceParams();
             NameValuePairs saveParams = new NameValuePairs();
@@ -1448,8 +1466,8 @@ public class LogAdminServlet extends AdminServlet {
 
             // remove old substore.
 
-            ConfigStore destStore = mConfig.getSubStore("log", ConfigStore.class);
-            ConfigStore instancesConfig = destStore.getSubStore("instance", ConfigStore.class);
+            LoggingConfig destStore = mConfig.getLoggingConfig();
+            LoggersConfig instancesConfig = destStore.getLoggersConfig();
 
             // create new substore.
 
@@ -1457,7 +1475,7 @@ public class LogAdminServlet extends AdminServlet {
 
             //instancesConfig.removeSubStore(id);
 
-            ConfigStore substore = instancesConfig.makeSubStore(id);
+            LoggerConfig substore = instancesConfig.createLoggerConfig(id);
 
             substore.put("pluginName", implname);
 
@@ -1553,14 +1571,14 @@ public class LogAdminServlet extends AdminServlet {
                                                     logType,
                                                     newLogPath);
 
-                                        audit(auditMessage);
+                                        auditor.log(auditMessage);
                                     }
 
                                     // store a message in the signed audit log
                                     // file
                                     if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                                        audit(new ConfigSignedAuditEvent(
+                                        auditor.log(new ConfigSignedAuditEvent(
                                                     auditSubjectID,
                                                     ILogger.FAILURE,
                                                     auditParams(req)));
@@ -1596,7 +1614,7 @@ public class LogAdminServlet extends AdminServlet {
                                                                             logType,
                                                                             newExpirationTime);
 
-                                                                audit(auditMessage);
+                                                                auditor.log(auditMessage);
                                                             }
 
                                                             // store a message in the signed audit log
@@ -1608,7 +1626,7 @@ public class LogAdminServlet extends AdminServlet {
                                                                             ILogger.FAILURE,
                                                                             auditParams(req));
 
-                                                                audit(auditMessage);
+                                                                auditor.log(auditMessage);
                                                             }
 
                                                             sendResponse(ERROR,
@@ -1628,10 +1646,10 @@ public class LogAdminServlet extends AdminServlet {
 
             String className = plugin.getClassPath();
             @SuppressWarnings("unused")
-            ILogEventListener newMgrInst = null;
+            LogEventListener newMgrInst = null;
 
             try {
-                newMgrInst = (ILogEventListener) Class.forName(className).getDeclaredConstructor().newInstance();
+                newMgrInst = (LogEventListener) Class.forName(className).getDeclaredConstructor().newInstance();
             } catch (Exception e) {
                 // check to see if the log file path parameter was changed
                 newLogPath = auditCheckLogPath(req);
@@ -1651,7 +1669,7 @@ public class LogAdminServlet extends AdminServlet {
                                 logType,
                                 newLogPath);
 
-                    audit(auditMessage);
+                    auditor.log(auditMessage);
                 }
 
                 // store a message in the signed audit log file
@@ -1664,13 +1682,13 @@ public class LogAdminServlet extends AdminServlet {
                                 logType,
                                 newExpirationTime);
 
-                    audit(auditMessage);
+                    auditor.log(auditMessage);
                 } */
 
                 // store a message in the signed audit log file
                 if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                    audit(new ConfigSignedAuditEvent(
+                    auditor.log(new ConfigSignedAuditEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditParams(req)));
@@ -1708,7 +1726,7 @@ public class LogAdminServlet extends AdminServlet {
                                 logType,
                                 newLogPath);
 
-                    audit(auditMessage);
+                    auditor.log(auditMessage);
                 }
 
                 // store a message in the signed audit log file
@@ -1721,13 +1739,13 @@ public class LogAdminServlet extends AdminServlet {
                                 logType,
                                 newExpirationTime);
 
-                    audit(auditMessage);
+                    auditor.log(auditMessage);
                 }*/
 
                 // store a message in the signed audit log file
                 if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                    audit(new ConfigSignedAuditEvent(
+                    auditor.log(new ConfigSignedAuditEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditParams(req)));
@@ -1765,7 +1783,7 @@ public class LogAdminServlet extends AdminServlet {
                             logType,
                             newLogPath);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
             }
 
             // store a message in the signed audit log file
@@ -1778,13 +1796,13 @@ public class LogAdminServlet extends AdminServlet {
                             logType,
                             newExpirationTime);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
             }*/
 
             // store a message in the signed audit log file
             if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                audit(new ConfigSignedAuditEvent(
+                auditor.log(new ConfigSignedAuditEvent(
                             auditSubjectID,
                             ILogger.SUCCESS,
                             auditParams(req)));
@@ -1809,7 +1827,7 @@ public class LogAdminServlet extends AdminServlet {
                             logType,
                             newLogPath);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
             }
 
             // store a message in the signed audit log file
@@ -1822,13 +1840,13 @@ public class LogAdminServlet extends AdminServlet {
                             logType,
                             newExpirationTime);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
             } */
 
             // store a message in the signed audit log file
             if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                audit(new ConfigSignedAuditEvent(
+                auditor.log(new ConfigSignedAuditEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             auditParams(req)));
@@ -1853,7 +1871,7 @@ public class LogAdminServlet extends AdminServlet {
                             logType,
                             newLogPath);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
             }
 
             // store a message in the signed audit log file
@@ -1866,13 +1884,13 @@ public class LogAdminServlet extends AdminServlet {
                             logType,
                             newExpirationTime);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
             }*/
 
             // store a message in the signed audit log file
             if (logType.equals(SIGNED_AUDIT_LOG_TYPE)) {
 
-                audit(new ConfigSignedAuditEvent(
+                auditor.log(new ConfigSignedAuditEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             auditParams(req)));
@@ -1897,7 +1915,7 @@ public class LogAdminServlet extends AdminServlet {
             //                            logType,
             //                            newLogPath );
             //
-            //         audit( auditMessage );
+            //         auditor.log( auditMessage );
             //     }
             //
             //     // store a message in the signed audit log file
@@ -1910,7 +1928,7 @@ public class LogAdminServlet extends AdminServlet {
             //                            logType,
             //                            newExpirationTime );
             //
-            //         audit( auditMessage );
+            //         auditor.log( auditMessage );
             //     }
             //
             //     // store a message in the signed audit log file
@@ -1921,7 +1939,7 @@ public class LogAdminServlet extends AdminServlet {
             //                            ILogger.FAILURE,
             //                            auditParams( req ) );
             //
-            //         audit( auditMessage );
+            //         auditor.log( auditMessage );
             //     }
             //
             //     // rethrow the specific exception to be handled later
@@ -1996,7 +2014,7 @@ public class LogAdminServlet extends AdminServlet {
             return;
         }
 
-        ILogEventListener logInst = logSubsystem.getLogInstance(id);
+        LogEventListener logInst = logSubsystem.getLogInstance(id);
         Vector<String> configParams = logInst.getInstanceParams();
         NameValuePairs params = new NameValuePairs();
 
@@ -2018,10 +2036,10 @@ public class LogAdminServlet extends AdminServlet {
     }
 
     // convenience routine.
-    private static void restore(ConfigStore store,
+    private static void restore(LoggersConfig store,
             String id, NameValuePairs saveParams) {
-        store.removeSubStore(id);
-        ConfigStore rstore = store.makeSubStore(id);
+        store.removeLoggerConfig(id);
+        LoggerConfig rstore = store.createLoggerConfig(id);
 
         for (String key : saveParams.keySet()) {
             String value = saveParams.get(key);

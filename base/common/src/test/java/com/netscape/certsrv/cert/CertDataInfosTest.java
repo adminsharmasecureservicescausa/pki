@@ -1,22 +1,26 @@
 package com.netscape.certsrv.cert;
 
-import static org.junit.Assert.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.util.Date;
 
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.netscape.certsrv.dbs.certdb.CertId;
 
 public class CertDataInfosTest {
 
-    private static CertDataInfo info;
-    private static CertDataInfos before;
+    public static Logger logger = LoggerFactory.getLogger(CertDataInfosTest.class);
 
-    @Before
-    public void setUpBefore() {
-        info = new CertDataInfo();
+    private static CertDataInfo info = new CertDataInfo();
+    private static CertDataInfos before = new CertDataInfos();
+
+
+    @BeforeAll
+    public static void setUpBefore() {
         info.setID(new CertId("12512514865863765114"));
         info.setSubjectDN("CN=Test User,UID=testuser,O=EXAMPLE-COM");
         info.setIssuerDN("CN=Certificate Authority,O=EXAMPLE-COM");
@@ -32,7 +36,6 @@ public class CertDataInfosTest {
         info.setRevokedOn(new Date());
         info.setRevokedBy("admin");
 
-        before = new CertDataInfos();
         before.addEntry(info);
         before.setTotal(1);
     }
@@ -41,10 +44,10 @@ public class CertDataInfosTest {
     public void testXML() throws Exception {
         // Act
         String xml = before.toXML();
-        System.out.println("XML (before): " + xml);
+        logger.debug("XML (before): " + xml);
 
         CertDataInfos afterXML = CertDataInfos.fromXML(xml);
-        System.out.println("XML (after): " + afterXML.toXML());
+        logger.debug("XML (after): " + afterXML.toXML());
 
         // Assert
         assertEquals(before, afterXML);

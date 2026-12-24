@@ -64,12 +64,8 @@ public class KRAKeyCLI extends CLI {
 
     @Override
     public String getFullName() {
-        if (parent instanceof MainCLI) {
-            // do not include MainCLI's name
-            return name;
-        } else {
-            return parent.getFullName() + "-" + name;
-        }
+        // do not include MainCLI's name
+        return parent instanceof MainCLI ? name : parent.getFullName() + "-" + name;
     }
 
     @Override
@@ -77,15 +73,13 @@ public class KRAKeyCLI extends CLI {
         return "pki-key";
     }
 
-    public KeyClient getKeyClient() throws Exception {
-        return getKeyClient(null);
+    public KeyClient getKeyClient(PKIClient client) throws Exception {
+        return getKeyClient(client, null);
     }
 
-    public KeyClient getKeyClient(String transportNickname) throws Exception {
+    public KeyClient getKeyClient(PKIClient client, String transportNickname) throws Exception {
 
         if (keyClient != null) return keyClient;
-
-        PKIClient client = getClient();
 
         // determine the subsystem
         String subsystem;
@@ -127,7 +121,7 @@ public class KRAKeyCLI extends CLI {
         return keyClient;
     }
 
-    public static void printKeyInfo(KeyInfo info) {
+    public static void printKeyInfo(KeyInfo info, boolean showPublicKey) {
         System.out.println("  Key ID: "+info.getKeyId().toHexString());
         if (info.getClientKeyID() != null) System.out.println("  Client Key ID: "+info.getClientKeyID());
         if (info.getStatus() != null) System.out.println("  Status: "+info.getStatus());
@@ -135,7 +129,8 @@ public class KRAKeyCLI extends CLI {
         if (info.getSize() != null) System.out.println("  Size: "+info.getSize());
         if (info.getOwnerName() != null) System.out.println("  Owner: "+info.getOwnerName());
         if (info.getRealm() != null) System.out.println("  Realm: " + info.getRealm());
-        if (info.getPublicKey() != null) {
+
+        if (info.getPublicKey() != null && showPublicKey) {
             // Print out the Base64 encoded public key in the form of a blob,
             // where the max line length is 64.
             System.out.println("  Public Key: \n");
@@ -151,5 +146,8 @@ public class KRAKeyCLI extends CLI {
         if (info.getRequestType() != null) System.out.println("  Type: "+info.getRequestType());
         if (info.getRequestStatus() != null) System.out.println("  Status: "+info.getRequestStatus());
         if (info.getRealm() != null) System.out.println("  Realm: "+ info.getRealm());
+
+        System.out.println("  Creation Time: " + info.getCreationTime());
+        System.out.println("  Modification Time: " + info.getModificationTime());
     }
 }

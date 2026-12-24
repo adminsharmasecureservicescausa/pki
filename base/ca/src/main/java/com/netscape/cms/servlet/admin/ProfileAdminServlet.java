@@ -23,6 +23,8 @@ import java.util.StringTokenizer;
 
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
@@ -43,12 +45,14 @@ import com.netscape.certsrv.property.IDescriptor;
 import com.netscape.cms.profile.common.CAEnrollProfile;
 import com.netscape.cms.profile.common.Profile;
 import com.netscape.cms.profile.common.ProfileInput;
+import com.netscape.cms.profile.common.ProfileInputConfig;
 import com.netscape.cms.profile.common.ProfileOutput;
 import com.netscape.cms.profile.common.ProfilePolicy;
 import com.netscape.cms.profile.constraint.PolicyConstraint;
 import com.netscape.cms.profile.def.PolicyDefault;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ConfigStore;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.profile.ProfileSubsystem;
 import com.netscape.cmscore.registry.PluginInfo;
 import com.netscape.cmscore.registry.PluginRegistry;
@@ -62,6 +66,15 @@ import com.netscape.cmscore.registry.PluginRegistry;
  *
  * @version $Revision$, $Date$
  */
+@WebServlet(
+        name = "caprofile",
+        urlPatterns = "/caprofile",
+        initParams = {
+                @WebInitParam(name="ID",        value="caprofile"),
+                @WebInitParam(name="AuthzMgr",  value="BasicAclAuthz"),
+                @WebInitParam(name="authority", value="ca")
+        }
+)
 public class ProfileAdminServlet extends AdminServlet {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(ProfileAdminServlet.class);
@@ -419,6 +432,10 @@ public class ProfileAdminServlet extends AdminServlet {
      * @exception Exception an error has occurred
      */
     public void addProfilePolicy(HttpServletRequest req, HttpServletResponse resp) throws Exception {
+
+        CAEngine engine = CAEngine.getInstance();
+        Auditor auditor = engine.getAuditor();
+
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
 
@@ -448,7 +465,7 @@ public class ProfileAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, null, null, resp);
                 return;
@@ -497,7 +514,7 @@ public class ProfileAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR,
                         CMS.getUserMessage(getLocale(req), "CMS_PROFILE_CREATE_POLICY_FAILED",
@@ -514,7 +531,7 @@ public class ProfileAdminServlet extends AdminServlet {
                         ILogger.SUCCESS,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             sendResponse(SUCCESS, null, nvp, resp);
         } catch (IOException eAudit1) {
@@ -525,7 +542,7 @@ public class ProfileAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit1;
@@ -537,7 +554,7 @@ public class ProfileAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit2;
@@ -561,6 +578,10 @@ public class ProfileAdminServlet extends AdminServlet {
     public void addProfileInput(HttpServletRequest req,
             HttpServletResponse resp)
             throws ServletException, IOException {
+
+        CAEngine engine = CAEngine.getInstance();
+        Auditor auditor = engine.getAuditor();
+
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
 
@@ -588,7 +609,7 @@ public class ProfileAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, null, null, resp);
                 return;
@@ -621,7 +642,7 @@ public class ProfileAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
                 sendResponse(ERROR,
                         CMS.getUserMessage(getLocale(req), "CMS_PROFILE_CREATE_INPUT_FAILED",
                                 e1.toString()),
@@ -639,7 +660,7 @@ public class ProfileAdminServlet extends AdminServlet {
                         ILogger.SUCCESS,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             sendResponse(SUCCESS, null, nvp, resp);
         } catch (IOException eAudit1) {
@@ -650,7 +671,7 @@ public class ProfileAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit1;
@@ -662,7 +683,7 @@ public class ProfileAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit2;
@@ -686,6 +707,10 @@ public class ProfileAdminServlet extends AdminServlet {
     public void addProfileOutput(HttpServletRequest req,
             HttpServletResponse resp)
             throws ServletException, IOException {
+
+        CAEngine engine = CAEngine.getInstance();
+        Auditor auditor = engine.getAuditor();
+
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
 
@@ -713,7 +738,7 @@ public class ProfileAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, null, null, resp);
                 return;
@@ -747,7 +772,7 @@ public class ProfileAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
                 sendResponse(ERROR,
                         CMS.getUserMessage(getLocale(req), "CMS_PROFILE_CREATE_OUTPUT_FAILED",
                                 e1.toString()),
@@ -765,7 +790,7 @@ public class ProfileAdminServlet extends AdminServlet {
                         ILogger.SUCCESS,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             sendResponse(SUCCESS, null, nvp, resp);
         } catch (IOException eAudit1) {
@@ -776,7 +801,7 @@ public class ProfileAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit1;
@@ -788,7 +813,7 @@ public class ProfileAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit2;
@@ -812,6 +837,10 @@ public class ProfileAdminServlet extends AdminServlet {
     public void deleteProfilePolicy(HttpServletRequest req,
             HttpServletResponse resp)
             throws ServletException, IOException {
+
+        CAEngine engine = CAEngine.getInstance();
+        Auditor auditor = engine.getAuditor();
+
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
 
@@ -848,7 +877,7 @@ public class ProfileAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, null, null, resp);
                 return;
@@ -870,7 +899,7 @@ public class ProfileAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, null, null, resp);
                 return;
@@ -885,7 +914,7 @@ public class ProfileAdminServlet extends AdminServlet {
                         ILogger.SUCCESS,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             sendResponse(SUCCESS, null, nvp, resp);
         } catch (IOException eAudit1) {
@@ -896,7 +925,7 @@ public class ProfileAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit1;
@@ -908,7 +937,7 @@ public class ProfileAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit2;
@@ -932,6 +961,10 @@ public class ProfileAdminServlet extends AdminServlet {
     public void deleteProfileInput(HttpServletRequest req,
             HttpServletResponse resp)
             throws ServletException, IOException {
+
+        CAEngine engine = CAEngine.getInstance();
+        Auditor auditor = engine.getAuditor();
+
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
 
@@ -970,7 +1003,7 @@ public class ProfileAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, null, null, resp);
                 return;
@@ -987,7 +1020,7 @@ public class ProfileAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, null, null, resp);
                 return;
@@ -1002,7 +1035,7 @@ public class ProfileAdminServlet extends AdminServlet {
                         ILogger.SUCCESS,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             sendResponse(SUCCESS, null, nvp, resp);
         } catch (IOException eAudit1) {
@@ -1013,7 +1046,7 @@ public class ProfileAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit1;
@@ -1025,7 +1058,7 @@ public class ProfileAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit2;
@@ -1049,6 +1082,10 @@ public class ProfileAdminServlet extends AdminServlet {
     public void deleteProfileOutput(HttpServletRequest req,
             HttpServletResponse resp)
             throws ServletException, IOException {
+
+        CAEngine engine = CAEngine.getInstance();
+        Auditor auditor = engine.getAuditor();
+
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
 
@@ -1087,7 +1124,7 @@ public class ProfileAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, null, null, resp);
                 return;
@@ -1104,7 +1141,7 @@ public class ProfileAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, null, null, resp);
                 return;
@@ -1119,7 +1156,7 @@ public class ProfileAdminServlet extends AdminServlet {
                         ILogger.SUCCESS,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             sendResponse(SUCCESS, null, nvp, resp);
         } catch (IOException eAudit1) {
@@ -1130,7 +1167,7 @@ public class ProfileAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit1;
@@ -1142,7 +1179,7 @@ public class ProfileAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit2;
@@ -1166,6 +1203,10 @@ public class ProfileAdminServlet extends AdminServlet {
     public void addPolicyDefaultConfig(HttpServletRequest req,
             HttpServletResponse resp)
             throws ServletException, IOException {
+
+        CAEngine engine = CAEngine.getInstance();
+        Auditor auditor = engine.getAuditor();
+
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
 
@@ -1192,7 +1233,7 @@ public class ProfileAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, null, null, resp);
                 return;
@@ -1241,7 +1282,7 @@ public class ProfileAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, null, null, resp);
                 return;
@@ -1255,7 +1296,7 @@ public class ProfileAdminServlet extends AdminServlet {
                         ILogger.SUCCESS,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             sendResponse(SUCCESS, null, nvp, resp);
         } catch (IOException eAudit1) {
@@ -1266,7 +1307,7 @@ public class ProfileAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit1;
@@ -1278,7 +1319,7 @@ public class ProfileAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit2;
@@ -1304,6 +1345,9 @@ public class ProfileAdminServlet extends AdminServlet {
             throws ServletException, IOException {
 
         logger.info("ProfileAdminServlet: Adding policy constraints");
+
+        CAEngine engine = CAEngine.getInstance();
+        Auditor auditor = engine.getAuditor();
 
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
@@ -1331,7 +1375,7 @@ public class ProfileAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, null, null, resp);
                 return;
@@ -1386,7 +1430,7 @@ public class ProfileAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, null, null, resp);
                 return;
@@ -1401,7 +1445,7 @@ public class ProfileAdminServlet extends AdminServlet {
                         ILogger.SUCCESS,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             sendResponse(SUCCESS, null, nvp, resp);
         } catch (IOException eAudit1) {
@@ -1412,7 +1456,7 @@ public class ProfileAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit1;
@@ -1424,7 +1468,7 @@ public class ProfileAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit2;
@@ -1448,6 +1492,10 @@ public class ProfileAdminServlet extends AdminServlet {
     public void modifyPolicyDefaultConfig(HttpServletRequest req,
             HttpServletResponse resp)
             throws ServletException, IOException {
+
+        CAEngine engine = CAEngine.getInstance();
+        Auditor auditor = engine.getAuditor();
+
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
 
@@ -1474,7 +1522,7 @@ public class ProfileAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, null, null, resp);
                 return;
@@ -1518,7 +1566,7 @@ public class ProfileAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, null, null, resp);
                 return;
@@ -1532,7 +1580,7 @@ public class ProfileAdminServlet extends AdminServlet {
                         ILogger.SUCCESS,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             sendResponse(SUCCESS, null, nvp, resp);
         } catch (IOException eAudit1) {
@@ -1543,7 +1591,7 @@ public class ProfileAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit1;
@@ -1555,7 +1603,7 @@ public class ProfileAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit2;
@@ -1579,6 +1627,10 @@ public class ProfileAdminServlet extends AdminServlet {
     public void modifyInputConfig(HttpServletRequest req,
             HttpServletResponse resp)
             throws ServletException, IOException {
+
+        CAEngine engine = CAEngine.getInstance();
+        Auditor auditor = engine.getAuditor();
+
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
 
@@ -1605,14 +1657,14 @@ public class ProfileAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, null, null, resp);
                 return;
             }
 
             ProfileInput input = profile.getProfileInput(inputId);
-            ConfigStore inputConfig = input.getConfigStore();
+            ProfileInputConfig inputConfig = input.getConfigStore();
 
             Enumeration<String> names = req.getParameterNames();
 
@@ -1637,7 +1689,7 @@ public class ProfileAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, null, null, resp);
                 return;
@@ -1651,7 +1703,7 @@ public class ProfileAdminServlet extends AdminServlet {
                         ILogger.SUCCESS,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             sendResponse(SUCCESS, null, nvp, resp);
         } catch (IOException eAudit1) {
@@ -1662,7 +1714,7 @@ public class ProfileAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit1;
@@ -1674,7 +1726,7 @@ public class ProfileAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit2;
@@ -1698,6 +1750,10 @@ public class ProfileAdminServlet extends AdminServlet {
     public void modifyOutputConfig(HttpServletRequest req,
             HttpServletResponse resp)
             throws ServletException, IOException {
+
+        CAEngine engine = CAEngine.getInstance();
+        Auditor auditor = engine.getAuditor();
+
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
 
@@ -1724,7 +1780,7 @@ public class ProfileAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, null, null, resp);
                 return;
@@ -1757,7 +1813,7 @@ public class ProfileAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, null, null, resp);
                 return;
@@ -1771,7 +1827,7 @@ public class ProfileAdminServlet extends AdminServlet {
                         ILogger.SUCCESS,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             sendResponse(SUCCESS, null, nvp, resp);
         } catch (IOException eAudit1) {
@@ -1782,7 +1838,7 @@ public class ProfileAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit1;
@@ -1794,7 +1850,7 @@ public class ProfileAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit2;
@@ -1820,6 +1876,9 @@ public class ProfileAdminServlet extends AdminServlet {
             throws ServletException, IOException {
 
         logger.info("ProfileAdminServlet: Modifying policy constraints");
+
+        CAEngine engine = CAEngine.getInstance();
+        Auditor auditor = engine.getAuditor();
 
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
@@ -1847,7 +1906,7 @@ public class ProfileAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, null, null, resp);
                 return;
@@ -1897,7 +1956,7 @@ public class ProfileAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, null, null, resp);
                 return;
@@ -1912,7 +1971,7 @@ public class ProfileAdminServlet extends AdminServlet {
                         ILogger.SUCCESS,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             sendResponse(SUCCESS, null, nvp, resp);
         } catch (IOException eAudit1) {
@@ -1923,7 +1982,7 @@ public class ProfileAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit1;
@@ -1935,7 +1994,7 @@ public class ProfileAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit2;
@@ -2284,6 +2343,10 @@ public class ProfileAdminServlet extends AdminServlet {
     public void deleteProfileInstance(HttpServletRequest req,
             HttpServletResponse resp)
             throws ServletException, IOException {
+
+        CAEngine engine = CAEngine.getInstance();
+        Auditor auditor = engine.getAuditor();
+
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
 
@@ -2301,7 +2364,7 @@ public class ProfileAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, MISSING_POLICY_INST_ID, null, resp);
                 return;
@@ -2317,7 +2380,7 @@ public class ProfileAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, CMS.getUserMessage(getLocale(req), e.toString(), id), null, resp);
                 return;
@@ -2330,7 +2393,7 @@ public class ProfileAdminServlet extends AdminServlet {
                         ILogger.SUCCESS,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             sendResponse(SUCCESS, null, null, resp);
         } catch (IOException eAudit1) {
@@ -2341,7 +2404,7 @@ public class ProfileAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit1;
@@ -2353,7 +2416,7 @@ public class ProfileAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit2;
@@ -2402,6 +2465,7 @@ public class ProfileAdminServlet extends AdminServlet {
         CAEngine engine = CAEngine.getInstance();
         CAEngineConfig cs = engine.getConfig();
 
+        Auditor auditor = engine.getAuditor();
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
 
@@ -2419,7 +2483,7 @@ public class ProfileAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, MISSING_POLICY_INST_ID, null, resp);
                 return;
@@ -2456,7 +2520,7 @@ public class ProfileAdminServlet extends AdminServlet {
                 if (v >= 10) {
                     subpath = "/ca/profiles/";
                 }
-                config = cs.getInstanceDir() + subpath + subname + "/" + id + ".cfg";
+                config = CMS.getInstanceDir() + subpath + subname + "/" + id + ".cfg";
             } catch (EBaseException e) {
                 // store a message in the signed audit log file
                 auditMessage = CMS.getLogMessage(
@@ -2465,7 +2529,7 @@ public class ProfileAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, null, null, resp);
                 return;
@@ -2504,7 +2568,7 @@ public class ProfileAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, null, null, resp);
                 return;
@@ -2517,7 +2581,7 @@ public class ProfileAdminServlet extends AdminServlet {
                         ILogger.SUCCESS,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             sendResponse(SUCCESS, null, null, resp);
         } catch (IOException eAudit1) {
@@ -2528,7 +2592,7 @@ public class ProfileAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit1;
@@ -2540,7 +2604,7 @@ public class ProfileAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit2;
@@ -2564,6 +2628,10 @@ public class ProfileAdminServlet extends AdminServlet {
     public void modifyProfileInstance(HttpServletRequest req,
             HttpServletResponse resp)
             throws ServletException, IOException {
+
+        CAEngine engine = CAEngine.getInstance();
+        Auditor auditor = engine.getAuditor();
+
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
 
@@ -2587,7 +2655,7 @@ public class ProfileAdminServlet extends AdminServlet {
                             ILogger.FAILURE,
                             auditParams(req));
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 sendResponse(ERROR, null, null, resp);
                 return;
@@ -2596,8 +2664,6 @@ public class ProfileAdminServlet extends AdminServlet {
             String desc = req.getParameter("desc");
             String auth = req.getParameter("auth");
             String visible = req.getParameter("visible");
-
-            // String config = req.getParameter("config");
 
             profile.setAuthenticatorId(auth);
             profile.setName(getLocale(req), name);
@@ -2615,7 +2681,7 @@ public class ProfileAdminServlet extends AdminServlet {
                         ILogger.SUCCESS,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             try {
                 profile.getConfigStore().commit(false);
@@ -2631,7 +2697,7 @@ public class ProfileAdminServlet extends AdminServlet {
                         ILogger.FAILURE,
                         auditParams(req));
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             // rethrow the specific exception to be handled later
             throw eAudit1;
@@ -2643,7 +2709,7 @@ public class ProfileAdminServlet extends AdminServlet {
             //                        ILogger.FAILURE,
             //                        auditParams( req ) );
             //
-            //     audit( auditMessage );
+            //     auditor.log( auditMessage );
             //
             //     // rethrow the specific exception to be handled later
             //     throw eAudit2;

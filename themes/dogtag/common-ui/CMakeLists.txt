@@ -4,17 +4,19 @@ add_custom_target(pki-server-theme-links ALL
     COMMENT "Creating links for PKI server theme")
 
 add_custom_command(
-    TARGET pki-server-theme-links
+    TARGET pki-server-theme-links POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory links
-    COMMAND ln -sf ${DATA_INSTALL_DIR}/common-ui/ca ${CMAKE_CURRENT_BINARY_DIR}/links/
-    COMMAND ln -sf ${DATA_INSTALL_DIR}/common-ui/css ${CMAKE_CURRENT_BINARY_DIR}/links/
-    COMMAND ln -sf ${DATA_INSTALL_DIR}/common-ui/esc ${CMAKE_CURRENT_BINARY_DIR}/links/
-    COMMAND ln -sf ${DATA_INSTALL_DIR}/common-ui/fonts ${CMAKE_CURRENT_BINARY_DIR}/links/
-    COMMAND ln -sf ${DATA_INSTALL_DIR}/common-ui/images ${CMAKE_CURRENT_BINARY_DIR}/links/
-    COMMAND ln -sf ${DATA_INSTALL_DIR}/common-ui/kra ${CMAKE_CURRENT_BINARY_DIR}/links/
-    COMMAND ln -sf ${DATA_INSTALL_DIR}/common-ui/ocsp ${CMAKE_CURRENT_BINARY_DIR}/links/
-    COMMAND ln -sf ${DATA_INSTALL_DIR}/common-ui/pki.properties ${CMAKE_CURRENT_BINARY_DIR}/links/pki.properties
-    COMMAND ln -sf ${DATA_INSTALL_DIR}/common-ui/tks ${CMAKE_CURRENT_BINARY_DIR}/links/
+    COMMAND ln -sf ../../../../../..${DATA_INSTALL_DIR}/common-ui/ca links/
+    COMMAND ln -sf ../../../../../..${DATA_INSTALL_DIR}/common-ui/css links/
+    COMMAND ln -sf ../../../../../..${DATA_INSTALL_DIR}/common-ui/esc links/
+    COMMAND ln -sf ../../../../../..${DATA_INSTALL_DIR}/common-ui/fonts links/
+    COMMAND ln -sf ../../../../../..${DATA_INSTALL_DIR}/common-ui/images links/
+    COMMAND ln -sf ../../../../../..${DATA_INSTALL_DIR}/common-ui/kra links/
+    COMMAND ln -sf ../../../../../..${DATA_INSTALL_DIR}/common-ui/ocsp links/
+    COMMAND ln -sf ../../../../../..${DATA_INSTALL_DIR}/common-ui/pki.properties links/pki.properties
+    COMMAND ln -sf ../../../../../..${DATA_INSTALL_DIR}/common-ui/tks links/
+    COMMAND ${CMAKE_COMMAND} -E make_directory fonts
+    COMMAND ln -sf ../../../../..${DATA_INSTALL_DIR}/common-ui/fonts/${FONTAWESOME_WEBFONT} fonts/fontawesome-webfont.woff
 )
 
 install(
@@ -22,6 +24,13 @@ install(
         ${CMAKE_CURRENT_BINARY_DIR}/links/
     DESTINATION
         ${DATA_INSTALL_DIR}/server/webapps/pki
+)
+
+install(
+    DIRECTORY
+        ${CMAKE_CURRENT_BINARY_DIR}/fonts/
+    DESTINATION
+        ${DATA_INSTALL_DIR}/common-ui/fonts
 )
 
 install(

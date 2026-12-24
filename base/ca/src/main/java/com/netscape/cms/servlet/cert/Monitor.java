@@ -19,13 +19,15 @@ package com.netscape.cms.servlet.cert;
 
 import java.io.IOException;
 import java.util.Calendar;
+import java.util.Collection;
 import java.util.Date;
-import java.util.Enumeration;
 import java.util.Locale;
 
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
 import javax.servlet.ServletOutputStream;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
@@ -37,7 +39,6 @@ import org.mozilla.jss.netscape.security.x509.X500Name;
 import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.authorization.EAuthzAccessDenied;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
 import com.netscape.cms.servlet.base.CMSServlet;
 import com.netscape.cms.servlet.common.CMSRequest;
 import com.netscape.cms.servlet.common.CMSTemplate;
@@ -47,15 +48,28 @@ import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ArgBlock;
 import com.netscape.cmscore.dbs.CertRecord;
 import com.netscape.cmscore.dbs.CertificateRepository;
-import com.netscape.cmscore.request.RequestList;
+import com.netscape.cmscore.dbs.DBSearchResults;
+import com.netscape.cmscore.request.Request;
 import com.netscape.cmscore.request.RequestRecord;
 import com.netscape.cmscore.request.RequestRepository;
 
 /**
  * Provide statistical queries of request and certificate records.
- *
- * @version $Revision$, $Date$
  */
+@WebServlet(
+        name = "caMonitor",
+        urlPatterns = "/agent/ca/monitor",
+        initParams = {
+                @WebInitParam(name="GetClientCert", value="true"),
+                @WebInitParam(name="AuthzMgr",      value="BasicAclAuthz"),
+                @WebInitParam(name="authority",     value="ca"),
+                @WebInitParam(name="interface",     value="agent"),
+                @WebInitParam(name="templatePath",  value="/agent/ca/monitor.template"),
+                @WebInitParam(name="ID",            value="caMonitor"),
+                @WebInitParam(name="resourceID",    value="certServer.ca.systemstatus"),
+                @WebInitParam(name="AuthMgr",       value="certUserDBAuthMgr")
+        }
+)
 public class Monitor extends CMSServlet {
 
     /**
@@ -95,16 +109,14 @@ public class Monitor extends CMSServlet {
         // override success to render own template.
         mTemplates.remove(CMSRequest.SUCCESS);
 
-        if (mAuthority instanceof CertificateAuthority) {
-            CertificateAuthority ca = (CertificateAuthority) mAuthority;
+        CertificateAuthority ca = engine.getCA();
 
-            mCertDB = engine.getCertificateRepository();
-            mAuthName = ca.getX500Name();
-        }
+        mCertDB = engine.getCertificateRepository();
+        mAuthName = ca.getX500Name();
 
         requestRepository = engine.getRequestRepository();
 
-        mFormPath = "/" + mAuthority.getId() + "/" + TPL_FILE;
+        mFormPath = "/ca/" + TPL_FILE;
 
         if (mOutputTemplatePath != null)
             mFormPath = mOutputTemplatePath;
@@ -199,7 +211,7 @@ public class Monitor extends CMSServlet {
         }
     }
 
-    private void process(CMSTemplateParams argSet, IArgBlock header,
+    private void process(CMSTemplateParams argSet, ArgBlock header,
             String startTime, String endTime,
             String interval, String numberOfIntervals,
             Locale locale)
@@ -274,62 +286,58 @@ public class Monitor extends CMSServlet {
         return new Date(d.getTime() + seconds * 1000);
     }
 
-    String getIntervalInfo(IArgBlock arg, Date startDate, Date endDate) {
-        if (startDate != null && endDate != null) {
-            String startTime = DateToZString(startDate);
-            String endTime = DateToZString(endDate);
-            String filter = null;
-
-            arg.addStringValue("startTime", startTime);
-            arg.addStringValue("endTime", endTime);
-
-            try {
-                if (mCertDB != null) {
-                    filter = Filter(CertRecord.ATTR_CREATE_TIME, startTime, endTime);
-
-                    Enumeration<Object> e = mCertDB.findCertRecs(filter);
-
-                    int count = 0;
-
-                    while (e != null && e.hasMoreElements()) {
-                        CertRecord rec = (CertRecord) e.nextElement();
-
-                        if (rec != null) {
-                            count++;
-                        }
-                    }
-                    arg.addIntegerValue("numberOfCertificates", count);
-                    mTotalCerts += count;
-                }
-
-                if (requestRepository != null) {
-                    filter = Filter(RequestRecord.ATTR_CREATE_TIME, startTime, endTime);
-
-                    RequestList reqList = requestRepository.listRequestsByFilter(filter);
-
-                    int count = 0;
-
-                    while (reqList != null && reqList.hasMoreElements()) {
-                        RequestRecord rec = (RequestRecord) reqList.nextRequest();
-
-                        if (rec != null) {
-                            if (count == 0) {
-                                arg.addStringValue("firstRequest", rec.getRequestId().toString());
-                            }
-                            count++;
-                        }
-                    }
-                    arg.addIntegerValue("numberOfRequests", count);
-                    mTotalReqs += count;
-                }
-            } catch (Exception ex) {
-                return "Exception: " + ex;
-            }
-
-            return null;
-        } else {
+    String getIntervalInfo(ArgBlock arg, Date startDate, Date endDate) {
+        if (startDate == null || endDate == null) {
             return "Missing start or end date";
         }
+        String startTime = DateToZString(startDate);
+        String endTime = DateToZString(endDate);
+        String filter = null;
+
+        arg.addStringValue("startTime", startTime);
+        arg.addStringValue("endTime", endTime);
+
+        try {
+            if (mCertDB != null) {
+                filter = Filter(CertRecord.ATTR_CREATE_TIME, startTime, endTime);
+
+                DBSearchResults e = mCertDB.findCertRecs(filter);
+
+                int count = 0;
+
+                while (e != null && e.hasMoreElements()) {
+                    CertRecord rec = (CertRecord) e.nextElement();
+
+                    if (rec != null) {
+                        count++;
+                    }
+                }
+                arg.addIntegerValue("numberOfCertificates", count);
+                mTotalCerts += count;
+            }
+
+            if (requestRepository != null) {
+                filter = Filter(RequestRecord.ATTR_CREATE_TIME, startTime, endTime);
+
+                Collection<RequestRecord> records = requestRepository.listRequestsByFilter(filter);
+
+                int count = 0;
+
+                for (RequestRecord record : records) {
+                    Request request = record.toRequest();
+                    if (count == 0) {
+                        arg.addStringValue("firstRequest", request.getRequestId().toString());
+                    }
+                    count++;
+                }
+                arg.addIntegerValue("numberOfRequests", count);
+                mTotalReqs += count;
+            }
+        } catch (Exception ex) {
+            return "Exception: " + ex;
+        }
+
+        return null;
     }
 
     Date StringToDate(String z) {

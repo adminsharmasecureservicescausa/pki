@@ -31,35 +31,30 @@ import javax.servlet.ServletException;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
-import org.dogtag.util.cert.CertUtil;
-import org.dogtagpki.server.ca.ICertificateAuthority;
+import org.dogtagpki.util.cert.CertUtil;
 import org.mozilla.jss.CryptoManager;
-import org.mozilla.jss.crypto.InternalCertificate;
 import org.mozilla.jss.netscape.security.pkcs.PKCS7;
 import org.mozilla.jss.netscape.security.util.Cert;
+import org.mozilla.jss.netscape.security.util.CertPrettyPrint;
 import org.mozilla.jss.netscape.security.util.Utils;
 import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 import org.mozilla.jss.pkcs11.PK11Cert;
 
 import com.netscape.certsrv.base.ConflictingOperationException;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.ISubsystem;
 import com.netscape.certsrv.base.SessionContext;
 import com.netscape.certsrv.common.Constants;
 import com.netscape.certsrv.common.NameValuePairs;
 import com.netscape.certsrv.common.OpDef;
 import com.netscape.certsrv.common.ScopeDef;
-import com.netscape.certsrv.kra.IKeyRecoveryAuthority;
 import com.netscape.certsrv.logging.AuditFormat;
 import com.netscape.certsrv.logging.ILogger;
 import com.netscape.certsrv.logging.event.ConfigRoleEvent;
-import com.netscape.certsrv.ocsp.IOCSPAuthority;
-import com.netscape.certsrv.password.IPasswordCheck;
-import com.netscape.certsrv.tks.ITKSAuthority;
 import com.netscape.certsrv.usrgrp.EUsrGrpException;
+import com.netscape.cms.password.PasswordChecker;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.apps.CMSEngine;
-import com.netscape.cmscore.cert.CertPrettyPrint;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.usrgrp.Group;
 import com.netscape.cmscore.usrgrp.UGSubsystem;
 import com.netscape.cmscore.usrgrp.User;
@@ -77,34 +72,19 @@ import com.netscape.cmscore.usrgrp.User;
  */
 public class UsrGrpAdminServlet extends AdminServlet {
 
-    public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(UsrGrpAdminServlet.class);
+    public static final org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(UsrGrpAdminServlet.class);
 
     private static final long serialVersionUID = -4341817607402387714L;
-    private final static String INFO = "UsrGrpAdminServlet";
-    private final static String RES_CA_GROUP = "certServer.ca.group";
-    private final static String RES_RA_GROUP = "certServer.ra.group";
-    private final static String RES_KRA_GROUP = "certServer.kra.group";
-    private final static String RES_OCSP_GROUP = "certServer.ocsp.group";
-    private final static String RES_TKS_GROUP = "certServer.tks.group";
-    private final static String SYSTEM_USER = "$System$";
-    //	private final static String RES_GROUP = "root.common.goldfish";
+    private static final String INFO = "UsrGrpAdminServlet";
+    private static final String SYSTEM_USER = "$System$";
 
-    private final static String BACK_SLASH = "\\";
+    private static final String BACK_SLASH = "\\";
 
     private UGSubsystem mMgr = null;
 
     private static String[] mMultiRoleGroupEnforceList = null;
-    private final static String MULTI_ROLE_ENABLE = "multiroles.enable";
-    private final static String MULTI_ROLE_ENFORCE_GROUP_LIST = "multiroles.false.groupEnforceList";
-
-    /**
-     * Constructs User/Group manager servlet.
-     */
-    public UsrGrpAdminServlet() {
-        super();
-        CMSEngine engine = CMS.getCMSEngine();
-        mAuthz = engine.getAuthzSubsystem();
-    }
+    private static final String MULTI_ROLE_ENABLE = "multiroles.enable";
+    private static final String MULTI_ROLE_ENFORCE_GROUP_LIST = "multiroles.false.groupEnforceList";
 
     /**
      * Initializes this servlet.
@@ -112,7 +92,8 @@ public class UsrGrpAdminServlet extends AdminServlet {
     @Override
     public void init(ServletConfig config) throws ServletException {
         super.init(config);
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
+        mAuthz = engine.getAuthzSubsystem();
         mMgr = engine.getUGSubsystem();
     }
 
@@ -143,7 +124,6 @@ public class UsrGrpAdminServlet extends AdminServlet {
             return;
         }
 
-        CMSEngine engine = CMS.getCMSEngine();
         Locale clientLocale = super.getLocale(req);
 
         try {
@@ -156,172 +136,116 @@ public class UsrGrpAdminServlet extends AdminServlet {
             return;
         }
 
-        // authorization
-        // temporary test before servlets are exposed with authtoken
-        /*
-         SessionContext sc = SessionContext.getContext();
-         AuthToken authToken = (AuthToken) sc.get(SessionContext.AUTH_TOKEN);
-
-         AuthzToken authzTok = null;
-         logger.debug("UserGrpAdminServlet: " + CMS.getLogMessage("ADMIN_SRVLT_CHECK_AUTHZ_SUB"));
-         // hardcoded for now .. just testing
-         try {
-         authzTok = mAuthz.authorize("DirAclAuthz", authToken, RES_GROUP, "read");
-         } catch (EBaseException e) {
-             logger.warn(CMS.getLogMessage("ADMIN_SRVLT_AUTH_CALL_FAIL",e.toString()), e);
-         }
-         if (AuthzToken.AUTHZ_STATUS_FAIL.equals(authzTok.get(AuthzToken.TOKEN_AUTHZ_STATUS))) {
-         // audit would have been needed here if this weren't just a test...
-
-         logger.error(CMS.getLogMessage("ADMIN_SRVLT_FAIL_AUTHS"), e);
-
-         sendResponse(ERROR,
-         MessageFormatter.getLocalizedString(
-         getLocale(req),
-         AdminResources.class.getName(),
-         AdminResources.SRVLT_FAIL_AUTHS),
-         null, resp);
-         return;
-         }
-         */
+        String subsystemPath = getServletContext().getContextPath();
+        String subsystemID = subsystemPath.substring(1);
+        AUTHZ_RES_NAME = "certServer." + subsystemID + ".group";
 
         try {
-            ISubsystem subsystem = engine.getSubsystem(ICertificateAuthority.ID);
-            if (subsystem != null)
-                AUTHZ_RES_NAME = RES_CA_GROUP;
-            subsystem = engine.getSubsystem(IKeyRecoveryAuthority.ID);
-            if (subsystem != null)
-                AUTHZ_RES_NAME = RES_KRA_GROUP;
-            subsystem = engine.getSubsystem(IOCSPAuthority.ID);
-            if (subsystem != null)
-                AUTHZ_RES_NAME = RES_OCSP_GROUP;
-            subsystem = engine.getSubsystem(ITKSAuthority.ID);
-            if (subsystem != null)
-                AUTHZ_RES_NAME = RES_TKS_GROUP;
-            if (scope != null) {
-                if (scope.equals(ScopeDef.SC_USER_TYPE)) {
-                    mOp = "read";
-                    if ((mToken = super.authorize(req)) == null) {
-                        sendResponse(ERROR,
-                                CMS.getUserMessage(getLocale(req), "CMS_ADMIN_SRVLT_AUTHZ_FAILED"),
-                                null, resp);
-                        return;
-                    }
-
-                    getUserType(req, resp);
+            if (scope == null)
+                return;
+            if (scope.equals(ScopeDef.SC_USER_TYPE)) {
+                mOp = "read";
+                if ((mToken = super.authorize(req)) == null) {
+                    sendResponse(ERROR,
+                            CMS.getUserMessage(getLocale(req), "CMS_ADMIN_SRVLT_AUTHZ_FAILED"),
+                            null, resp);
                     return;
                 }
 
-                if (op.equals(OpDef.OP_READ)) {
-                    mOp = "read";
-                    if ((mToken = super.authorize(req)) == null) {
-                        sendResponse(ERROR,
-                                CMS.getUserMessage(getLocale(req), "CMS_ADMIN_SRVLT_AUTHZ_FAILED"),
-                                null, resp);
-                        return;
-                    }
-                    if (scope.equals(ScopeDef.SC_GROUPS)) {
-                        findGroup(req, resp);
-                        return;
-                    } else if (scope.equals(ScopeDef.SC_USERS)) {
-                        findUser(req, resp);
-                        return;
-                    } else if (scope.equals(ScopeDef.SC_USER_CERTS)) {
-                        findUserCerts(req, resp, clientLocale);
-                        return;
-                    }
-                } else if (op.equals(OpDef.OP_MODIFY)) {
-                    mOp = "modify";
-                    if ((mToken = super.authorize(req)) == null) {
-                        sendResponse(ERROR,
-                                CMS.getUserMessage(getLocale(req), "CMS_ADMIN_SRVLT_AUTHZ_FAILED"),
-                                null, resp);
-                        return;
-                    }
-                    if (scope.equals(ScopeDef.SC_GROUPS)) {
-                        modifyGroup(req, resp);
-                        return;
-                    } else if (scope.equals(ScopeDef.SC_USERS)) {
-                        modifyUser(req, resp);
-                        return;
-                    } else if (scope.equals(ScopeDef.SC_USER_CERTS)) {
-                        modifyUserCert(req, resp);
-                        return;
-                    }
-                } else if (op.equals(OpDef.OP_ADD)) {
-                    mOp = "modify";
-                    if ((mToken = super.authorize(req)) == null) {
-                        sendResponse(ERROR,
-                                CMS.getUserMessage(getLocale(req), "CMS_ADMIN_SRVLT_AUTHZ_FAILED"),
-                                null, resp);
-                        return;
-                    }
-                    if (scope.equals(ScopeDef.SC_GROUPS)) {
-                        addGroup(req, resp);
-                        return;
-                    } else if (scope.equals(ScopeDef.SC_USERS)) {
-                        addUser(req, resp);
-                        return;
-                    } else if (scope.equals(ScopeDef.SC_USER_CERTS)) {
-                        addUserCert(req, resp);
-                        return;
-                    }
-                } else if (op.equals(OpDef.OP_DELETE)) {
-                    mOp = "modify";
-                    if ((mToken = super.authorize(req)) == null) {
-                        sendResponse(ERROR,
-                                CMS.getUserMessage(getLocale(req), "CMS_ADMIN_SRVLT_AUTHZ_FAILED"),
-                                null, resp);
-                        return;
-                    }
-                    if (scope.equals(ScopeDef.SC_GROUPS)) {
-                        removeGroup(req, resp);
-                        return;
-                    } else if (scope.equals(ScopeDef.SC_USERS)) {
-                        removeUser(req, resp);
-                        return;
-                    }
-                } else if (op.equals(OpDef.OP_SEARCH)) {
-                    mOp = "read";
-                    if ((mToken = super.authorize(req)) == null) {
-                        sendResponse(ERROR,
-                                CMS.getUserMessage(getLocale(req), "CMS_ADMIN_SRVLT_AUTHZ_FAILED"),
-                                null, resp);
-                        return;
-                    }
-                    if (scope.equals(ScopeDef.SC_GROUPS)) {
-                        findGroups(req, resp);
-                        return;
-                    } else if (scope.equals(ScopeDef.SC_USERS)) {
-                        findUsers(req, resp);
-                        return;
-                    } else {
-                        logger.error(CMS.getLogMessage("ADMIN_SRVLT_INVALID_OP_SCOPE"));
-                        sendResponse(ERROR,
-                                CMS.getUserMessage(getLocale(req), "CMS_ADMIN_SRVLT_INVALID_OP_SCOPE"),
-                                null, resp);
-                        return;
-                    }
+                getUserType(req, resp);
+                return;
+            }
+            if (op.equals(OpDef.OP_READ)) {
+                mOp = "read";
+                if ((mToken = super.authorize(req)) == null) {
+                    sendResponse(ERROR,
+                            CMS.getUserMessage(getLocale(req), "CMS_ADMIN_SRVLT_AUTHZ_FAILED"),
+                            null, resp);
+                    return;
                 }
-            } // if
+                if (scope.equals(ScopeDef.SC_GROUPS)) {
+                    findGroup(req, resp);
+                } else if (scope.equals(ScopeDef.SC_USERS)) {
+                    findUser(req, resp);
+                } else if (scope.equals(ScopeDef.SC_USER_CERTS)) {
+                    findUserCerts(req, resp, clientLocale);
+                }
+            } else if (op.equals(OpDef.OP_MODIFY)) {
+                mOp = "modify";
+                if ((mToken = super.authorize(req)) == null) {
+                    sendResponse(ERROR,
+                            CMS.getUserMessage(getLocale(req), "CMS_ADMIN_SRVLT_AUTHZ_FAILED"),
+                            null, resp);
+                    return;
+                }
+                if (scope.equals(ScopeDef.SC_GROUPS)) {
+                    modifyGroup(req, resp);
+                } else if (scope.equals(ScopeDef.SC_USERS)) {
+                    modifyUser(req, resp);
+                } else if (scope.equals(ScopeDef.SC_USER_CERTS)) {
+                    modifyUserCert(req, resp);
+                }
+            } else if (op.equals(OpDef.OP_ADD)) {
+                mOp = "modify";
+                if ((mToken = super.authorize(req)) == null) {
+                    sendResponse(ERROR,
+                            CMS.getUserMessage(getLocale(req), "CMS_ADMIN_SRVLT_AUTHZ_FAILED"),
+                            null, resp);
+                    return;
+                }
+                if (scope.equals(ScopeDef.SC_GROUPS)) {
+                    addGroup(req, resp);
+                } else if (scope.equals(ScopeDef.SC_USERS)) {
+                    addUser(req, resp);
+                } else if (scope.equals(ScopeDef.SC_USER_CERTS)) {
+                    addUserCert(req, resp);
+                }
+            } else if (op.equals(OpDef.OP_DELETE)) {
+                mOp = "modify";
+                if ((mToken = super.authorize(req)) == null) {
+                    sendResponse(ERROR,
+                            CMS.getUserMessage(getLocale(req), "CMS_ADMIN_SRVLT_AUTHZ_FAILED"),
+                            null, resp);
+                    return;
+                }
+                if (scope.equals(ScopeDef.SC_GROUPS)) {
+                    removeGroup(req, resp);
+                } else if (scope.equals(ScopeDef.SC_USERS)) {
+                    removeUser(req, resp);
+                }
+            } else if (op.equals(OpDef.OP_SEARCH)) {
+                mOp = "read";
+                if ((mToken = super.authorize(req)) == null) {
+                    sendResponse(ERROR,
+                            CMS.getUserMessage(getLocale(req), "CMS_ADMIN_SRVLT_AUTHZ_FAILED"),
+                            null, resp);
+                    return;
+                }
+                if (scope.equals(ScopeDef.SC_GROUPS)) {
+                    findGroups(req, resp);
+                } else if (scope.equals(ScopeDef.SC_USERS)) {
+                    findUsers(req, resp);
+                } else {
+                    logger.error(CMS.getLogMessage("ADMIN_SRVLT_INVALID_OP_SCOPE"));
+                    sendResponse(ERROR,
+                            CMS.getUserMessage(getLocale(req), "CMS_ADMIN_SRVLT_INVALID_OP_SCOPE"),
+                            null, resp);
+                }
+            }
         } catch (EBaseException e) {
             logger.error("UsrGrpAdminServlet: " + e.getMessage(), e);
             sendResponse(ERROR, e.toString(getLocale(req)),
                     null, resp);
-            return;
         } catch (Exception e) {
             logger.error("UsrGrpAdminServlet: " + e.getMessage(), e);
             logger.error(CMS.getLogMessage(" ADMIN_SRVLT_FAIL_PERFORM"));
             sendResponse(ERROR,
                     CMS.getUserMessage(getLocale(req), "CMS_ADMIN_SRVLT_PERFORM_FAILED"),
                     null, resp);
-            return;
         }
     }
 
-    private void getUserType(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private void getUserType(HttpServletRequest req, HttpServletResponse resp) throws IOException, EBaseException {
 
         String id = super.getParameter(req, Constants.RS_ID);
         User user = mMgr.getUser(id);
@@ -342,9 +266,7 @@ public class UsrGrpAdminServlet extends AdminServlet {
      * http://warp.mcom.com/server/certificate/columbo/design/
      * ui/admin-protocol-definition.html#user-admin
      */
-    private synchronized void findUsers(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private synchronized void findUsers(HttpServletRequest req, HttpServletResponse resp) throws IOException {
 
         NameValuePairs params = new NameValuePairs();
 
@@ -390,9 +312,7 @@ public class UsrGrpAdminServlet extends AdminServlet {
      * http://warp.mcom.com/server/certificate/columbo/design/
      * ui/admin-protocol-definition.html#user-admin
      */
-    private synchronized void findUser(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private synchronized void findUser(HttpServletRequest req, HttpServletResponse resp) throws IOException {
 
         //get id first
         String id = super.getParameter(req, Constants.RS_ID);
@@ -413,7 +333,7 @@ public class UsrGrpAdminServlet extends AdminServlet {
         try {
             user = mMgr.getUser(id);
         } catch (Exception e) {
-            e.printStackTrace();
+            logger.error(e.getMessage());
             sendResponse(ERROR,
                     CMS.getUserMessage(getLocale(req), "CMS_INTERNAL_ERROR"), null, resp);
             return;
@@ -443,7 +363,7 @@ public class UsrGrpAdminServlet extends AdminServlet {
             while (e.hasMoreElements()) {
                 Group group = e.nextElement();
 
-                if (group.isMember(id) == true) {
+                if (group.isMember(id)) {
                     if (grpString.length() != 0) {
                         grpString.append(",");
                     }
@@ -461,7 +381,6 @@ public class UsrGrpAdminServlet extends AdminServlet {
 
         sendResponse(ERROR,
                 CMS.getUserMessage(getLocale(req), "CMS_USRGRP_SRVLT_USER_NOT_EXIST"), null, resp);
-        return;
     }
 
     /**
@@ -494,7 +413,7 @@ public class UsrGrpAdminServlet extends AdminServlet {
         try {
             user = mMgr.getUser(id);
         } catch (Exception e) {
-            e.printStackTrace();
+            logger.error(e.getMessage());
             sendResponse(ERROR,
                     CMS.getUserMessage(getLocale(req), "CMS_USRGRP_SRVLT_USER_NOT_EXIST"), null, resp);
             return;
@@ -527,7 +446,6 @@ public class UsrGrpAdminServlet extends AdminServlet {
         }
 
         sendResponse(SUCCESS, null, params, resp);
-        return;
     }
 
     /**
@@ -550,9 +468,7 @@ public class UsrGrpAdminServlet extends AdminServlet {
      * http://warp.mcom.com/server/certificate/columbo/design/
      * ui/admin-protocol-definition.html#group
      */
-    private synchronized void findGroups(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private synchronized void findGroups(HttpServletRequest req, HttpServletResponse resp) throws IOException {
         NameValuePairs params = new NameValuePairs();
 
         Enumeration<Group> e = null;
@@ -569,10 +485,10 @@ public class UsrGrpAdminServlet extends AdminServlet {
             Group group = e.nextElement();
             String desc = group.getDescription();
 
-            if (desc != null) {
-                params.put(group.getGroupID(), desc);
-            } else {
+            if (desc == null) {
                 params.put(group.getGroupID(), "");
+            } else {
+                params.put(group.getGroupID(), desc);
             }
         }
 
@@ -585,9 +501,7 @@ public class UsrGrpAdminServlet extends AdminServlet {
      * http://warp.mcom.com/server/certificate/columbo/design/
      * ui/admin-protocol-definition.html#user-admin
      */
-    private synchronized void findGroup(HttpServletRequest req,
-            HttpServletResponse resp) throws ServletException,
-            IOException, EBaseException {
+    private synchronized void findGroup(HttpServletRequest req, HttpServletResponse resp) throws IOException {
         NameValuePairs params = new NameValuePairs();
 
         //get id first
@@ -637,13 +551,11 @@ public class UsrGrpAdminServlet extends AdminServlet {
             params.put(Constants.PR_GROUP_USER, membersString.toString());
 
             sendResponse(SUCCESS, null, params, resp);
-            return;
         } else {
             logger.error(CMS.getLogMessage("USRGRP_SRVLT_GROUP_NOT_EXIST"));
 
             sendResponse(ERROR,
                     CMS.getUserMessage(getLocale(req), "CMS_USRGRP_SRVLT_GROUP_NOT_EXIST"), null, resp);
-            return;
 
         }
     }
@@ -671,7 +583,9 @@ public class UsrGrpAdminServlet extends AdminServlet {
             HttpServletResponse resp) throws ServletException,
             IOException, EBaseException {
 
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
+
         String auditSubjectID = auditSubjectID();
 
         // ensure that any low-level exceptions are reported
@@ -682,7 +596,7 @@ public class UsrGrpAdminServlet extends AdminServlet {
             if (id == null) {
                 logger.error(CMS.getLogMessage("ADMIN_SRVLT_NULL_RS_ID"));
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             auditParams(req)));
@@ -697,7 +611,7 @@ public class UsrGrpAdminServlet extends AdminServlet {
                 // backslashes (BS) are not allowed
                 logger.error(CMS.getLogMessage("ADMIN_SRVLT_RS_ID_BS"));
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             auditParams(req)));
@@ -712,7 +626,7 @@ public class UsrGrpAdminServlet extends AdminServlet {
                 // backslashes (BS) are not allowed
                 logger.error(CMS.getLogMessage("ADMIN_SRVLT_SPECIAL_ID", id));
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             auditParams(req)));
@@ -731,57 +645,55 @@ public class UsrGrpAdminServlet extends AdminServlet {
 
                 logger.error(msg);
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             auditParams(req)));
 
                 sendResponse(ERROR, msg, null, resp);
                 return;
-            } else
-                user.setFullName(fname);
+            }
+            user.setFullName(fname);
 
             String email = super.getParameter(req, Constants.PR_USER_EMAIL);
 
-            if (email != null) {
-                user.setEmail(email);
-            } else {
+            if (email == null) {
                 user.setEmail("");
+            } else {
+                user.setEmail(email);
             }
             String pword = super.getParameter(req, Constants.PR_USER_PASSWORD);
 
-            if (pword != null && !pword.equals("")) {
-                IPasswordCheck passwdCheck = engine.getPasswordChecker();
+            if (pword == null || pword.equals("")) {
+                user.setPassword("");
+            } else {
+                PasswordChecker passwdCheck = engine.getPasswordChecker();
 
                 if (!passwdCheck.isGoodPassword(pword)) {
 
-                    audit(new ConfigRoleEvent(
+                    auditor.log(new ConfigRoleEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditParams(req)));
 
-                    throw new EUsrGrpException(passwdCheck.getReason(pword));
-
-                    //UsrGrpResources.BAD_PASSWD);
+                    throw new EUsrGrpException(passwdCheck.getReason(req.getLocale()));
                 }
 
                 user.setPassword(pword);
-            } else {
-                user.setPassword("");
             }
             String phone = super.getParameter(req, Constants.PR_USER_PHONE);
 
-            if (phone != null) {
-                user.setPhone(phone);
-            } else {
+            if (phone == null) {
                 user.setPhone("");
+            } else {
+                user.setPhone(phone);
             }
             String userType = super.getParameter(req, Constants.PR_USER_TYPE);
 
-            if (userType != null) {
-                user.setUserType(userType);
-            } else {
+            if (userType == null) {
                 user.setUserType("");
+            } else {
+                user.setUserType(userType);
             }
             String userState = super.getParameter(req, Constants.PR_USER_STATE);
 
@@ -804,7 +716,7 @@ public class UsrGrpAdminServlet extends AdminServlet {
                     } catch (Exception ex) {
                         ex.printStackTrace();
 
-                        audit(new ConfigRoleEvent(
+                        auditor.log(new ConfigRoleEvent(
                                     auditSubjectID,
                                     ILogger.FAILURE,
                                     auditParams(req)));
@@ -823,7 +735,7 @@ public class UsrGrpAdminServlet extends AdminServlet {
                         } catch (Exception ex) {
                             logger.error("UsrGrpAdminServlet: " + ex.getMessage(), e);
 
-                            audit(new ConfigRoleEvent(
+                            auditor.log(new ConfigRoleEvent(
                                         auditSubjectID,
                                         ILogger.FAILURE,
                                         auditParams(req)));
@@ -847,17 +759,16 @@ public class UsrGrpAdminServlet extends AdminServlet {
 
                 NameValuePairs params = new NameValuePairs();
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.SUCCESS,
                             auditParams(req)));
 
                 sendResponse(SUCCESS, null, params, resp);
-                return;
             } catch (EUsrGrpException e) {
                 logger.error("UsrGrpAdminServlet: " + e.getMessage(), e);
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             auditParams(req)));
@@ -869,23 +780,21 @@ public class UsrGrpAdminServlet extends AdminServlet {
                     sendResponse(ERROR,
                             CMS.getUserMessage(getLocale(req), "CMS_USRGRP_USER_ADD_FAILED"), null, resp);
                 }
-                return;
 
             } catch (Exception e) {
                 logger.error("UsrGrpAdminServlet: " + e.getMessage(), e);
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             auditParams(req)));
 
                 sendResponse(ERROR,
                         CMS.getUserMessage(getLocale(req), "CMS_USRGRP_USER_ADD_FAILED"), null, resp);
-                return;
             }
         } catch (EBaseException eAudit1) {
 
-            audit(new ConfigRoleEvent(
+            auditor.log(new ConfigRoleEvent(
                         auditSubjectID,
                         ILogger.FAILURE,
                         auditParams(req)));
@@ -894,25 +803,13 @@ public class UsrGrpAdminServlet extends AdminServlet {
             throw eAudit1;
         } catch (IOException eAudit2) {
 
-            audit(new ConfigRoleEvent(
+            auditor.log(new ConfigRoleEvent(
                         auditSubjectID,
                         ILogger.FAILURE,
                         auditParams(req)));
 
             // rethrow the specific exception to be handled later
             throw eAudit2;
-            // } catch( ServletException eAudit3 ) {
-            //     // store a message in the signed audit log file
-            //     auditMessage = CMS.getLogMessage(
-            //                        LOGGING_SIGNED_AUDIT_CONFIG_ROLE,
-            //                        auditSubjectID,
-            //                        ILogger.FAILURE,
-            //                        auditParams( req ) );
-            //
-            //     audit( auditMessage );
-            //
-            //     // rethrow the specific exception to be handled later
-            //     throw eAudit3;
         }
     }
 
@@ -939,6 +836,9 @@ public class UsrGrpAdminServlet extends AdminServlet {
             HttpServletResponse resp) throws ServletException,
             IOException, EBaseException {
 
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
+
         String auditSubjectID = auditSubjectID();
 
         // ensure that any low-level exceptions are reported
@@ -949,7 +849,7 @@ public class UsrGrpAdminServlet extends AdminServlet {
             if (id == null) {
                 logger.error(CMS.getLogMessage("ADMIN_SRVLT_NULL_RS_ID"));
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             auditParams(req)));
@@ -968,7 +868,7 @@ public class UsrGrpAdminServlet extends AdminServlet {
             if (certsString == null) {
                 NameValuePairs params = new NameValuePairs();
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.SUCCESS,
                             auditParams(req)));
@@ -978,12 +878,12 @@ public class UsrGrpAdminServlet extends AdminServlet {
             }
 
             // only one cert added per operation
-            X509Certificate certs[] = null;
+            X509Certificate[] certs = null;
 
             // Base64 decode cert
 
             try {
-                byte bCert[] = Utils.base64decode(certsString);
+                byte[] bCert = Utils.base64decode(certsString);
                 X509Certificate cert = new X509CertImpl(bCert);
 
                 certs = new X509Certificate[1];
@@ -994,18 +894,18 @@ public class UsrGrpAdminServlet extends AdminServlet {
 
                 // could it be a pkcs7 blob?
                 logger.debug("UsrGrpAdminServlet: " + CMS.getLogMessage("ADMIN_SRVLT_IS_PK_BLOB"));
-                byte p7Cert[] = Utils.base64decode(certsString);
+                byte[] p7Cert = Utils.base64decode(certsString);
 
                 try {
                     CryptoManager manager = CryptoManager.getInstance();
 
                     PKCS7 pkcs7 = new PKCS7(p7Cert);
 
-                    X509Certificate p7certs[] = pkcs7.getCertificates();
+                    X509Certificate[] p7certs = pkcs7.getCertificates();
 
                     if (p7certs.length == 0) {
 
-                        audit(new ConfigRoleEvent(
+                        auditor.log(new ConfigRoleEvent(
                                     auditSubjectID,
                                     ILogger.FAILURE,
                                     auditParams(req)));
@@ -1036,7 +936,7 @@ public class UsrGrpAdminServlet extends AdminServlet {
                         // not a chain, or in random order
                         logger.error("UsrGrpAdminServlet: " + CMS.getLogMessage("ADMIN_SRVLT_CERT_BAD_CHAIN"));
 
-                        audit(new ConfigRoleEvent(
+                        auditor.log(new ConfigRoleEvent(
                                     auditSubjectID,
                                     ILogger.FAILURE,
                                     auditParams(req)));
@@ -1053,7 +953,7 @@ public class UsrGrpAdminServlet extends AdminServlet {
                     int jBegin = 0;
                     int jEnd = 0;
 
-                    if (assending == true) {
+                    if (assending) {
                         jBegin = 1;
                         jEnd = p7certs.length;
                     } else {
@@ -1077,8 +977,8 @@ public class UsrGrpAdminServlet extends AdminServlet {
                             logger.debug("UsrGrpAdminServlet: " + CMS.getLogMessage("ADMIN_SRVLT_LEAF_CERT_NON_NULL"));
                         }
 
-                        if (leafCert instanceof InternalCertificate) {
-                            ((InternalCertificate) leafCert).setSSLTrust(
+                        if (leafCert instanceof PK11Cert ic) {
+                            ic.setSSLTrust(
                                     PK11Cert.VALID_CA |
                                     PK11Cert.TRUSTED_CA |
                                     PK11Cert.TRUSTED_CLIENT_CA);
@@ -1087,18 +987,11 @@ public class UsrGrpAdminServlet extends AdminServlet {
                                     String.valueOf(p7certs[j].getSubjectDN())));
                         }
                     }
-
-                    /*
-                     } catch (CryptoManager.UserCertConflictException ex) {
-                     // got a "user cert" in the chain, most likely the CA
-                    // cert of this instance, which has a private key.  Ignore
-                        logger.error(CMS.getLogMessage("ADMIN_SRVLT_PKS7_IGNORED", ex.toString()), ex);
-                    */
                 } catch (Exception ex) {
                     //-----
                     logger.error(CMS.getLogMessage("USRGRP_SRVLT_CERT_ERROR", ex.toString()), ex);
 
-                    audit(new ConfigRoleEvent(
+                    auditor.log(new ConfigRoleEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditParams(req)));
@@ -1110,7 +1003,7 @@ public class UsrGrpAdminServlet extends AdminServlet {
             } catch (Exception e) {
                 logger.error(CMS.getLogMessage("USRGRP_SRVLT_CERT_O_ERROR", e.toString()), e);
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             auditParams(req)));
@@ -1128,95 +1021,66 @@ public class UsrGrpAdminServlet extends AdminServlet {
                 mMgr.addUserCert(id, certs[0]);
                 NameValuePairs params = new NameValuePairs();
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.SUCCESS,
                             auditParams(req)));
 
                 sendResponse(SUCCESS, null, params, resp);
-                return;
 
             } catch (CertificateExpiredException e) {
                 logger.error(CMS.getLogMessage("ADMIN_SRVLT_ADD_CERT_EXPIRED",
                         String.valueOf(certs[0].getSubjectDN())), e);
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             auditParams(req)));
 
                 sendResponse(ERROR,
                         CMS.getUserMessage(getLocale(req), "CMS_USRGRP_SRVLT_CERT_EXPIRED"), null, resp);
-                return;
             } catch (CertificateNotYetValidException e) {
                 logger.error(CMS.getLogMessage("USRGRP_SRVLT_CERT_NOT_YET_VALID",
                         String.valueOf(certs[0].getSubjectDN())), e);
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             auditParams(req)));
 
                 sendResponse(ERROR,
                         CMS.getUserMessage(getLocale(req), "CMS_USRGRP_SRVLT_CERT_NOT_YET_VALID"), null, resp);
-                return;
 
             } catch (ConflictingOperationException e) {
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             auditParams(req)));
 
                 sendResponse(ERROR,
                         CMS.getUserMessage(getLocale(req), "CMS_USRGRP_SRVLT_USER_CERT_EXISTS"), null, resp);
-                return;
 
             } catch (Exception e) {
                 logger.error("UsrGrpAdminServlet: " + e.getMessage(), e);
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             auditParams(req)));
 
                 sendResponse(ERROR,
                         CMS.getUserMessage(getLocale(req), "CMS_USRGRP_USER_MOD_FAILED"), null, resp);
-                return;
             }
-            // } catch( EBaseException eAudit1 ) {
-            //     // store a message in the signed audit log file
-            //     auditMessage = CMS.getLogMessage(
-            //                        LOGGING_SIGNED_AUDIT_CONFIG_ROLE,
-            //                        auditSubjectID,
-            //                        ILogger.FAILURE,
-            //                        auditParams( req ) );
-            //
-            //     audit( auditMessage );
-            //
-            //     // rethrow the specific exception to be handled later
-            //     throw eAudit1;
         } catch (IOException eAudit2) {
 
-            audit(new ConfigRoleEvent(
+            auditor.log(new ConfigRoleEvent(
                         auditSubjectID,
                         ILogger.FAILURE,
                         auditParams(req)));
 
             // rethrow the specific exception to be handled later
             throw eAudit2;
-            // } catch( ServletException eAudit3 ) {
-            //     // store a message in the signed audit log file
-            //     auditMessage = CMS.getLogMessage(
-            //                        LOGGING_SIGNED_AUDIT_CONFIG_ROLE,
-            //                        auditSubjectID,
-            //                        ILogger.FAILURE,
-            //                        auditParams( req ) );
-            //
-            //     audit( auditMessage );
-            //
-            //     // rethrow the specific exception to be handled later
-            //     throw eAudit3;
         }
     }
 
@@ -1246,6 +1110,9 @@ public class UsrGrpAdminServlet extends AdminServlet {
             HttpServletResponse resp) throws ServletException,
             IOException, EBaseException {
 
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
+
         String auditSubjectID = auditSubjectID();
 
         // ensure that any low-level exceptions are reported
@@ -1256,7 +1123,7 @@ public class UsrGrpAdminServlet extends AdminServlet {
             if (id == null) {
                 logger.error(CMS.getLogMessage("ADMIN_SRVLT_NULL_RS_ID"));
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             auditParams(req)));
@@ -1267,14 +1134,13 @@ public class UsrGrpAdminServlet extends AdminServlet {
                 return;
             }
 
-            User user = mMgr.createUser(id);
             String certDN = super.getParameter(req, Constants.PR_USER_CERT);
 
             // no certDN is a success
             if (certDN == null) {
                 NameValuePairs params = new NameValuePairs();
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.SUCCESS,
                             auditParams(req)));
@@ -1283,63 +1149,36 @@ public class UsrGrpAdminServlet extends AdminServlet {
                 return;
             }
 
-            user.setCertDN(certDN);
             try {
-                mMgr.removeUserCert(user);
+                mMgr.removeUserCert(id, certDN);
                 NameValuePairs params = new NameValuePairs();
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.SUCCESS,
                             auditParams(req)));
 
                 sendResponse(SUCCESS, null, params, resp);
-                return;
             } catch (Exception e) {
                 logger.error("UsrGrpAdminServlet: " + e.getMessage(), e);
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             auditParams(req)));
 
                 sendResponse(ERROR,
                         CMS.getUserMessage(getLocale(req), "CMS_USRGRP_USER_MOD_FAILED"), null, resp);
-                return;
             }
-            // } catch( EBaseException eAudit1 ) {
-            //     // store a message in the signed audit log file
-            //     auditMessage = CMS.getLogMessage(
-            //                        LOGGING_SIGNED_AUDIT_CONFIG_ROLE,
-            //                        auditSubjectID,
-            //                        ILogger.FAILURE,
-            //                        auditParams( req ) );
-            //
-            //     audit( auditMessage );
-            //
-            //     // rethrow the specific exception to be handled later
-            //     throw eAudit1;
         } catch (IOException eAudit2) {
 
-            audit(new ConfigRoleEvent(
+            auditor.log(new ConfigRoleEvent(
                         auditSubjectID,
                         ILogger.FAILURE,
                         auditParams(req)));
 
             // rethrow the specific exception to be handled later
             throw eAudit2;
-            // } catch( ServletException eAudit3 ) {
-            //     // store a message in the signed audit log file
-            //     auditMessage = CMS.getLogMessage(
-            //                        LOGGING_SIGNED_AUDIT_CONFIG_ROLE,
-            //                        auditSubjectID,
-            //                        ILogger.FAILURE,
-            //                        auditParams( req ) );
-            //
-            //     audit( auditMessage );
-            //
-            //     // rethrow the specific exception to be handled later
-            //     throw eAudit3;
         }
     }
 
@@ -1369,6 +1208,9 @@ public class UsrGrpAdminServlet extends AdminServlet {
             HttpServletResponse resp) throws ServletException,
             IOException, EBaseException {
 
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
+
         String auditSubjectID = auditSubjectID();
 
         // ensure that any low-level exceptions are reported
@@ -1387,7 +1229,7 @@ public class UsrGrpAdminServlet extends AdminServlet {
             if (id == null) {
                 logger.error(CMS.getLogMessage("ADMIN_SRVLT_NULL_RS_ID"));
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             auditParams(req)));
@@ -1405,7 +1247,7 @@ public class UsrGrpAdminServlet extends AdminServlet {
             } catch (Exception ex) {
                 ex.printStackTrace();
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             auditParams(req)));
@@ -1417,11 +1259,11 @@ public class UsrGrpAdminServlet extends AdminServlet {
             while (e.hasMoreElements()) {
                 Group group = e.nextElement();
 
-                if (group.isMember(id) == true) {
+                if (group.isMember(id)) {
                     if (mustDelete) {
                         mMgr.removeUserFromGroup(group, id);
                     } else {
-                        audit(new ConfigRoleEvent(
+                        auditor.log(new ConfigRoleEvent(
                                     auditSubjectID,
                                     ILogger.FAILURE,
                                     auditParams(req)));
@@ -1439,27 +1281,25 @@ public class UsrGrpAdminServlet extends AdminServlet {
                 mMgr.removeUser(id);
                 NameValuePairs params = new NameValuePairs();
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.SUCCESS,
                             auditParams(req)));
 
                 sendResponse(SUCCESS, null, params, resp);
-                return;
             } catch (Exception ex) {
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             auditParams(req)));
 
                 sendResponse(ERROR,
                         CMS.getUserMessage(getLocale(req), "CMS_USRGRP_SRVLT_FAIL_USER_RMV"), null, resp);
-                return;
             }
         } catch (EBaseException eAudit1) {
 
-            audit(new ConfigRoleEvent(
+            auditor.log(new ConfigRoleEvent(
                         auditSubjectID,
                         ILogger.FAILURE,
                         auditParams(req)));
@@ -1468,25 +1308,13 @@ public class UsrGrpAdminServlet extends AdminServlet {
             throw eAudit1;
         } catch (IOException eAudit2) {
 
-            audit(new ConfigRoleEvent(
+            auditor.log(new ConfigRoleEvent(
                         auditSubjectID,
                         ILogger.FAILURE,
                         auditParams(req)));
 
             // rethrow the specific exception to be handled later
             throw eAudit2;
-            // } catch( ServletException eAudit3 ) {
-            //     // store a message in the signed audit log file
-            //     auditMessage = CMS.getLogMessage(
-            //                        LOGGING_SIGNED_AUDIT_CONFIG_ROLE,
-            //                        auditSubjectID,
-            //                        ILogger.FAILURE,
-            //                        auditParams( req ) );
-            //
-            //     audit( auditMessage );
-            //
-            //     // rethrow the specific exception to be handled later
-            //     throw eAudit3;
         }
     }
 
@@ -1513,6 +1341,9 @@ public class UsrGrpAdminServlet extends AdminServlet {
             HttpServletResponse resp) throws ServletException,
             IOException, EBaseException {
 
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
+
         String auditSubjectID = auditSubjectID();
 
         // ensure that any low-level exceptions are reported
@@ -1524,7 +1355,7 @@ public class UsrGrpAdminServlet extends AdminServlet {
             if (id == null) {
                 logger.error(CMS.getLogMessage("ADMIN_SRVLT_NULL_RS_ID"));
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             auditParams(req)));
@@ -1558,16 +1389,15 @@ public class UsrGrpAdminServlet extends AdminServlet {
                 mMgr.addGroup(group);
                 NameValuePairs params = new NameValuePairs();
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.SUCCESS,
                             auditParams(req)));
 
                 sendResponse(SUCCESS, null, params, resp);
-                return;
             } catch (Exception e) {
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             auditParams(req)));
@@ -1575,11 +1405,10 @@ public class UsrGrpAdminServlet extends AdminServlet {
                 sendResponse(ERROR,
                         CMS.getUserMessage(getLocale(req), "CMS_USRGRP_GROUP_ADD_FAILED"),
                         null, resp);
-                return;
             }
         } catch (EBaseException eAudit1) {
 
-            audit(new ConfigRoleEvent(
+            auditor.log(new ConfigRoleEvent(
                         auditSubjectID,
                         ILogger.FAILURE,
                         auditParams(req)));
@@ -1588,25 +1417,13 @@ public class UsrGrpAdminServlet extends AdminServlet {
             throw eAudit1;
         } catch (IOException eAudit2) {
 
-            audit(new ConfigRoleEvent(
+            auditor.log(new ConfigRoleEvent(
                         auditSubjectID,
                         ILogger.FAILURE,
                         auditParams(req)));
 
             // rethrow the specific exception to be handled later
             throw eAudit2;
-            // } catch( ServletException eAudit3 ) {
-            //     // store a message in the signed audit log file
-            //     auditMessage = CMS.getLogMessage(
-            //                        LOGGING_SIGNED_AUDIT_CONFIG_ROLE,
-            //                        auditSubjectID,
-            //                        ILogger.FAILURE,
-            //                        auditParams( req ) );
-            //
-            //     audit( auditMessage );
-            //
-            //     // rethrow the specific exception to be handled later
-            //     throw eAudit3;
         }
     }
 
@@ -1633,6 +1450,9 @@ public class UsrGrpAdminServlet extends AdminServlet {
             HttpServletResponse resp) throws ServletException,
             IOException, EBaseException {
 
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
+
         String auditSubjectID = auditSubjectID();
 
         // ensure that any low-level exceptions are reported
@@ -1644,7 +1464,7 @@ public class UsrGrpAdminServlet extends AdminServlet {
             if (id == null) {
                 logger.error(CMS.getLogMessage("ADMIN_SRVLT_NULL_RS_ID"));
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             auditParams(req)));
@@ -1659,7 +1479,7 @@ public class UsrGrpAdminServlet extends AdminServlet {
             mMgr.removeGroup(id);
             NameValuePairs params = new NameValuePairs();
 
-            audit(new ConfigRoleEvent(
+            auditor.log(new ConfigRoleEvent(
                         auditSubjectID,
                         ILogger.SUCCESS,
                         auditParams(req)));
@@ -1667,7 +1487,7 @@ public class UsrGrpAdminServlet extends AdminServlet {
             sendResponse(SUCCESS, null, params, resp);
         } catch (EBaseException eAudit1) {
 
-            audit(new ConfigRoleEvent(
+            auditor.log(new ConfigRoleEvent(
                         auditSubjectID,
                         ILogger.FAILURE,
                         auditParams(req)));
@@ -1676,25 +1496,13 @@ public class UsrGrpAdminServlet extends AdminServlet {
             throw eAudit1;
         } catch (IOException eAudit2) {
 
-            audit(new ConfigRoleEvent(
+            auditor.log(new ConfigRoleEvent(
                         auditSubjectID,
                         ILogger.FAILURE,
                         auditParams(req)));
 
             // rethrow the specific exception to be handled later
             throw eAudit2;
-            // } catch( ServletException eAudit3 ) {
-            //     // store a message in the signed audit log file
-            //     auditMessage = CMS.getLogMessage(
-            //                        LOGGING_SIGNED_AUDIT_CONFIG_ROLE,
-            //                        auditSubjectID,
-            //                        ILogger.FAILURE,
-            //                        auditParams( req ) );
-            //
-            //     audit( auditMessage );
-            //
-            //     // rethrow the specific exception to be handled later
-            //     throw eAudit3;
         }
     }
 
@@ -1723,6 +1531,9 @@ public class UsrGrpAdminServlet extends AdminServlet {
             HttpServletResponse resp) throws ServletException,
             IOException, EBaseException {
 
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
+
         String auditSubjectID = auditSubjectID();
 
         // ensure that any low-level exceptions are reported
@@ -1734,7 +1545,7 @@ public class UsrGrpAdminServlet extends AdminServlet {
             if (id == null) {
                 logger.error(CMS.getLogMessage("ADMIN_SRVLT_NULL_RS_ID"));
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             auditParams(req)));
@@ -1783,7 +1594,7 @@ public class UsrGrpAdminServlet extends AdminServlet {
                             if (!isDuplicate(groupName, memberName)) {
                                 group.addMemberName(memberName);
                             } else {
-                                audit(new ConfigRoleEvent(
+                                auditor.log(new ConfigRoleEvent(
                                             auditSubjectID,
                                             ILogger.FAILURE,
                                             auditParams(req)));
@@ -1803,7 +1614,7 @@ public class UsrGrpAdminServlet extends AdminServlet {
                 mMgr.modifyGroup(group);
                 NameValuePairs params = new NameValuePairs();
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.SUCCESS,
                             auditParams(req)));
@@ -1812,7 +1623,7 @@ public class UsrGrpAdminServlet extends AdminServlet {
             } catch (Exception e) {
                 logger.error("UsrGrpAdminServlet: " + e.getMessage(), e);
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             auditParams(req)));
@@ -1820,11 +1631,10 @@ public class UsrGrpAdminServlet extends AdminServlet {
                 sendResponse(ERROR,
                         CMS.getUserMessage(getLocale(req), "CMS_USRGRP_GROUP_MODIFY_FAILED"),
                         null, resp);
-                return;
             }
         } catch (EBaseException eAudit1) {
 
-            audit(new ConfigRoleEvent(
+            auditor.log(new ConfigRoleEvent(
                         auditSubjectID,
                         ILogger.FAILURE,
                         auditParams(req)));
@@ -1833,25 +1643,13 @@ public class UsrGrpAdminServlet extends AdminServlet {
             throw eAudit1;
         } catch (IOException eAudit2) {
 
-            audit(new ConfigRoleEvent(
+            auditor.log(new ConfigRoleEvent(
                         auditSubjectID,
                         ILogger.FAILURE,
                         auditParams(req)));
 
             // rethrow the specific exception to be handled later
             throw eAudit2;
-            // } catch( ServletException eAudit3 ) {
-            //     // store a message in the signed audit log file
-            //     auditMessage = CMS.getLogMessage(
-            //                        LOGGING_SIGNED_AUDIT_CONFIG_ROLE,
-            //                        auditSubjectID,
-            //                        ILogger.FAILURE,
-            //                        auditParams( req ) );
-            //
-            //     audit( auditMessage );
-            //
-            //     // rethrow the specific exception to be handled later
-            //     throw eAudit3;
         }
     }
 
@@ -1899,7 +1697,7 @@ public class UsrGrpAdminServlet extends AdminServlet {
         } catch (Exception e) {
         }
 
-        if (isMember == true) {
+        if (isMember) {
             return false;
         }
         try {
@@ -1949,7 +1747,9 @@ public class UsrGrpAdminServlet extends AdminServlet {
             HttpServletResponse resp) throws ServletException,
             IOException, EBaseException {
 
-        CMSEngine engine = CMS.getCMSEngine();
+        CMSEngine engine = getCMSEngine();
+        Auditor auditor = engine.getAuditor();
+
         String auditSubjectID = auditSubjectID();
 
         // ensure that any low-level exceptions are reported
@@ -1961,7 +1761,7 @@ public class UsrGrpAdminServlet extends AdminServlet {
             if (id == null) {
                 logger.error(CMS.getLogMessage("ADMIN_SRVLT_NULL_RS_ID"));
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             auditParams(req)));
@@ -1981,15 +1781,15 @@ public class UsrGrpAdminServlet extends AdminServlet {
 
                 logger.error(msg);
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             auditParams(req)));
 
                 sendResponse(ERROR, msg, null, resp);
                 return;
-            } else
-                user.setFullName(fname);
+            }
+            user.setFullName(fname);
 
             String email = super.getParameter(req, Constants.PR_USER_EMAIL);
 
@@ -1999,18 +1799,16 @@ public class UsrGrpAdminServlet extends AdminServlet {
             String pword = super.getParameter(req, Constants.PR_USER_PASSWORD);
 
             if ((pword != null) && (!pword.equals(""))) {
-                IPasswordCheck passwdCheck = engine.getPasswordChecker();
+                PasswordChecker passwdCheck = engine.getPasswordChecker();
 
                 if (!passwdCheck.isGoodPassword(pword)) {
 
-                    audit(new ConfigRoleEvent(
+                    auditor.log(new ConfigRoleEvent(
                                 auditSubjectID,
                                 ILogger.FAILURE,
                                 auditParams(req)));
 
-                    throw new EUsrGrpException(passwdCheck.getReason(pword));
-
-                    //UsrGrpResources.BAD_PASSWD);
+                    throw new EUsrGrpException(passwdCheck.getReason(req.getLocale()));
                 }
 
                 user.setPassword(pword);
@@ -2030,28 +1828,26 @@ public class UsrGrpAdminServlet extends AdminServlet {
                 mMgr.modifyUser(user);
                 NameValuePairs params = new NameValuePairs();
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.SUCCESS,
                             auditParams(req)));
 
                 sendResponse(SUCCESS, null, params, resp);
-                return;
             } catch (Exception e) {
                 logger.error("UsrGrpAdminServlet: " + e.getMessage(), e);
 
-                audit(new ConfigRoleEvent(
+                auditor.log(new ConfigRoleEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             auditParams(req)));
 
                 sendResponse(ERROR,
                         CMS.getUserMessage(getLocale(req), "CMS_USRGRP_USER_MOD_FAILED"), null, resp);
-                return;
             }
         } catch (EBaseException eAudit1) {
 
-            audit(new ConfigRoleEvent(
+            auditor.log(new ConfigRoleEvent(
                         auditSubjectID,
                         ILogger.FAILURE,
                         auditParams(req)));
@@ -2060,25 +1856,13 @@ public class UsrGrpAdminServlet extends AdminServlet {
             throw eAudit1;
         } catch (IOException eAudit2) {
 
-            audit(new ConfigRoleEvent(
+            auditor.log(new ConfigRoleEvent(
                         auditSubjectID,
                         ILogger.FAILURE,
                         auditParams(req)));
 
             // rethrow the specific exception to be handled later
             throw eAudit2;
-            // } catch( ServletException eAudit3 ) {
-            //     // store a message in the signed audit log file
-            //     auditMessage = CMS.getLogMessage(
-            //                        LOGGING_SIGNED_AUDIT_CONFIG_ROLE,
-            //                        auditSubjectID,
-            //                        ILogger.FAILURE,
-            //                        auditParams( req ) );
-            //
-            //     audit( auditMessage );
-            //
-            //     // rethrow the specific exception to be handled later
-            //     throw eAudit3;
         }
     }
 }

@@ -22,18 +22,18 @@ import java.util.Collection;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
-import org.dogtagpki.cli.CommandCLI;
 
 import com.netscape.certsrv.ca.CACertClient;
 import com.netscape.certsrv.cert.CertRequestInfo;
 import com.netscape.certsrv.cert.CertRequestInfos;
-import com.netscape.certsrv.request.RequestId;
+import com.netscape.certsrv.client.PKIClient;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
 /**
  * @author Ade Lee
  */
-public class CACertRequestFindCLI extends CommandCLI {
+public class CACertRequestFindCLI extends SubsystemCommandCLI {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CACertRequestFindCLI.class);
 
@@ -51,10 +51,11 @@ public class CACertRequestFindCLI extends CommandCLI {
 
     @Override
     public void createOptions() {
-        Option option = null;
+
+        super.createOptions();
 
         // request state
-        option = new Option(null, "status", true, "Request status (pending, cancelled, rejected, complete, all)");
+        Option option = new Option(null, "status", true, "Request status (pending, cancelled, rejected, complete, all)");
         option.setArgName("status");
         options.addOption(option);
 
@@ -91,10 +92,9 @@ public class CACertRequestFindCLI extends CommandCLI {
             throw new Exception("Too many arguments specified.");
         }
 
-        String s = cmd.getOptionValue("start");
-        RequestId start = s == null ? null : new RequestId(s);
+        String start = cmd.getOptionValue("start");
 
-        s = cmd.getOptionValue("size");
+        String s = cmd.getOptionValue("size");
         Integer size = s == null ? null : Integer.valueOf(s);
 
         s = cmd.getOptionValue("maxResults");
@@ -112,11 +112,15 @@ public class CACertRequestFindCLI extends CommandCLI {
         MainCLI mainCLI = (MainCLI) getRoot();
         mainCLI.init();
 
-        CACertClient certClient = certRequestCLI.getCertClient();
+        PKIClient client = getPKIClient();
+        CACertClient certClient = certRequestCLI.getCertClient(client);
         CertRequestInfos response = certClient.listRequests(requestState, requestType, start, size, maxResults, maxTime);
 
-        MainCLI.printMessage(response.getTotal() + " entries matched");
-        if (response.getTotal() == 0) return;
+        Integer total = response.getTotal();
+        if (total != null) {
+            MainCLI.printMessage(total + " entries matched");
+            if (total == 0) return;
+        }
 
         Collection<CertRequestInfo> entries = response.getEntries();
         boolean first = true;

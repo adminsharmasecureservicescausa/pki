@@ -24,8 +24,10 @@ import java.util.Enumeration;
 import java.util.Locale;
 import java.util.Vector;
 
+import org.dogtagpki.server.authentication.AuthManager;
 import org.dogtagpki.server.authentication.AuthManagerConfig;
 import org.dogtagpki.server.authentication.AuthToken;
+import org.dogtagpki.server.authentication.AuthenticationConfig;
 
 import com.netscape.certsrv.authentication.AuthCredentials;
 import com.netscape.certsrv.authentication.EAuthException;
@@ -33,18 +35,14 @@ import com.netscape.certsrv.authentication.EInvalidCredentials;
 import com.netscape.certsrv.authentication.EMissingCredential;
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.IExtendedPluginInfo;
-import com.netscape.certsrv.ldap.ELdapException;
+import com.netscape.certsrv.dbs.DBException;
 import com.netscape.certsrv.profile.EProfileException;
 import com.netscape.certsrv.property.Descriptor;
 import com.netscape.certsrv.property.IDescriptor;
-import com.netscape.cms.profile.ProfileAuthenticator;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.apps.CMSEngine;
-import com.netscape.cmscore.apps.EngineConfig;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.ldapconn.LDAPConfig;
 import com.netscape.cmscore.ldapconn.LdapBoundConnFactory;
-import com.netscape.cmscore.ldapconn.PKISocketConfig;
 import com.netscape.cmscore.request.Request;
 
 import netscape.ldap.LDAPAttribute;
@@ -57,19 +55,12 @@ import netscape.ldap.LDAPv3;
 
 /**
  * uid/pwd/pin directory based authentication manager
- * <P>
- *
- * @version $Revision$, $Date$
  */
-public class UidPwdPinDirAuthentication extends DirBasedAuthentication
-        implements ProfileAuthenticator {
+public class UidPwdPinDirAuthentication extends DirBasedAuthentication {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(UidPwdPinDirAuthentication.class);
 
     /* required credentials to authenticate. uid and pwd are strings. */
-    public static final String CRED_UID = "uid";
-    public static final String CRED_PWD = "pwd";
-    public static final String CRED_PIN = "pin";
     protected static String[] mRequiredCreds = { CRED_UID, CRED_PWD, CRED_PIN };
 
     public static final String PROP_REMOVE_PIN = "removePin";
@@ -152,12 +143,11 @@ public class UidPwdPinDirAuthentication extends DirBasedAuthentication
     }
 
     @Override
-    public void init(String name, String implName, AuthManagerConfig config)
+    public void init(
+            AuthenticationConfig authenticationConfig,
+            String name, String implName, AuthManagerConfig config)
             throws EBaseException {
-        super.init(name, implName, config);
-
-        CMSEngine engine = CMS.getCMSEngine();
-        EngineConfig cs = engine.getConfig();
+        super.init(authenticationConfig, name, implName, config);
 
         mRemovePin =
                 config.getBoolean(PROP_REMOVE_PIN, DEF_REMOVE_PIN);
@@ -168,11 +158,8 @@ public class UidPwdPinDirAuthentication extends DirBasedAuthentication
         }
 
         if (mRemovePin) {
-            PKISocketConfig socketConfig = cs.getSocketConfig();
-
             removePinLdapConfigStore = config.getLDAPConfig();
-            removePinLdapFactory = new LdapBoundConnFactory("UidPwdPinDirAuthentication");
-            removePinLdapFactory.init(socketConfig, removePinLdapConfigStore, engine.getPasswordStore());
+            removePinLdapFactory = engine.createLdapBoundConnFactory("UidPwdPinDirAuthentication", removePinLdapConfigStore);
 
             removePinLdapConnection = removePinLdapFactory.getConn();
         }
@@ -242,7 +229,7 @@ public class UidPwdPinDirAuthentication extends DirBasedAuthentication
                     LDAPv3.SCOPE_SUB, "(uid=" + uid + ")", null, false);
 
             if (res.hasMoreElements()) {
-                LDAPEntry entry = (LDAPEntry) res.nextElement();
+                LDAPEntry entry = res.next();
 
                 userdn = entry.getDN();
             } else {
@@ -263,7 +250,7 @@ public class UidPwdPinDirAuthentication extends DirBasedAuthentication
             token.set(CRED_UID, uid);
 
             return userdn;
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             logger.error("Authenticating: closing bad connection: " + e.getMessage(), e);
             try {
                 conn.disconnect();
@@ -291,12 +278,12 @@ public class UidPwdPinDirAuthentication extends DirBasedAuthentication
 
             case LDAPException.SERVER_DOWN:
                 logger.error("UidPwdPinDirAuthentication: " + CMS.getLogMessage("LDAP_SERVER_DOWN"));
-                throw new ELdapException(
+                throw new DBException(
                         CMS.getUserMessage("CMS_LDAP_SERVER_UNAVAILABLE", conn.getHost(), "" + conn.getPort()));
 
             default:
                 logger.error("UidPwdPinDirAuthentication: " + CMS.getLogMessage("OPERATION_ERROR", e.getMessage()));
-                throw new ELdapException(
+                throw new DBException(
                         CMS.getUserMessage("CMS_LDAP_OTHER_LDAP_EXCEPTION",
                                 e.errorCodeToString()));
             }
@@ -314,7 +301,7 @@ public class UidPwdPinDirAuthentication extends DirBasedAuthentication
         res = conn.search(userdn, LDAPv3.SCOPE_BASE,
                     "(objectclass=*)", new String[] { mPinAttr }, false);
         if (res.hasMoreElements()) {
-            entry = (LDAPEntry) res.nextElement();
+            entry = res.next();
         } else {
             logger.error("UidPwdPinDirAuthentication: " + CMS.getLogMessage("CMS_AUTH_NO_ENTRY_RETURNED", uid, userdn));
             throw new EInvalidCredentials(CMS.getUserMessage("CMS_AUTHENTICATION_INVALID_CREDENTIAL"));
@@ -489,7 +476,7 @@ public class UidPwdPinDirAuthentication extends DirBasedAuthentication
     @Override
     public void populate(AuthToken token, Request request)
             throws EProfileException {
-        request.setExtData(ProfileAuthenticator.AUTHENTICATED_NAME,
+        request.setExtData(AuthManager.AUTHENTICATED_NAME,
                 token.getInString(USER_DN));
     }
 

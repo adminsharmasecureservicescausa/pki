@@ -19,7 +19,7 @@ import org.mozilla.jss.util.IncorrectPasswordException;
 import org.mozilla.jss.util.Password;
 
 import com.netscape.certsrv.client.ClientConfig;
-import com.netscape.certsrv.key.KeyRequestResource;
+import com.netscape.certsrv.key.KeyParameters;
 import com.netscape.cmsutil.crypto.CryptoUtil;
 
 public class NSSCryptoProvider extends CryptoProvider {
@@ -81,9 +81,41 @@ public class NSSCryptoProvider extends CryptoProvider {
             Password password = new Password(certDBPassword.toCharArray());
             try {
                 token.login(password);
+
+                // Check if login actually succeeded - token.login() can return without error
+                // even when the token has no password set
+                if (!token.isLoggedIn()) {
+                    System.err.println("WARNING: NSS token login succeeded but token is not logged in.");
+                    System.err.println("         The NSS database may not have a password set.");
+                    System.err.println("         Attempting to initialize password automatically.");
+                    System.err.println("         To avoid this warning, set a password manually using:");
+                    System.err.println("           certutil -W -d <path-to-nssdb>");
+                    try {
+                        token.initPassword(password, password);
+                        token.login(password);
+                    } catch (AlreadyInitializedException e2) {
+                        // Password already initialized but login still failed - this shouldn't happen
+                        System.err.println("ERROR: Token password already initialized but login failed.");
+                        System.err.println("       Check that the NSS database is not corrupted.");
+                        throw new TokenException("Token password already initialized but login failed - NSS database may be corrupted");
+                    }
+                }
             } catch (IncorrectPasswordException | TokenException e) {
                 if (!token.isLoggedIn()) {
-                    token.initPassword(password, password);
+                    // Login failed - check if database was never initialized with a password
+                    // If so, initialize it now and retry login
+                    try {
+                        System.err.println("WARNING: NSS token login failed. Database may be uninitialized.");
+                        System.err.println("         Attempting to initialize password automatically.");
+                        System.err.println("         To avoid this, initialize the database password manually using:");
+                        System.err.println("           certutil -W -d <path-to-nssdb>");
+                        token.initPassword(password, password);
+                        token.login(password);
+                    } catch (AlreadyInitializedException e2) {
+                        // Password was already set, so original exception was due to wrong password
+                        // or other issue - rethrow original exception
+                        throw e;
+                    }
                 }
             } finally {
                 password.clear();
@@ -101,7 +133,7 @@ public class NSSCryptoProvider extends CryptoProvider {
 
     @Override
     public SymmetricKey generateSessionKey() throws Exception {
-        return generateSymmetricKey(KeyRequestResource.AES_ALGORITHM, 128);
+        return generateSymmetricKey(KeyParameters.AES_ALGORITHM, 128);
     }
 
     @Override
@@ -119,6 +151,16 @@ public class NSSCryptoProvider extends CryptoProvider {
         }
 
         return CryptoUtil.wrapSymmetricKey(token, wrappingKey, symmetricKey);
+    }
+
+    @Override
+    public byte[] wrapSymmetricKey(SymmetricKey symmetricKey, PublicKey wrappingKey, KeyWrapAlgorithm alg) throws Exception {
+
+       if (manager == null || token == null) {
+            throw new NotInitializedException();
+       }
+
+       return CryptoUtil.wrapUsingPublicKey(token,wrappingKey,symmetricKey,alg);
     }
 
     @Override
@@ -208,22 +250,22 @@ public class NSSCryptoProvider extends CryptoProvider {
         }
         KeyGenAlgorithm alg = null;
         switch (keyAlgorithm) {
-        case KeyRequestResource.AES_ALGORITHM:
+        case KeyParameters.AES_ALGORITHM:
             alg = KeyGenAlgorithm.AES;
             break;
-        case KeyRequestResource.DES_ALGORITHM:
+        case KeyParameters.DES_ALGORITHM:
             alg = KeyGenAlgorithm.DES;
             break;
-        case KeyRequestResource.DESEDE_ALGORITHM:
+        case KeyParameters.DESEDE_ALGORITHM:
             alg = KeyGenAlgorithm.DESede;
             break;
-        case KeyRequestResource.RC2_ALGORITHM:
+        case KeyParameters.RC2_ALGORITHM:
             alg = KeyGenAlgorithm.RC2;
             break;
-        case KeyRequestResource.RC4_ALGORITHM:
+        case KeyParameters.RC4_ALGORITHM:
             alg = KeyGenAlgorithm.RC4;
             break;
-        case KeyRequestResource.DES3_ALGORITHM:
+        case KeyParameters.DES3_ALGORITHM:
             alg = KeyGenAlgorithm.DES3;
             break;
         default:
@@ -238,19 +280,19 @@ public class NSSCryptoProvider extends CryptoProvider {
         }
         EncryptionAlgorithm alg = null;
         switch (encryptionAlgorithm) {
-        case KeyRequestResource.AES_ALGORITHM:
+        case KeyParameters.AES_ALGORITHM:
             alg = EncryptionAlgorithm.AES_CBC_PAD;
             break;
-        case KeyRequestResource.DES_ALGORITHM:
+        case KeyParameters.DES_ALGORITHM:
             alg = EncryptionAlgorithm.DES_CBC_PAD;
             break;
-        case KeyRequestResource.RC2_ALGORITHM:
+        case KeyParameters.RC2_ALGORITHM:
             alg = EncryptionAlgorithm.RC2_CBC_PAD;
             break;
-        case KeyRequestResource.RC4_ALGORITHM:
+        case KeyParameters.RC4_ALGORITHM:
             alg = EncryptionAlgorithm.RC4;
             break;
-        case KeyRequestResource.DES3_ALGORITHM:
+        case KeyParameters.DES3_ALGORITHM:
             alg = EncryptionAlgorithm.DES3_CBC_PAD;
             break;
         default:
@@ -283,5 +325,22 @@ public class NSSCryptoProvider extends CryptoProvider {
                 secret,
                 ivps,
                 wrapAlg);
+    }
+
+    @Override
+    public CryptoUtil.KEMEncapsulation encapsulateMLKEM(PublicKey publicKey, EncryptionAlgorithm encAlg)
+            throws Exception {
+        if (token == null) {
+            throw new NotInitializedException();
+        }
+        if (publicKey == null) {
+            throw new IllegalArgumentException("publicKey cannot be null");
+        }
+        if (encAlg == null) {
+            throw new IllegalArgumentException("encAlg cannot be null");
+        }
+        // ML-KEM requires the public key to be imported to the token
+        token.importPublicKey(publicKey, false);
+        return CryptoUtil.encapsulateMLKEM(publicKey, encAlg.getKeyStrength());
     }
 }

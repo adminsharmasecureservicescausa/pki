@@ -19,23 +19,24 @@ package com.netscape.cms.logging;
 
 import java.util.Vector;
 
-import com.netscape.certsrv.logging.ILogEvent;
-import com.netscape.certsrv.logging.ILogEventListener;
+import com.netscape.certsrv.logging.LogEvent;
+import com.netscape.certsrv.logging.LogEventListener;
 import com.netscape.certsrv.logging.SignedAuditEvent;
 import com.netscape.cmscore.apps.CMS;
 
 /**
  * A class represents a log queue. A log queue
  * is a queue of pending log events to be dispatched
- * to a set of registered ILogEventListeners.
+ * to a set of registered LogEventListeners.
  *
  * @author mzhao
  * @version $Revision$, $Date$
  */
 public class LogQueue {
 
-    private static LogQueue mLogQueue = new LogQueue();
-    protected Vector<ILogEventListener> mListeners = new Vector<>();
+    private static LogQueue INSTANCE = new LogQueue();
+
+    protected Vector<LogEventListener> mListeners = new Vector<>();
 
     /**
      * Constructs a log queue.
@@ -43,8 +44,8 @@ public class LogQueue {
     public LogQueue() {
     }
 
-    public static LogQueue getLogQueue() {
-        return mLogQueue;
+    public static LogQueue getInstance() {
+        return INSTANCE;
     }
 
     /**
@@ -60,7 +61,7 @@ public class LogQueue {
      */
     public void shutdown() {
         for (int i = 0; i < mListeners.size(); i++) {
-            ILogEventListener listener = mListeners.elementAt(i);
+            LogEventListener listener = mListeners.elementAt(i);
             listener.shutdown();
         }
     }
@@ -71,7 +72,7 @@ public class LogQueue {
      * @param listener The log event listener to be registered
      *            to this queue.
      */
-    public void addLogEventListener(ILogEventListener listener) {
+    public void addLogEventListener(LogEventListener listener) {
         //Make sure we don't have duplicated listener
         if (!mListeners.contains(listener)) {
             mListeners.addElement(listener);
@@ -83,7 +84,7 @@ public class LogQueue {
      *
      * @param listener The log event listener to be removed from this queue.
      */
-    public void removeLogEventListener(ILogEventListener listener) {
+    public void removeLogEventListener(LogEventListener listener) {
         mListeners.removeElement(listener);
     }
 
@@ -92,7 +93,7 @@ public class LogQueue {
      *
      * @param event the log event
      */
-    public void log(ILogEvent event) {
+    public void log(LogEvent event) {
         for (int i = 0; i < mListeners.size(); i++) {
 
             boolean isAudit = false;

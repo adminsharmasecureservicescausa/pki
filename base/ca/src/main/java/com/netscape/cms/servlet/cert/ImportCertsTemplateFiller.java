@@ -35,6 +35,7 @@ import org.mozilla.jss.netscape.security.pkcs.ContentInfo;
 import org.mozilla.jss.netscape.security.pkcs.PKCS7;
 import org.mozilla.jss.netscape.security.pkcs.SignerInfo;
 import org.mozilla.jss.netscape.security.util.Cert;
+import org.mozilla.jss.netscape.security.util.CertPrettyPrint;
 import org.mozilla.jss.netscape.security.util.Utils;
 import org.mozilla.jss.netscape.security.x509.AlgorithmId;
 import org.mozilla.jss.netscape.security.x509.CertificateChain;
@@ -48,7 +49,6 @@ import org.mozilla.jss.pkix.cmmf.PKIStatusInfo;
 import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.authority.IAuthority;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
 import com.netscape.cms.servlet.base.CMSServlet;
 import com.netscape.cms.servlet.common.CMSRequest;
 import com.netscape.cms.servlet.common.CMSTemplateParams;
@@ -56,7 +56,6 @@ import com.netscape.cms.servlet.common.ECMSGWException;
 import com.netscape.cms.servlet.common.ICMSTemplateFiller;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ArgBlock;
-import com.netscape.cmscore.cert.CertPrettyPrint;
 import com.netscape.cmscore.cert.CertUtils;
 import com.netscape.cmscore.request.Request;
 
@@ -107,11 +106,7 @@ public class ImportCertsTemplateFiller implements ICMSTemplateFiller {
             CMSRequest cmsReq, IAuthority authority, Locale locale, Exception e)
             throws Exception {
         Certificate[] certs = (Certificate[]) cmsReq.getResult();
-
-        if (certs instanceof X509CertImpl[])
-            return getX509TemplateParams(cmsReq, authority, locale, e);
-        else
-            return null;
+        return certs instanceof X509CertImpl[] ? getX509TemplateParams(cmsReq, authority, locale, e) : null;
     }
 
     public CMSTemplateParams getX509TemplateParams(
@@ -151,7 +146,7 @@ public class ImportCertsTemplateFiller implements ICMSTemplateFiller {
         }
 
         // set cert type.
-        IArgBlock httpParams = cmsReq.getHttpParams();
+        ArgBlock httpParams = cmsReq.getHttpParams();
         String certType =
                 httpParams.getValueAsString(CERT_TYPE, null);
 

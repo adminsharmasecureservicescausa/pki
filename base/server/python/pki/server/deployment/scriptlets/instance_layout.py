@@ -39,48 +39,93 @@ class PkiScriptlet(pkiscriptlet.AbstractBasePkiScriptlet):
 
     def spawn(self, deployer):
 
+        instance = self.instance
+
         if config.str2bool(deployer.mdict['pki_skip_installation']):
             logger.info('Skipping instance creation')
             return
 
-        logger.info('Preparing %s instance', deployer.mdict['pki_instance_name'])
+        logger.info('Preparing %s instance', instance.name)
 
-        instance = self.instance
         instance.load()
 
-        instance_conf_path = deployer.mdict['pki_instance_configuration_path']
+        # Create /var/lib/pki/<instance>
+        instance.makedirs(instance.base_dir, exist_ok=True)
 
-        logger.info('Creating %s', instance_conf_path)
-        instance.makedirs(instance_conf_path, force=True)
+        # Link /var/lib/pki/<instance>/bin to /usr/share/tomcat/bin
+        bin_dir = os.path.join(pki.server.Tomcat.SHARE_DIR, 'bin')
+        instance.symlink(bin_dir, instance.bin_dir, exist_ok=True)
 
-        logger.info('Creating %s', deployer.mdict['pki_shared_password_conf'])
+        # Create /etc/pki/<instance> and /var/lib/pki/<instance>/conf
+        instance.create_conf_dir(exist_ok=True)
+
+        # Create /var/log/pki/<instance> and /var/lib/pki/<instance>/logs
+        instance.create_logs_dir(exist_ok=True)
+
+        # Link /var/lib/pki/<instance>/lib to /usr/share/pki/server/lib
+        # Link /var/lib/pki/<instance>/common/lib to /usr/share/pki/server/common/lib
+        instance.with_maven_deps = deployer.with_maven_deps
+        instance.create_libs(force=True)
+
+        # Create /var/lib/pki/<instance>/webapps
+        instance.makedirs(instance.webapps_dir, exist_ok=True)
+
+        # Create /var/lib/pki/<instance>/temp
+        instance.makedirs(instance.temp_dir, exist_ok=True)
+
+        # Create /var/lib/pki/<instance>/work
+        instance.makedirs(instance.work_dir, exist_ok=True)
+
+        # Create /var/lib/pki/<instance>/conf/certs
+        instance.makedirs(instance.certs_dir, exist_ok=True)
+
+        instance.create_server_xml(exist_ok=True)
+        deployer.configure_server_xml()
+        deployer.configure_http_connectors()
+        instance.enable_rewrite(exist_ok=True)
+
+        if config.str2bool(deployer.mdict['pki_enable_proxy']):
+            deployer.enable_proxy()
+
+        if config.str2bool(deployer.mdict['pki_enable_access_log']):
+            deployer.enable_access_log()
+        else:
+            deployer.disable_access_log()
+
+        shared_conf_path = os.path.join(
+            pki.server.PKIServer.SHARE_DIR,
+            'server',
+            'conf')
+
+        instance.create_catalina_properties(exist_ok=True)
+        instance.create_context_xml(exist_ok=True)
+        instance.create_logging_properties(exist_ok=True)
+        instance.create_web_xml(exist_ok=True)
 
         # Configuring internal token password
 
-        internal_token = deployer.mdict['pki_self_signed_token']
-        if not pki.nssdb.normalize_token(internal_token):
-            internal_token = pki.nssdb.INTERNAL_TOKEN_NAME
+        token = deployer.mdict['pki_self_signed_token']
+        if pki.nssdb.internal_token(token):
+            token = pki.nssdb.INTERNAL_TOKEN_NAME
 
         # If instance already exists and has password, reuse the password
-        if internal_token in instance.passwords:
+        if token in instance.passwords:
             logger.info('Reusing server NSS database password')
-            deployer.mdict['pki_server_database_password'] = instance.passwords.get(internal_token)
 
         # Otherwise, use user-provided password if specified
-        elif deployer.mdict['pki_server_database_password']:
+        elif 'pki_server_database_password' in deployer.mdict:
             logger.info('Using specified server NSS database password')
+            instance.passwords[token] = deployer.mdict['pki_server_database_password']
 
         # Otherwise, use user-provided pin if specified
         elif deployer.mdict['pki_pin']:
             logger.info('Using specified PIN as server NSS database password')
-            deployer.mdict['pki_server_database_password'] = deployer.mdict['pki_pin']
+            instance.passwords[token] = deployer.mdict['pki_pin']
 
         # Otherwise, generate a random password
         else:
             logger.info('Generating random server NSS database password')
-            deployer.mdict['pki_server_database_password'] = pki.generate_password()
-
-        instance.passwords[internal_token] = deployer.mdict['pki_server_database_password']
+            instance.passwords[token] = pki.generate_password()
 
         # Configuring HSM password
 
@@ -116,135 +161,57 @@ class PkiScriptlet(pkiscriptlet.AbstractBasePkiScriptlet):
 
         instance.store_passwords()
 
-        # if this is not the first subsystem, skip
-        if len(deployer.instance.tomcat_instance_subsystems()) != 1:
-            logger.info('Installing %s instance', deployer.mdict['pki_instance_name'])
-            return
-
-        deployer.directory.create(deployer.mdict['pki_instance_log_path'])
-
-        shared_conf_path = deployer.mdict['pki_source_server_path']
-
-        # Copy /usr/share/pki/server/conf/tomcat.conf to
-        # /var/lib/pki/<instance>/conf/tomcat.conf.
-        deployer.file.copy_with_slot_substitution(
-            os.path.join(shared_conf_path, 'tomcat.conf'),
-            os.path.join(instance_conf_path, 'tomcat.conf'))
-
-        # Copy /usr/share/pki/server/conf/server.xml
-        # to /etc/pki/<instance>/server.xml.
-        deployer.file.copy_with_slot_substitution(
-            deployer.mdict['pki_source_server_xml'],
-            deployer.mdict['pki_target_server_xml'],
-            overwrite_flag=True)
-
-        # Link /etc/pki/<instance>/catalina.properties
-        # to /usr/share/pki/server/conf/catalina.properties.
-        instance.symlink(
-            os.path.join(shared_conf_path, 'catalina.properties'),
-            os.path.join(instance_conf_path, 'catalina.properties'),
-            force=True)
-
-        # Link /etc/pki/<instance>/context.xml
-        # to /usr/share/tomcat/conf/context.xml.
-        context_xml = os.path.join(pki.server.Tomcat.CONF_DIR, 'context.xml')
-        instance.symlink(context_xml, instance.context_xml, force=True)
-
-        # Link /etc/pki/<instance>/logging.properties
-        # to /usr/share/pki/server/conf/logging.properties.
-        instance.symlink(
-            os.path.join(shared_conf_path, 'logging.properties'),
-            os.path.join(instance_conf_path, 'logging.properties'),
-            force=True)
+        deployer.create_server_nssdb()
 
         # Copy /usr/share/pki/server/conf/tomcat.conf
         # to /etc/sysconfig/<instance>
-        deployer.file.copy_with_slot_substitution(
-            deployer.mdict['pki_source_tomcat_conf'],
-            deployer.mdict['pki_target_tomcat_conf_instance_id'],
-            overwrite_flag=True)
 
-        # Copy /usr/share/pki/server/conf/tomcat.conf
-        # to /etc/pki/<instance>/tomcat.conf
-        deployer.file.copy_with_slot_substitution(
-            deployer.mdict['pki_source_tomcat_conf'],
-            deployer.mdict['pki_target_tomcat_conf'],
-            overwrite_flag=True)
+        instance.copyfile(
+            os.path.join(shared_conf_path, 'tomcat.conf'),
+            instance.service_conf,
+            params=deployer.mdict,
+            exist_ok=True)
 
-        # Link /etc/pki/<instance>/web.xml
-        # to /usr/share/tomcat/conf/web.xml.
-        web_xml = os.path.join(pki.server.Tomcat.CONF_DIR, 'web.xml')
-        instance.symlink(web_xml, instance.web_xml, force=True)
+        # Copy /usr/share/pki/server/conf/tomcat.conf to
+        # /var/lib/pki/<instance>/conf/tomcat.conf.
 
-        # Create /etc/pki/<instance>/Catalina
-        catalina_dir = os.path.join(instance_conf_path, 'Catalina')
-        instance.makedirs(catalina_dir, force=True)
+        instance.copyfile(
+            os.path.join(shared_conf_path, 'tomcat.conf'),
+            instance.tomcat_conf,
+            params=deployer.mdict,
+            exist_ok=True)
 
-        # Create /etc/pki/<instance>/Catalina/localhost
-        localhost_dir = os.path.join(catalina_dir, 'localhost')
-        instance.makedirs(localhost_dir, force=True)
-
-        logger.info('Deploying ROOT web application')
         # Copy /usr/share/pki/server/conf/ROOT.xml
-        # to /etc/pki/<instance>/Catalina/localhost/ROOT.xml
+        # to /var/lib/pki/<instance>/conf/Catalina/localhost/ROOT.xml
+
         instance.deploy_webapp(
-            "ROOT",
+            'ROOT',
             os.path.join(
                 shared_conf_path,
-                "Catalina",
-                "localhost",
-                "ROOT.xml"))
+                'Catalina',
+                'localhost',
+                'ROOT.xml'))
 
-        logger.info('Deploying /pki web application')
         # Deploy pki web application which includes themes,
         # admin templates, and JS libraries
         # Copy /usr/share/pki/server/conf/pki.xml
-        # to /etc/pki/<instance>/Catalina/localhost/pki.xml
+        # to /var/lib/pki/<instance>/conf/Catalina/localhost/pki.xml
+
         instance.deploy_webapp(
-            "pki",
+            'pki',
             os.path.join(
                 shared_conf_path,
-                "Catalina",
-                "localhost",
-                "pki.xml"))
+                'Catalina',
+                'localhost',
+                'pki.xml'))
 
-        # Link /var/lib/pki/<instance>/lib to /usr/share/pki/server/lib
-        # Link /var/lib/pki/<instance>/common/lib to /usr/share/pki/server/common/lib
-        instance.with_maven_deps = deployer.with_maven_deps
-        instance.create_libs(force=True)
+        if config.str2bool(deployer.mdict['pki_registry_enable']):
+            instance.create_registry()
 
-        # Create /var/lib/pki/<instance>/temp
-        deployer.directory.create(deployer.mdict['pki_tomcat_tmpdir_path'])
-
-        # Create /var/lib/pki/<instance>/work
-        deployer.directory.create(deployer.mdict['pki_tomcat_work_path'])
-
-        # Create /var/lib/pki/<instance>/work/Catalina
-        deployer.directory.create(deployer.mdict['pki_tomcat_work_catalina_path'])
-
-        # Create /var/lib/pki/<instance>/work/Catalina/localhost
-        deployer.directory.create(deployer.mdict['pki_tomcat_work_catalina_host_path'])
-
-        # Create /var/lib/pki/<instance>/work/Catalina/localhost/_
-        deployer.directory.create(deployer.mdict['pki_tomcat_work_catalina_host_run_path'])
-
-        # Create /var/lib/pki/<instance>/work/Catalina/localhost/<subsystem>
-        deployer.directory.create(deployer.mdict['pki_tomcat_work_catalina_host_subsystem_path'])
-
-        # Link /var/lib/pki/<instance>/bin to /usr/share/tomcat
-        deployer.symlink.create(
-            deployer.mdict['pki_tomcat_bin_path'],
-            deployer.mdict['pki_tomcat_bin_link'])
-
-        # Link /var/lib/pki/<instance>/conf to /etc/pki/<instance>
-        deployer.symlink.create(
-            instance_conf_path,
-            deployer.mdict['pki_instance_conf_link'])
-
-        # Link /var/lib/pki/<instance>/logs to /var/log/pki/<instance>
-        deployer.symlink.create(
-            deployer.mdict['pki_instance_log_path'],
-            deployer.mdict['pki_instance_logs_link'])
+        # if this is not the first subsystem, skip
+        if instance.get_subsystems():
+            logger.info('Installing %s instance', instance.name)
+            return
 
         if config.str2bool(deployer.mdict['pki_systemd_service_create']):
 
@@ -252,72 +219,64 @@ class PkiScriptlet(pkiscriptlet.AbstractBasePkiScriptlet):
             group = deployer.mdict['pki_group']
 
             if user != 'pkiuser' or group != 'pkiuser':
-                deployer.systemd.set_override(
+                deployer.set_systemd_override(
                     'Service', 'User', user, 'user.conf')
-                deployer.systemd.set_override(
+                deployer.set_systemd_override(
                     'Service', 'Group', group, 'user.conf')
 
-            deployer.systemd.write_overrides()
+            deployer.write_systemd_overrides()
             deployer.systemd.daemon_reload()
 
-            # Link /etc/systemd/system/pki-tomcatd.target.wants/pki-tomcatd@<instance>.service
-            # to /lib/systemd/system/pki-tomcatd@.service
-            deployer.symlink.create(deployer.mdict['pki_systemd_service'],
-                                    deployer.mdict['pki_systemd_service_link'])
+            # Optionally, programmatically 'enable' the configured PKI instance
+            # to be started upon system boot (default is True)
 
-        # Copy /usr/share/pki/setup/pkidaemon_registry
-        # to /etc/sysconfig/pki/tomcat/<instance>/<instance>
-        deployer.file.copy_with_slot_substitution(
-            deployer.mdict['pki_source_registry'],
-            os.path.join(deployer.mdict['pki_instance_registry_path'],
-                         deployer.mdict['pki_instance_name']),
-            overwrite_flag=True)
+            if config.str2bool(deployer.mdict['pki_enable_on_system_boot']):
+                '''
+                this command creates /etc/systemd/system/pki-tomcatd.target.want/pki-tomcatd@<instance>.service
+                or /etc/systemd/system/pki-tomcatd-nuxwdog.target.wants/pki-tomcatd-nuxwdog@<instance>.service
+                '''  # noqa: E501
+                instance.enable()
 
     def destroy(self, deployer):
 
+        instance = self.instance
+
+        logger.info('Stopping PKI server')
+        instance.stop(
+            wait=True,
+            max_wait=deployer.startup_timeout,
+            timeout=deployer.request_timeout)
+
         # if this is not the last subsystem, skip
-        if len(deployer.instance.tomcat_instance_subsystems()) > 0:
+        if instance.get_subsystems():
+            logger.info('Starting PKI server')
+            instance.start(
+                wait=True,
+                max_wait=deployer.startup_timeout,
+                timeout=deployer.request_timeout)
             return
 
-        logger.info('Removing %s instance', deployer.mdict['pki_instance_name'])
+        logger.info('Disabling PKI server')
+        '''
+        this command removes /etc/systemd/system/pki-tomcatd.target.want/pki-tomcatd@<instance>.service
+        or /etc/systemd/system/pki-tomcatd-nuxwdog.target.wants/pki-tomcatd-nuxwdog@<instance>.service
+        '''  # noqa: E501
+        instance.disable()
 
-        logger.info('Removing %s', deployer.systemd.systemd_link)
-        pki.util.unlink(link=deployer.systemd.systemd_link,
-                        force=deployer.force)
-
-        if deployer.directory.exists(deployer.systemd.base_override_dir):
+        if os.path.exists(deployer.systemd.base_override_dir):
             logger.info('Removing %s', deployer.systemd.base_override_dir)
             pki.util.rmtree(path=deployer.systemd.base_override_dir,
                             force=deployer.force)
 
-        if deployer.directory.exists(deployer.systemd.nuxwdog_override_dir):
+        if os.path.exists(deployer.systemd.nuxwdog_override_dir):
             logger.info('Removing %s', deployer.systemd.nuxwdog_override_dir)
             pki.util.rmtree(path=deployer.systemd.nuxwdog_override_dir,
                             force=deployer.force)
 
         deployer.systemd.daemon_reload()
 
-        logger.info('Removing %s', deployer.mdict['pki_instance_path'])
-        pki.util.rmtree(path=deployer.mdict['pki_instance_path'],
-                        force=deployer.force)
-
-        if deployer.remove_logs:
-
-            logger.info('Removing %s', deployer.mdict['pki_instance_log_path'])
-            pki.util.rmtree(path=deployer.mdict['pki_instance_log_path'],
-                            force=deployer.force)
-
-        logger.info('Removing %s', deployer.mdict['pki_instance_configuration_path'])
-        pki.util.rmtree(
-            path=deployer.mdict['pki_instance_configuration_path'],
-            force=deployer.force)
-
-        logger.info('Removing %s', deployer.mdict['pki_target_tomcat_conf_instance_id'])
-        pki.util.remove(
-            path=deployer.mdict['pki_target_tomcat_conf_instance_id'],
-            force=deployer.force)
-
-        logger.info('Removing %s', deployer.mdict['pki_instance_registry_path'])
-        pki.util.rmtree(
-            path=deployer.mdict['pki_instance_registry_path'],
+        logger.info('Removing %s instance', instance.name)
+        instance.remove(
+            remove_conf=deployer.remove_conf,
+            remove_logs=deployer.remove_logs,
             force=deployer.force)

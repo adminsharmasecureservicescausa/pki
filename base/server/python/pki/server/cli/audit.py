@@ -18,10 +18,7 @@
 # All rights reserved.
 #
 
-from __future__ import absolute_import
-from __future__ import print_function
-
-import getopt
+import argparse
 import logging
 import os
 import shutil
@@ -30,7 +27,6 @@ import sys
 import tempfile
 
 import pki.cli
-import pki.server.instance
 
 logger = logging.getLogger(__name__)
 
@@ -93,7 +89,28 @@ class AuditConfigShowCLI(pki.cli.CLI):
 
     def __init__(self, parent):
         super().__init__('config-show', 'Display audit configuration')
+
         self.parent = parent
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
 
     def print_help(self):
         print('Usage: pki-server %s-audit-config-show [OPTIONS]' % self.parent.parent.name)
@@ -104,39 +121,24 @@ class AuditConfigShowCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'verbose', 'debug', 'help'])
+    def execute(self, argv, args=None):
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if not args:
+            args = self.parser.parse_args(args=argv)
+
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
+        instance_name = args.instance
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
         if not instance.exists():
             logger.error('Invalid instance %s.', instance_name)
             sys.exit(1)
@@ -158,7 +160,47 @@ class AuditConfigModifyCLI(pki.cli.CLI):
 
     def __init__(self, parent):
         super().__init__('config-mod', 'Modify audit configuration')
+
         self.parent = parent
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument('--enabled')
+        self.parser.add_argument('--logFile')
+        self.parser.add_argument(
+            '--bufferSize',
+            type=int)
+        self.parser.add_argument(
+            '--flushInterval',
+            type=int)
+        self.parser.add_argument(
+            '--maxFileSize',
+            type=int)
+        self.parser.add_argument(
+            '--rolloverInterval',
+            type=int)
+        self.parser.add_argument(
+            '--expirationTime',
+            type=int)
+        self.parser.add_argument('--logSigning')
+        self.parser.add_argument('--signingCert')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
 
     def print_help(self):
         print('Usage: pki-server %s-audit-config-mod [OPTIONS]' % self.parent.parent.name)
@@ -178,93 +220,44 @@ class AuditConfigModifyCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'enabled=',
-                'logFile=', 'bufferSize=', 'flushInterval=',
-                'maxFileSize=', 'rolloverInterval=', 'expirationTime=',
-                'logSigning=', 'signingCert=',
-                'verbose', 'debug', 'help'])
+    def execute(self, argv, args=None):
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if not args:
+            args = self.parser.parse_args(args=argv)
+
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
-        enabled = None
-        logFile = None
-        bufferSize = None
-        flushInterval = None
-        maxFileSize = None
-        rolloverInterval = None
-        expirationTime = None
-        logSigning = None
-        signingCert = None
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--enabled':
-                if a.lower().title() not in ['True', 'False']:
-                    raise ValueError("Invalid input: Enabled must be True or False")
-                enabled = a.lower() == 'true'
+        instance_name = args.instance
 
-            elif o == '--logFile':
-                logFile = a
+        if args.enabled:
+            enabled = args.enabled.lower() == 'true'
+        else:
+            enabled = None
 
-            elif o == '--bufferSize':
-                if not a.isdigit():
-                    raise ValueError("Invalid input: Buffer size must be a number")
-                bufferSize = a
+        logFile = args.logFile
 
-            elif o == '--flushInterval':
-                if not a.isdigit():
-                    raise ValueError("Invalid input: Flush interval must be a number")
-                flushInterval = a
+        bufferSize = args.bufferSize
+        flushInterval = args.flushInterval
+        maxFileSize = args.maxFileSize
+        rolloverInterval = args.rolloverInterval
+        expirationTime = args.expirationTime
 
-            elif o == '--maxFileSize':
-                if not a.isdigit():
-                    raise ValueError("Invalid input: Max file size must be a number")
-                maxFileSize = a
+        if args.logSigning:
+            logSigning = args.logSigning.lower() == 'true'
+        else:
+            logSigning = None
 
-            elif o == '--rolloverInterval':
-                if not a.isdigit():
-                    raise ValueError("Invalid input: Rollover interval must be a number")
-                rolloverInterval = a
+        signingCert = args.signingCert
 
-            elif o == '--expirationTime':
-                if not a.isdigit():
-                    raise ValueError("Invalid input: Expiration time must be a number")
-                expirationTime = a
-
-            elif o == '--logSigning':
-                if a.lower().title() not in ['True', 'False']:
-                    raise ValueError("Invalid input: Log signing must be True or False")
-                logSigning = a.lower() == 'true'
-
-            elif o == '--signingCert':
-                signingCert = a
-
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
-
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
         if not instance.exists():
             logger.error('Invalid instance %s.', instance_name)
             sys.exit(1)
@@ -284,37 +277,37 @@ class AuditConfigModifyCLI(pki.cli.CLI):
         if enabled is None:
             pass
         elif enabled:
-            subsystem.config[name % 'enable'] = 'true'
+            subsystem.set_config(name % 'enable', 'true')
         else:
-            subsystem.config[name % 'enable'] = 'false'
+            subsystem.set_config(name % 'enable', 'false')
 
         if logFile:
-            subsystem.config[name % 'fileName'] = logFile
+            subsystem.set_config(name % 'fileName', logFile)
 
         if bufferSize:
-            subsystem.config[name % 'bufferSize'] = bufferSize
+            subsystem.set_config(name % 'bufferSize', bufferSize)
 
         if flushInterval:
-            subsystem.config[name % 'flushInterval'] = flushInterval
+            subsystem.set_config(name % 'flushInterval', flushInterval)
 
         if maxFileSize:
-            subsystem.config[name % 'maxFileSize'] = maxFileSize
+            subsystem.set_config(name % 'maxFileSize', maxFileSize)
 
         if rolloverInterval:
-            subsystem.config[name % 'rolloverInterval'] = rolloverInterval
+            subsystem.set_config(name % 'rolloverInterval', rolloverInterval)
 
         if expirationTime:
-            subsystem.config[name % 'expirationTime'] = expirationTime
+            subsystem.set_config(name % 'expirationTime', expirationTime)
 
         if logSigning is None:
             pass
         elif logSigning:
-            subsystem.config[name % 'logSigning'] = 'true'
+            subsystem.set_config(name % 'logSigning', 'true')
         else:
-            subsystem.config[name % 'logSigning'] = 'false'
+            subsystem.set_config(name % 'logSigning', 'false')
 
         if signingCert:
-            subsystem.config[name % 'signedAuditCertNickname'] = signingCert
+            subsystem.set_config(name % 'signedAuditCertNickname', signingCert)
 
         subsystem.save()
 
@@ -327,6 +320,28 @@ class AuditEventFindCLI(pki.cli.CLI):
         super().__init__('event-find', 'Find audit event configurations')
 
         self.parent = parent
+
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument('--enabled')
+        self.parser.add_argument('--enabledByDefault')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
 
     def print_help(self):
         print('Usage: pki-server %s-audit-event-find [OPTIONS]' % self.parent.parent.name)
@@ -345,49 +360,34 @@ class AuditEventFindCLI(pki.cli.CLI):
               '  Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'enabled=', 'enabledByDefault=',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
-        enabled = None
-        enabled_by_default = None
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--enabled':
-                enabled = a == 'True'
+        instance_name = args.instance
 
-            elif o == '--enabledByDefault':
-                enabled_by_default = a == 'True'
+        if args.enabled:
+            enabled = args.enabled.lower() == 'true'
+        else:
+            enabled = None
 
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
+        if args.enabledByDefault:
+            enabled_by_default = args.enabledByDefault.lower() == 'true'
+        else:
+            enabled_by_default = None
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
         if not instance.exists():
             logger.error('Invalid instance %s.', instance_name)
             sys.exit(1)
@@ -424,6 +424,29 @@ class AuditEventShowCLI(pki.cli.CLI):
 
         self.parent = parent
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'event_name',
+            nargs='?')
+
     def print_help(self):
         print('Usage: pki-server %s-audit-event-show [OPTIONS] <event name>'
               % self.parent.parent.name)
@@ -434,48 +457,28 @@ class AuditEventShowCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
+        instance_name = args.instance
+        event_name = args.event_name
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
+        if event_name is None:
+            raise pki.cli.CLIException('Missing event name')
 
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        if len(args) == 0:
-            raise getopt.GetoptError("Missing event name.")
-
-        if len(args) > 1:
-            raise getopt.GetoptError("Too many arguments specified.")
-
-        event_name = args[0]
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
         if not instance.exists():
             logger.error('Invalid instance %s.', instance_name)
             sys.exit(1)
@@ -501,6 +504,29 @@ class AuditEventEnableCLI(pki.cli.CLI):
 
         self.parent = parent
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'event_name',
+            nargs='?')
+
     def print_help(self):
         print('Usage: pki-server %s-audit-event-enable [OPTIONS] <event_name>'
               % self.parent.parent.name)
@@ -511,46 +537,28 @@ class AuditEventEnableCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
+        instance_name = args.instance
+        event_name = args.event_name
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
+        if event_name is None:
+            raise pki.cli.CLIException('Missing event name')
 
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        if len(args) == 0:
-            raise getopt.GetoptError("Missing event name.")
-        if len(args) > 1:
-            raise getopt.GetoptError("Too many arguments specified.")
-        event_name = args[0]
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
         if not instance.exists():
             logger.error('Invalid instance %s.', instance_name)
             sys.exit(1)
@@ -589,6 +597,32 @@ class AuditEventUpdateCLI(pki.cli.CLI):
 
         self.parent = parent
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '-f',
+            '--filter')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'event_name',
+            nargs='?')
+
     def print_help(self):
         print('Usage: pki-server %s-audit-event-update <event_name> '
               '[OPTIONS]' % self.parent.parent.name)
@@ -600,51 +634,29 @@ class AuditEventUpdateCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:f:v', [
-                'instance=', 'filter=',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
-        event_filter = None
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o in ('-f', '--filter'):
-                event_filter = a
+        instance_name = args.instance
+        event_filter = args.filter
+        event_name = args.event_name
 
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
+        if event_name is None:
+            raise pki.cli.CLIException('Missing event name')
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        if len(args) == 0:
-            raise getopt.GetoptError("Missing event name.")
-        if len(args) > 1:
-            raise getopt.GetoptError("Too many arguments specified.")
-
-        event_name = args[0]
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
         if not instance.exists():
             logger.error('Invalid instance %s.', instance_name)
             sys.exit(1)
@@ -672,6 +684,29 @@ class AuditEventDisableCLI(pki.cli.CLI):
 
         self.parent = parent
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+        self.parser.add_argument(
+            'event_name',
+            nargs='?')
+
     def print_help(self):
         print('Usage: pki-server %s-audit-event-disable [OPTIONS] <event_name>'
               % self.parent.parent.name)
@@ -682,47 +717,28 @@ class AuditEventDisableCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, args = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
+        instance_name = args.instance
+        event_name = args.event_name
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
+        if event_name is None:
+            raise pki.cli.CLIException('Missing event name')
 
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        if len(args) == 0:
-            raise getopt.GetoptError("Missing event name.")
-        if len(args) > 1:
-            raise getopt.GetoptError("Too many arguments specified.")
-
-        event_name = args[0]
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
         if not instance.exists():
             logger.error('Invalid instance %s.', instance_name)
             sys.exit(1)
@@ -761,6 +777,26 @@ class AuditFileFindCLI(pki.cli.CLI):
 
         self.parent = parent
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+
     def print_help(self):
         print('Usage: pki-server %s-audit-file-find [OPTIONS]' % self.parent.parent.name)
         print()
@@ -770,40 +806,24 @@ class AuditFileFindCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
+        instance_name = args.instance
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
         if not instance.exists():
             logger.error('Invalid instance %s.', instance_name)
             sys.exit(1)
@@ -838,6 +858,26 @@ class AuditFileVerifyCLI(pki.cli.CLI):
 
         self.parent = parent
 
+    def create_parser(self, subparsers=None):
+
+        self.parser = argparse.ArgumentParser(
+            self.get_full_name(),
+            add_help=False)
+        self.parser.add_argument(
+            '-i',
+            '--instance',
+            default='pki-tomcat')
+        self.parser.add_argument(
+            '-v',
+            '--verbose',
+            action='store_true')
+        self.parser.add_argument(
+            '--debug',
+            action='store_true')
+        self.parser.add_argument(
+            '--help',
+            action='store_true')
+
     def print_help(self):
         print('Usage: pki-server %s-audit-file-verify [OPTIONS]' % self.parent.parent.name)
         print()
@@ -847,40 +887,24 @@ class AuditFileVerifyCLI(pki.cli.CLI):
         print('      --help                         Show help message.')
         print()
 
-    def execute(self, argv):
+    def execute(self, argv, args=None):
 
-        try:
-            opts, _ = getopt.gnu_getopt(argv, 'i:v', [
-                'instance=',
-                'verbose', 'debug', 'help'])
+        if not args:
+            args = self.parser.parse_args(args=argv)
 
-        except getopt.GetoptError as e:
-            logger.error(e)
+        if args.help:
             self.print_help()
-            sys.exit(1)
+            return
 
-        instance_name = 'pki-tomcat'
+        if args.debug:
+            logging.getLogger().setLevel(logging.DEBUG)
 
-        for o, a in opts:
-            if o in ('-i', '--instance'):
-                instance_name = a
+        elif args.verbose:
+            logging.getLogger().setLevel(logging.INFO)
 
-            elif o == '--debug':
-                logging.getLogger().setLevel(logging.DEBUG)
+        instance_name = args.instance
 
-            elif o in ('-v', '--verbose'):
-                logging.getLogger().setLevel(logging.INFO)
-
-            elif o == '--help':
-                self.print_help()
-                sys.exit()
-
-            else:
-                logger.error('Unknown option: %s', o)
-                self.print_help()
-                sys.exit(1)
-
-        instance = pki.server.instance.PKIServerFactory.create(instance_name)
+        instance = pki.server.PKIServerFactory.create(instance_name)
         if not instance.exists():
             logger.error('Invalid instance %s.', instance_name)
             sys.exit(1)
@@ -896,7 +920,7 @@ class AuditFileVerifyCLI(pki.cli.CLI):
 
         log_dir = subsystem.get_audit_log_dir()
         log_files = subsystem.get_audit_log_files()
-        signing_cert = subsystem.get_subsystem_cert('audit_signing')
+        cert_config = subsystem.get_system_cert_config('audit_signing')
 
         tmpdir = tempfile.mkdtemp()
 
@@ -914,11 +938,10 @@ class AuditFileVerifyCLI(pki.cli.CLI):
 
             cmd.extend([
                 '-d', instance.nssdb_dir,
-                '-n', signing_cert['nickname'],
+                '-n', cert_config['nickname'],
                 '-a', file_list])
 
-            if logger.isEnabledFor(logging.INFO):
-                print('Command: %s' % ' '.join(cmd))
+            logger.debug('Command: %s', ' '.join(cmd))
 
             subprocess.call(cmd)
 

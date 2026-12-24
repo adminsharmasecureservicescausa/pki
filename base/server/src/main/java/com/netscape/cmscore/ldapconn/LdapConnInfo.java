@@ -19,8 +19,6 @@ package com.netscape.cmscore.ldapconn;
 
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.EPropertyNotFound;
-import com.netscape.certsrv.ldap.ELdapException;
-import com.netscape.cmscore.apps.CMS;
 
 import netscape.ldap.LDAPv3;
 
@@ -50,7 +48,7 @@ public class LdapConnInfo {
     /**
      * default constructor. must be followed by init(ConfigStore)
      */
-    public LdapConnInfo(LDAPConnectionConfig config) throws EBaseException, ELdapException {
+    public LdapConnInfo(LDAPConnectionConfig config) throws EBaseException {
         init(config);
     }
 
@@ -59,7 +57,7 @@ public class LdapConnInfo {
      * required parms: host, port
      * optional parms: secure connection, authentication method and info.
      */
-    public void init(LDAPConnectionConfig config) throws EBaseException, ELdapException {
+    public void init(LDAPConnectionConfig config) throws EBaseException {
         mSecure = config.isSecure();
         mHost = config.getHostname();
         mPort = config.getPort();
@@ -67,13 +65,13 @@ public class LdapConnInfo {
         mFollowReferrals = config.getFollowReferrals();
 
         if (mVersion != LDAP_VERSION_2 && mVersion != LDAP_VERSION_3) {
-            throw new EBaseException(CMS.getUserMessage("CMS_BASE_INVALID_PROPERTY", PROP_VERSION));
+            throw new EBaseException("Unsupported LDAP version: " + mVersion);
         }
         if (mHost == null || mHost.trim().isEmpty()) {
-            throw new EPropertyNotFound(CMS.getUserMessage("CMS_BASE_GET_PROPERTY_FAILED", PROP_HOST));
+            throw new EPropertyNotFound("Missing LDAP hostname");
         }
         if (mPort <= 0) {
-            throw new EBaseException(CMS.getUserMessage("CMS_BASE_INVALID_PROPERTY", PROP_PORT));
+            throw new EBaseException("Invalid LDAP port: " + mPort);
         }
     }
 

@@ -17,18 +17,20 @@ import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.netscape.certsrv.base.ConflictingOperationException;
+import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.apps.EngineConfig;
 import com.netscape.cmscore.ldapconn.LDAPConfig;
 import com.netscape.cmscore.ldapconn.PKISocketConfig;
 import com.netscape.cmscore.usrgrp.UGSubsystem;
 import com.netscape.cmscore.usrgrp.UGSubsystemConfig;
-import com.netscape.cmsutil.password.IPasswordStore;
+import com.netscape.cmsutil.password.PasswordStore;
 import com.netscape.cmsutil.password.PasswordStoreConfig;
 
 /**
  * @author Endi S. Dewata
  */
-public class SubsystemUserCertAddCLI extends SubsystemCLI {
+public class SubsystemUserCertAddCLI extends ServerCommandCLI {
 
     public static Logger logger = LoggerFactory.getLogger(SubsystemUserCertAddCLI.class);
 
@@ -38,6 +40,9 @@ public class SubsystemUserCertAddCLI extends SubsystemCLI {
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
+
         Option option = new Option(null, "cert", true, "Certificate to add");
         option.setArgName("path");
         options.addOption(option);
@@ -45,6 +50,8 @@ public class SubsystemUserCertAddCLI extends SubsystemCLI {
         option = new Option(null, "format", true, "Certificate format: PEM (default), DER");
         option.setArgName("format");
         options.addOption(option);
+
+        options.addOption(null, "ignore-duplicate", false, "Ignore duplicate.");
     }
 
     @Override
@@ -60,6 +67,7 @@ public class SubsystemUserCertAddCLI extends SubsystemCLI {
 
         String filename = cmd.getOptionValue("cert");
         String format = cmd.getOptionValue("format");
+        boolean ignoreDuplicate = cmd.hasOption("ignore-duplicate");
 
         initializeTomcatJSS();
 
@@ -91,18 +99,23 @@ public class SubsystemUserCertAddCLI extends SubsystemCLI {
 
         UGSubsystemConfig ugConfig = cs.getUGSubsystemConfig();
         LDAPConfig ldapConfig = ugConfig.getLDAPConfig();
-        ldapConfig.putInteger("minConns", 1);
+        ldapConfig.setMinConnections(0);
 
         PKISocketConfig socketConfig = cs.getSocketConfig();
 
         PasswordStoreConfig psc = cs.getPasswordStoreConfig();
-        IPasswordStore passwordStore = IPasswordStore.create(psc);
+        PasswordStore passwordStore = CMS.createPasswordStore(psc);
 
         UGSubsystem ugSubsystem = new UGSubsystem();
 
         try {
             ugSubsystem.init(ldapConfig, socketConfig, passwordStore);
             ugSubsystem.addUserCert(userID, cert);
+
+        } catch (ConflictingOperationException e) {
+            if (!ignoreDuplicate) {
+                throw e;
+            }
 
         } finally {
             ugSubsystem.shutdown();

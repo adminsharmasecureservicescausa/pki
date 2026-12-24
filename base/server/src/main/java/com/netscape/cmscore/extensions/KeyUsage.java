@@ -25,7 +25,6 @@ import org.mozilla.jss.netscape.security.x509.KeyUsageExtension;
 import org.mozilla.jss.netscape.security.x509.PKIXExtensions;
 
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
 import com.netscape.certsrv.extensions.CMSExtension;
 import com.netscape.certsrv.extensions.EExtensionsException;
 import com.netscape.cmscore.apps.CMS;
@@ -80,16 +79,11 @@ public class KeyUsage extends CMSExtension {
 
     private static boolean getBoolean(Object value) {
         String val = (String) value;
-
-        if (val != null &&
-                (val.equalsIgnoreCase("true") || val.equalsIgnoreCase("on")))
-            return true;
-        else
-            return false;
+        return val != null && (val.equalsIgnoreCase("true") || val.equalsIgnoreCase("on"));
     }
 
     @Override
-    public Extension getExtension(IArgBlock args) throws EBaseException {
+    public Extension getExtension(ArgBlock args) throws EBaseException {
         boolean[] bits = new boolean[KeyUsageExtension.NBITS];
         Object[] values = new Object[KeyUsageExtension.NBITS];
         int bit;
@@ -163,10 +157,11 @@ public class KeyUsage extends CMSExtension {
                     break;
             }
             if (j == bits.length) {
-                if (!mSetDefault)
-                    return null;
-                else
+                if (mSetDefault) {
                     bits = DEF_BITS;
+                } else {
+                    return null;
+                }
             }
             return new KeyUsageExtension(bits);
         } catch (IOException e) {
@@ -176,7 +171,7 @@ public class KeyUsage extends CMSExtension {
     }
 
     @Override
-    public IArgBlock getFormParams(Extension extension)
+    public ArgBlock getFormParams(Extension extension)
             throws EBaseException {
         KeyUsageExtension ext = null;
 

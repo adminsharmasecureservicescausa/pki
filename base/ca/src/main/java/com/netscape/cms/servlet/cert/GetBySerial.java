@@ -25,6 +25,8 @@ import java.util.Locale;
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
 import javax.servlet.ServletOutputStream;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
@@ -42,10 +44,9 @@ import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.authorization.EAuthzAccessDenied;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
 import com.netscape.certsrv.base.MetaInfo;
 import com.netscape.certsrv.request.RequestId;
-import com.netscape.cms.servlet.base.CMSServlet;
+import com.netscape.cms.servlet.common.CAServlet;
 import com.netscape.cms.servlet.common.CMSRequest;
 import com.netscape.cms.servlet.common.CMSTemplate;
 import com.netscape.cms.servlet.common.CMSTemplateParams;
@@ -61,10 +62,22 @@ import com.netscape.cmsutil.crypto.CryptoUtil;
 
 /**
  * Retrieve certificate by serial number.
- *
- * @version $Revision$, $Date$
  */
-public class GetBySerial extends CMSServlet {
+@WebServlet(
+        name = "caGetBySerial",
+        urlPatterns = "/ee/ca/getBySerial",
+        initParams = {
+                @WebInitParam(name="GetClientCert",      value="false"),
+                @WebInitParam(name="successTemplate",    value="/ee/ca/ImportCert.template"),
+                @WebInitParam(name="importCertTemplate", value="/ee/ca/ImportAdminCert.template"),
+                @WebInitParam(name="AuthzMgr",           value="BasicAclAuthz"),
+                @WebInitParam(name="authority",          value="ca"),
+                @WebInitParam(name="interface",          value="ee"),
+                @WebInitParam(name="ID",                 value="caGetBySerial"),
+                @WebInitParam(name="resourceID",         value="certServer.ee.certificate")
+        }
+)
+public class GetBySerial extends CAServlet {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(GetBySerial.class);
     private static final long serialVersionUID = -2276677839178370838L;
@@ -117,7 +130,7 @@ public class GetBySerial extends CMSServlet {
         CertificateRepository certdb = engine.getCertificateRepository();
 
         if (certdb == null) {
-            logger.error(CMS.getLogMessage("CMSGW_CERT_DB_NULL", mAuthority.toString()));
+            logger.error(CMS.getLogMessage("CMSGW_CERT_DB_NULL", "ca"));
             return null;
         }
 
@@ -160,7 +173,7 @@ public class GetBySerial extends CMSServlet {
 
         HttpServletRequest req = cmsReq.getHttpReq();
         HttpServletResponse response = cmsReq.getHttpResp();
-        IArgBlock args = cmsReq.getHttpParams();
+        ArgBlock args = cmsReq.getHttpParams();
 
         AuthToken authToken = authenticate(cmsReq);
 

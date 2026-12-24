@@ -21,7 +21,6 @@ import java.security.cert.CertificateEncodingException;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.Enumeration;
 import java.util.List;
 import java.util.Vector;
@@ -32,15 +31,21 @@ import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.ResourceNotFoundException;
 import com.netscape.certsrv.base.SessionContext;
-import com.netscape.certsrv.ldap.ELdapException;
+import com.netscape.certsrv.dbs.DBException;
+import com.netscape.certsrv.dbs.certdb.CertId;
 import com.netscape.certsrv.ldap.LDAPExceptionConverter;
 import com.netscape.certsrv.logging.AuditFormat;
 import com.netscape.certsrv.usrgrp.EUsrGrpException;
+import com.netscape.cmscore.apps.CMSEngine;
+import com.netscape.cmscore.ldapconn.LDAPAuthenticationConfig;
 import com.netscape.cmscore.ldapconn.LDAPConfig;
+import com.netscape.cmscore.ldapconn.LDAPConnectionConfig;
+import com.netscape.cmscore.ldapconn.LdapAuthInfo;
 import com.netscape.cmscore.ldapconn.LdapBoundConnFactory;
 import com.netscape.cmscore.ldapconn.PKISocketConfig;
+import com.netscape.cmscore.ldapconn.PKISocketFactory;
 import com.netscape.cmsutil.ldap.LDAPUtil;
-import com.netscape.cmsutil.password.IPasswordStore;
+import com.netscape.cmsutil.password.PasswordStore;
 
 import netscape.ldap.LDAPAttribute;
 import netscape.ldap.LDAPAttributeSet;
@@ -78,6 +83,7 @@ public class UGSubsystem {
     protected static final String LDAP_ATTR_USER_CERT = "userCertificate";
     protected static final String LDAP_ATTR_PROFILE_ID = "profileID";
 
+    protected CMSEngine engine;
     protected transient LdapBoundConnFactory mLdapConnFactory = null;
     protected String mBaseDN = null;
 
@@ -87,15 +93,40 @@ public class UGSubsystem {
     public UGSubsystem() {
     }
 
+    public CMSEngine getCMSEngine() {
+        return engine;
+    }
+
+    public void setCMSEngine(CMSEngine engine) {
+        this.engine = engine;
+    }
+
     public void init(
             LDAPConfig ldapConfig,
             PKISocketConfig socketConfig,
-            IPasswordStore passwordStore) throws Exception {
+            PasswordStore passwordStore) throws Exception {
 
         mBaseDN = ldapConfig.getBaseDN();
 
+        LDAPConnectionConfig connConfig = ldapConfig.getConnectionConfig();
+        LDAPAuthenticationConfig authConfig = ldapConfig.getAuthenticationConfig();
+
+        PKISocketFactory socketFactory = new PKISocketFactory();
+        if (engine != null) {
+            socketFactory.setAuditor(engine.getAuditor());
+            socketFactory.addSocketListener(engine.getClientSocketListener());
+            socketFactory.setApprovalCallback(engine.getApprovalCallback());
+        }
+        socketFactory.setSecure(connConfig.isSecure());
+        if (LdapAuthInfo.LDAP_SSLCLIENTAUTH_STR.equals(authConfig.getAuthType())) {
+            socketFactory.setClientCertNickname(authConfig.getClientCertNickname());
+        }
+        socketFactory.init(socketConfig);
+
         mLdapConnFactory = new LdapBoundConnFactory("UGSubsystem");
-        mLdapConnFactory.init(socketConfig, ldapConfig, passwordStore);
+        mLdapConnFactory.setSocketFactory(socketFactory);
+        mLdapConnFactory.setPasswordStore(passwordStore);
+        mLdapConnFactory.init(ldapConfig);
     }
 
     /**
@@ -106,7 +137,7 @@ public class UGSubsystem {
             if (mLdapConnFactory != null) {
                 mLdapConnFactory.reset();
             }
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             logger.warn("Unable to shutdown connection: " + e.getMessage(), e);
         }
     }
@@ -125,6 +156,10 @@ public class UGSubsystem {
      * Retrieves a user from LDAP
      */
     public User getUser(String userID) throws EUsrGrpException {
+        return getUser(userID, null);
+    }
+
+    public User getUser(String userID, String[] attrNames) throws EUsrGrpException {
 
         if (userID == null) {
             return null;
@@ -140,6 +175,14 @@ public class UGSubsystem {
             userDN = userID;
         }
 
+        String[] attrs = null;
+        if (attrNames != null) {
+            // return all regular attributes plus the specified attributes
+            attrs = new String[attrNames.length + 1];
+            attrs[0] = "*";
+            System.arraycopy(attrNames, 0, attrs, 1, attrNames.length);
+        }
+
         LDAPConnection ldapconn = null;
 
         try {
@@ -151,7 +194,7 @@ public class UGSubsystem {
                     userDN,
                     LDAPv3.SCOPE_BASE,
                     "(objectclass=*)",
-                    null,
+                    attrs,
                     false);
 
             // throw EUsrGrpException if result is empty
@@ -160,17 +203,15 @@ public class UGSubsystem {
             // user found
             return e.nextElement();
 
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             throw new EUsrGrpException("Unable to retrieve user: " + userID + ": " + e.getMessage(), e);
 
         } catch (LDAPException e) {
             if (e.getLDAPResultCode() == LDAPException.NO_SUCH_OBJECT) {
                 logger.info("UGSubsystem: User not found: " + userID);
                 return null;
-
-            } else {
-                throw new EUsrGrpException("Unable to retrieve user: " + userID + ": " + e.getMessage(), e);
             }
+            throw new EUsrGrpException("Unable to retrieve user: " + userID + ": " + e.getMessage(), e);
 
         } finally {
             if (ldapconn != null) returnConn(ldapconn);
@@ -200,7 +241,7 @@ public class UGSubsystem {
         } catch (LDAPException e) {
             logger.warn("Unable to find user: " + e.getMessage(), e);
 
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             logger.warn("Unable to connect to internal database: " + e.getMessage(), e);
 
         } finally {
@@ -252,7 +293,7 @@ public class UGSubsystem {
         } catch (LDAPException e) {
             logger.warn("Unable to find user by certificate: " + e.getMessage(), e);
 
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             logger.warn("Unable to find user by certificate: " + e.getMessage(), e);
 
         } finally {
@@ -307,7 +348,7 @@ public class UGSubsystem {
         } catch (LDAPException e) {
             logger.warn("Unable to find user: " + e.getMessage(), e);
 
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             logger.warn("Unable to find user: " + e.getMessage(), e);
 
         } finally {
@@ -360,11 +401,11 @@ public class UGSubsystem {
     }
 
     protected Enumeration<User> lbuildUsers(LDAPSearchResults res) throws
-            EUsrGrpException {
+            LDAPException, EUsrGrpException {
         Vector<User> v = new Vector<>();
 
         while (res.hasMoreElements()) {
-            LDAPEntry entry = (LDAPEntry) res.nextElement();
+            LDAPEntry entry = res.next();
             User user = lbuildUser(entry);
 
             v.addElement(user);
@@ -373,12 +414,12 @@ public class UGSubsystem {
     }
 
     protected Enumeration<User> buildUsers(LDAPSearchResults res) throws
-            EUsrGrpException {
+            LDAPException, EUsrGrpException {
         Vector<User> v = new Vector<>();
 
         if (res != null) {
             while (res.hasMoreElements()) {
-                LDAPEntry entry = (LDAPEntry) res.nextElement();
+                LDAPEntry entry = res.next();
                 User user = buildUser(entry);
 
                 v.addElement(user);
@@ -458,23 +499,35 @@ public class UGSubsystem {
      * @return the User entity.
      */
     protected User buildUser(LDAPEntry entry) throws EUsrGrpException {
-        LDAPAttribute uid = entry.getAttribute("uid");
-        if (uid == null) {
-            throw new EUsrGrpException("No Attribute UID in LDAP Entry " + entry.getDN());
-        }
-        User id = createUser(uid.getStringValues().nextElement());
-        LDAPAttribute cnAttr = entry.getAttribute("cn");
 
+        String dn = entry.getDN();
+        logger.info("UGSubsystem: User " + dn + ":");
+
+        // process known attrs and remove them from the set
+        LDAPAttributeSet attrSet = entry.getAttributeSet();
+
+        LDAPAttribute uidAttr = attrSet.getAttribute("uid");
+        if (uidAttr == null) {
+            throw new EUsrGrpException("Missing UID attribute: " + entry.getDN());
+        }
+        attrSet.remove("uid");
+
+        String uid = uidAttr.getStringValues().nextElement();
+        logger.info("UGSubsystem: - uid: " + uid);
+
+        User user = createUser(uid);
+        user.setUserDN(dn);
+
+        LDAPAttribute cnAttr = attrSet.getAttribute("cn");
         if (cnAttr != null) {
+            attrSet.remove("cn");
             String cn = cnAttr.getStringValues().nextElement();
 
             if (cn != null) {
-                id.setFullName(cn);
+                logger.info("UGSubsystem: - cn: " + cn);
+                user.setFullName(cn);
             }
         }
-
-        String userdn = entry.getDN();
-        id.setUserDN(userdn);
 
         /*
          LDAPAttribute certdnAttr = entry.getAttribute(LDAP_ATTR_CERTDN);
@@ -485,97 +538,113 @@ public class UGSubsystem {
          }
          }
          */
-        LDAPAttribute mailAttr = entry.getAttribute("mail");
+        LDAPAttribute mailAttr = attrSet.getAttribute("mail");
 
         if (mailAttr != null) {
+            attrSet.remove("mail");
             Enumeration<String> en = mailAttr.getStringValues();
 
             if (en != null && en.hasMoreElements()) {
                 String mail = en.nextElement();
 
                 if (mail != null) {
-                    id.setEmail(mail);
+                    logger.info("UGSubsystem: - mail: " + mail);
+                    user.setEmail(mail);
                 }
             }
         }
-        if (id.getEmail() == null) {
-            id.setEmail(""); // safety net
+
+        if (user.getEmail() == null) {
+            user.setEmail(""); // safety net
         }
 
-        LDAPAttribute pwdAttr = entry.getAttribute("userpassword");
-
+        LDAPAttribute pwdAttr = attrSet.getAttribute("userpassword");
         if (pwdAttr != null) {
+            attrSet.remove("userpassword");
             String pwd = pwdAttr.getStringValues().nextElement();
 
             if (pwd != null) {
-                id.setPassword(pwd);
+                logger.info("UGSubsystem: - password: ********");
+                user.setPassword(pwd);
             }
         }
-        LDAPAttribute phoneAttr = entry.getAttribute("telephonenumber");
 
+        LDAPAttribute phoneAttr = attrSet.getAttribute("telephonenumber");
         if (phoneAttr != null) {
+            attrSet.remove("telephonenumber");
             Enumeration<String> en = phoneAttr.getStringValues();
 
             if (en != null && en.hasMoreElements()) {
                 String phone = en.nextElement();
 
                 if (phone != null) {
-                    id.setPhone(phone);
+                    logger.info("UGSubsystem: - phone: " + phone);
+                    user.setPhone(phone);
                 }
             }
         }
-        if (id.getPhone() == null) {
-            id.setPhone(""); // safety net
+
+        if (user.getPhone() == null) {
+            user.setPhone(""); // safety net
         }
 
-        LDAPAttribute userTypeAttr = entry.getAttribute("usertype");
+        LDAPAttribute userTypeAttr = attrSet.getAttribute("usertype");
+        if (userTypeAttr == null) {
+            user.setUserType("");
 
-        if (userTypeAttr == null)
-            id.setUserType("");
-        else {
+        } else {
+            attrSet.remove("usertype");
             Enumeration<String> en = userTypeAttr.getStringValues();
 
             if (en != null && en.hasMoreElements()) {
                 String userType = en.nextElement();
 
-                if ((userType != null) && (!userType.equals("undefined")))
-                    id.setUserType(userType);
-                else
-                    id.setUserType("");
-
+                if ((userType != null) && (!userType.equals("undefined"))) {
+                    logger.info("UGSubsystem: - type: " + userType);
+                    user.setUserType(userType);
+                } else {
+                    user.setUserType("");
+                }
             }
         }
 
-        LDAPAttribute userStateAttr = entry.getAttribute("userstate");
-
-        if (userStateAttr == null)
-            id.setState("");
-        else {
+        LDAPAttribute userStateAttr = attrSet.getAttribute("userstate");
+        if (userStateAttr == null) {
+            user.setState("");
+        } else {
+            attrSet.remove("userstate");
             Enumeration<String> en = userStateAttr.getStringValues();
 
             if (en != null && en.hasMoreElements()) {
                 String userState = en.nextElement();
 
-                if (userState != null)
-                    id.setState(userState);
-                else
-                    id.setState("");
-
+                if (userState != null) {
+                    logger.info("UGSubsystem: - state: " + userState);
+                    user.setState(userState);
+                } else {
+                    user.setState("");
+                }
             }
         }
 
-        LDAPAttribute certAttr =
-                entry.getAttribute(LDAP_ATTR_USER_CERT);
-
+        LDAPAttribute certAttr = attrSet.getAttribute(LDAP_ATTR_USER_CERT);
         if (certAttr != null) {
+            attrSet.remove(LDAP_ATTR_USER_CERT);
             Vector<X509Certificate> certVector = new Vector<>();
             Enumeration<byte[]> e = certAttr.getByteValues();
 
             try {
                 for (; e != null && e.hasMoreElements();) {
                     X509Certificate cert = new X509CertImpl(e.nextElement());
+
+                    logger.info("UGSubsystem: - cert:");
+                    logger.info("UGSubsystem:   - serial: " + new CertId(cert.getSerialNumber()).toHexString());
+                    logger.info("UGSubsystem:   - subject: " + cert.getSubjectDN());
+                    logger.info("UGSubsystem:   - issuer: " + cert.getIssuerDN());
+
                     certVector.addElement(cert);
                 }
+
             } catch (Exception ex) {
                 throw new EUsrGrpException("Unable to get user certificate: " + ex.getMessage(), ex);
             }
@@ -590,17 +659,40 @@ public class UGSubsystem {
                     certArray[i++] = en.nextElement();
                 }
 
-                id.setX509Certificates(certArray);
+                user.setX509Certificates(certArray);
             }
         }
 
-        LDAPAttribute profileAttr = entry.getAttribute(LDAP_ATTR_PROFILE_ID);
+        LDAPAttribute profileAttr = attrSet.getAttribute(LDAP_ATTR_PROFILE_ID);
         if (profileAttr != null) {
+            attrSet.remove(LDAP_ATTR_PROFILE_ID);
             Enumeration<String> profiles = profileAttr.getStringValues();
-            id.setTpsProfiles(Collections.list(profiles));
+
+            List<String> tpsProfiles = new ArrayList<>();
+            while (profiles.hasMoreElements()) {
+                String profileID = profiles.nextElement();
+                logger.info("UGSubsystem: - " + LDAP_ATTR_PROFILE_ID + ": " + profileID);
+                tpsProfiles.add(profileID);
+            }
+
+            user.setTpsProfiles(tpsProfiles);
         }
 
-        return id;
+        // convert remaining attrs into list
+        List<LDAPAttribute> attrs = new ArrayList<>();
+        for (Enumeration<LDAPAttribute> e = attrSet.getAttributes(); e.hasMoreElements(); ) {
+            LDAPAttribute attr = e.nextElement();
+            String name = attr.getName();
+            for (String value : attr.getStringValueArray()) {
+                logger.info("UGSubsystem: - " + name + ": " + value);
+            }
+            attrs.add(attr);
+        }
+
+        // store remaining attrs
+        user.setAttributes(attrs);
+
+        return user;
     }
 
     /**
@@ -698,6 +790,14 @@ public class UGSubsystem {
             attrs.add(attr);
         }
 
+        List<LDAPAttribute> attributes = user.getAttributes();
+        if (attributes != null) {
+            for (LDAPAttribute attr : attributes) {
+                logger.debug("UGSubsystem: - " +  attr.getName() + ": " + attr.getStringValueArray());
+                attrs.add(attr);
+            }
+        }
+
         LDAPEntry entry = new LDAPEntry(dn, attrs);
 
         SessionContext sessionContext = SessionContext.getContext();
@@ -718,7 +818,7 @@ public class UGSubsystem {
         } catch (LDAPException e) {
             throw LDAPExceptionConverter.toPKIException(e);
 
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             throw new EUsrGrpException("Unable to add user: " + e.getMessage(), e);
 
         } finally {
@@ -811,7 +911,7 @@ public class UGSubsystem {
         } catch (LDAPException e) {
             throw LDAPExceptionConverter.toPKIException(e);
 
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             throw new EUsrGrpException("Unable to add seeAlso: " + e.getMessage(), e);
 
         } finally {
@@ -853,7 +953,7 @@ public class UGSubsystem {
         } catch (LDAPException e) {
             throw LDAPExceptionConverter.toPKIException(e);
 
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             throw new EUsrGrpException("Unable to remove seeAlso: " + e.getMessage(), e);
 
         } finally {
@@ -865,23 +965,17 @@ public class UGSubsystem {
 
     /**
      * Removes a user certificate for a user entry
-     * given a user certificate DN (actually, a combination of version,
-     * serialNumber, issuerDN, and SubjectDN), and it gets removed
+     * given a user certificate ID (a combination of version,
+     * serialNumber, issuerDN, and SubjectDN).
      */
-    public void removeUserCert(User identity) throws EUsrGrpException {
-        User user = identity;
-        User ldapUser = null;
-
-        if (user == null) {
-            return;
-        }
+    public void removeUserCert(String userID, String certID) throws EUsrGrpException {
 
         // retrieve all certs of the user, then match the cert String for
         // removal
-        ldapUser = getUser(user.getUserID());
+        User ldapUser = getUser(userID);
 
         if (ldapUser == null) {
-            throw new ResourceNotFoundException("User not found: " + user.getUserID());
+            throw new ResourceNotFoundException("User not found: " + userID);
         }
 
         X509Certificate[] certs = ldapUser.getX509Certificates();
@@ -890,9 +984,7 @@ public class UGSubsystem {
             throw new ResourceNotFoundException("User certificate not found");
         }
 
-        String delCertdn = user.getCertDN();
-
-        if (delCertdn == null) {
+        if (certID == null) {
             throw new ResourceNotFoundException("User certificate not found");
         }
 
@@ -901,20 +993,20 @@ public class UGSubsystem {
         for (int i = 0; i < certs.length; i++) {
             String certStr;
 
-            if (delCertdn.startsWith("-1;")) {
+            if (certID.startsWith("-1;")) {
                 certStr = getCertificateStringWithoutVersion(certs[i]);
             } else {
                 certStr = getCertificateString(certs[i]);
             }
 
-            if (!delCertdn.equalsIgnoreCase(certStr)) continue;
+            if (!certID.equalsIgnoreCase(certStr)) continue;
 
             LDAPConnection ldapconn = null;
 
             try {
                 ldapconn = getConn();
 
-                String dn = "uid=" + LDAPUtil.escapeRDNValue(user.getUserID()) + "," + getUserBaseDN();
+                String dn = "uid=" + LDAPUtil.escapeRDNValue(userID) + "," + getUserBaseDN();
 
                 try {
                     // remove seeAlso attribute
@@ -954,7 +1046,7 @@ public class UGSubsystem {
                 logger.info(
                         AuditFormat.REMOVEUSERCERTFORMAT,
                         adminId,
-                        user.getUserID(),
+                        userID,
                         certs[0].getSubjectDN(),
                         certs[i].getSerialNumber().toString(16)
                 );
@@ -965,7 +1057,7 @@ public class UGSubsystem {
             } catch (LDAPException e) {
                 throw LDAPExceptionConverter.toPKIException(e);
 
-            } catch (ELdapException e) {
+            } catch (DBException e) {
                 throw new EUsrGrpException("Unable to remove user certificate: " + e.getMessage(), e);
 
             } finally {
@@ -998,7 +1090,7 @@ public class UGSubsystem {
         } catch (LDAPException e) {
             throw LDAPExceptionConverter.toPKIException(e);
 
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             throw new EUsrGrpException("Unable to add user to group: " + e.getMessage(), e);
 
         } finally {
@@ -1026,7 +1118,7 @@ public class UGSubsystem {
         } catch (LDAPException e) {
             throw LDAPExceptionConverter.toPKIException(e);
 
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             throw new EUsrGrpException("Unable to remove user from group: " + e.getMessage(), e);
 
         } finally {
@@ -1061,7 +1153,7 @@ public class UGSubsystem {
         } catch (LDAPException e) {
             throw LDAPExceptionConverter.toPKIException(e);
 
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             logger.error("Unable to remove user: " + e.getMessage(), e);
 
         } finally {
@@ -1074,8 +1166,7 @@ public class UGSubsystem {
     /**
      * modifies user attributes. Certs are handled separately
      */
-    public void modifyUser(User identity) throws EUsrGrpException {
-        User user = identity;
+    public void modifyUser(User user) throws EUsrGrpException {
         String st = null;
 
         /**
@@ -1091,25 +1182,28 @@ public class UGSubsystem {
 
         try {
             ldapconn = getConn();
+
             if ((st = user.getFullName()) != null) {
-                attrs.add(LDAPModification.REPLACE,
-                        new LDAPAttribute("sn", st));
-                attrs.add(LDAPModification.REPLACE,
-                        new LDAPAttribute("cn", st));
+                attrs.add(LDAPModification.REPLACE, new LDAPAttribute("sn", st));
+                attrs.add(LDAPModification.REPLACE, new LDAPAttribute("cn", st));
             }
+
             if ((st = user.getEmail()) != null) {
                 LDAPAttribute ld = new LDAPAttribute("mail", st);
-
                 attrs.add(LDAPModification.REPLACE, ld);
             }
-            if ((st = user.getPassword()) != null && (!st.equals(""))) {
-                attrs.add(LDAPModification.REPLACE,
-                        new LDAPAttribute("userpassword", st));
+
+            if ((st = user.getPassword()) != null) {
+                if (st.equals("")) {
+                    attrs.add(LDAPModification.DELETE, new LDAPAttribute("userPassword"));
+                } else {
+                    attrs.add(LDAPModification.REPLACE, new LDAPAttribute("userPassword", st));
+                }
             }
+
             if ((st = user.getPhone()) != null) {
                 if (!st.equals("")) {
-                    attrs.add(LDAPModification.REPLACE,
-                            new LDAPAttribute("telephonenumber", st));
+                    attrs.add(LDAPModification.REPLACE, new LDAPAttribute("telephonenumber", st));
                 } else {
                     try {
                         LDAPModification singleChange = new LDAPModification(
@@ -1127,8 +1221,7 @@ public class UGSubsystem {
 
             if ((st = user.getState()) != null) {
                 if (!st.equals("")) {
-                    attrs.add(LDAPModification.REPLACE,
-                            new LDAPAttribute("userstate", st));
+                    attrs.add(LDAPModification.REPLACE, new LDAPAttribute("userstate", st));
                 } else {
                     try {
                         LDAPModification singleChange = new LDAPModification(
@@ -1159,6 +1252,24 @@ public class UGSubsystem {
                     attr.addValue(profile);
                 }
                 attrs.add(LDAPModification.REPLACE, attr);
+            }
+
+            List<LDAPAttribute> ldapAttrs = user.getAttributes();
+            if (ldapAttrs != null) {
+                for (LDAPAttribute ldapAttr : ldapAttrs) {
+                    String name = ldapAttr.getName();
+                    String[] values = ldapAttr.getStringValueArray();
+
+                    if (values == null
+                            || values.length == 0
+                            || values.length == 1 && "".equals(values[0])) {
+                        // if the value is missing or blank, remove the attribute
+                        attrs.add(LDAPModification.DELETE, new LDAPAttribute(name));
+                    } else {
+                        // otherwise, replace the attribute
+                        attrs.add(LDAPModification.REPLACE, ldapAttr);
+                    }
+                }
             }
 
             /**
@@ -1197,7 +1308,7 @@ public class UGSubsystem {
         } catch (LDAPException e) {
             throw LDAPExceptionConverter.toPKIException(e);
 
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             throw new EUsrGrpException("Unable to modify user: " + e.getMessage(), e);
 
         } finally {
@@ -1206,11 +1317,12 @@ public class UGSubsystem {
         }
     }
 
-    protected Enumeration<Group> buildGroups(LDAPSearchResults res) throws EUsrGrpException {
+    protected Enumeration<Group> buildGroups(LDAPSearchResults res)
+            throws LDAPException, EUsrGrpException {
         Vector<Group> v = new Vector<>();
 
         while (res.hasMoreElements()) {
-            LDAPEntry entry = (LDAPEntry) res.nextElement();
+            LDAPEntry entry = res.next();
 
             v.addElement(buildGroup(entry));
         }
@@ -1247,7 +1359,7 @@ public class UGSubsystem {
             logger.error("Unable to find groups: " + e, e);
             return null;
 
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             logger.error("Unable to find groups: " + e, e);
             return null;
 
@@ -1302,7 +1414,7 @@ public class UGSubsystem {
         } catch (LDAPException e) {
             logger.warn("Unable to list groups: " + e.getMessage(), e);
 
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             logger.warn("Unable to list groups: " + e.getMessage(), e);
 
         } finally {
@@ -1351,7 +1463,7 @@ public class UGSubsystem {
         } catch (LDAPException e) {
             logger.warn("Unable to find groups by user: " + e.getMessage(), e);
 
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             logger.warn("Unable to find groups by user: " + e.getMessage(), e);
 
         } finally {
@@ -1575,7 +1687,7 @@ public class UGSubsystem {
             // that the filter matched, and so the user correctly
             // authenticated.
             if (res.hasMoreElements()) {
-                res.nextElement(); // consume the entry
+                res.next(); // consume the entry
                 founduser = true;
             }
             logger.trace("authorization result: " + founduser);
@@ -1587,7 +1699,7 @@ public class UGSubsystem {
             }
             logger.warn("UGSubsystem: authorization exception: " + errMsg);
 
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             String errMsg =
                     "isMemberOfLdapGroup: Could not get connection to internaldb. Error " + e;
             logger.warn("UGSubsystem: authorization exception: " + errMsg);
@@ -1654,7 +1766,7 @@ public class UGSubsystem {
         } catch (LDAPException e) {
             throw LDAPExceptionConverter.toPKIException(e);
 
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             throw new EUsrGrpException("Unable to add group: " + e.getMessage(), e);
 
         } finally {
@@ -1682,7 +1794,7 @@ public class UGSubsystem {
         } catch (LDAPException e) {
             throw LDAPExceptionConverter.toPKIException(e);
 
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             throw new EUsrGrpException("Unable to remove group: " + e.getMessage(), e);
 
         } finally {
@@ -1742,7 +1854,7 @@ public class UGSubsystem {
         } catch (LDAPException e) {
             throw LDAPExceptionConverter.toPKIException(e);
 
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             throw new EUsrGrpException("Unable to modify group: " + e.getMessage(), e);
 
         } finally {
@@ -1788,12 +1900,12 @@ public class UGSubsystem {
                     LDAPv3.SCOPE_SUB, "(uid=" + LDAPUtil.escapeFilter(u) + ")", null, false);
 
             if (res.hasMoreElements()) {
-                LDAPEntry entry = (LDAPEntry) res.nextElement();
+                LDAPEntry entry = res.next();
 
                 return entry.getDN();
             }
 
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             logger.warn("Unable to convert UID to DN: " + e.getMessage(), e);
 
         } finally {
@@ -1869,17 +1981,16 @@ public class UGSubsystem {
         return "ou=Groups," + mBaseDN;
     }
 
-    protected LDAPConnection getConn() throws ELdapException {
+    protected LDAPConnection getConn() throws DBException {
         if (mLdapConnFactory != null) {
             LDAPConnection conn = mLdapConnFactory.getConn();
             if (conn == null) {
-                throw new ELdapException("No Ldap Connection Available");
-            } else {
-                return conn;
+                throw new DBException("No Ldap Connection Available");
             }
+            return conn;
         }
 
-        throw new ELdapException("Ldap Connection Factory is Unavailable");
+        throw new DBException("Ldap Connection Factory is Unavailable");
     }
 
     protected void returnConn(LDAPConnection conn) {

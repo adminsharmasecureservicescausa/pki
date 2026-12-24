@@ -5,25 +5,34 @@
 //
 package org.dogtagpki.server.cli;
 
+import java.io.BufferedReader;
+import java.io.FileReader;
+import java.util.ArrayList;
+import java.util.List;
+
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
 import org.dogtagpki.cli.CLI;
+import org.dogtagpki.cli.CLIException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.netscape.certsrv.user.UserCollection;
+import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.apps.EngineConfig;
 import com.netscape.cmscore.ldapconn.LDAPConfig;
 import com.netscape.cmscore.ldapconn.PKISocketConfig;
 import com.netscape.cmscore.usrgrp.UGSubsystem;
 import com.netscape.cmscore.usrgrp.UGSubsystemConfig;
-import com.netscape.cmsutil.password.IPasswordStore;
+import com.netscape.cmscore.usrgrp.User;
+import com.netscape.cmsutil.password.PasswordStore;
 import com.netscape.cmsutil.password.PasswordStoreConfig;
+
+import netscape.ldap.LDAPAttribute;
 
 /**
  * @author Endi S. Dewata
  */
-public class SubsystemUserModifyCLI extends SubsystemCLI {
+public class SubsystemUserModifyCLI extends ServerCommandCLI {
 
     public static Logger logger = LoggerFactory.getLogger(SubsystemUserModifyCLI.class);
 
@@ -34,7 +43,21 @@ public class SubsystemUserModifyCLI extends SubsystemCLI {
     @Override
     public void createOptions() {
 
-        Option option = new Option(null, "add-see-also", true, "Link user to a certificate.");
+        super.createOptions();
+
+        Option option = new Option(null, "password", true, "User password");
+        option.setArgName("password");
+        options.addOption(option);
+
+        option = new Option(null, "password-file", true, "User password file");
+        option.setArgName("password-file");
+        options.addOption(option);
+
+        option = new Option(null, "attr", true, "Update attribute.");
+        option.setArgName("name=value");
+        options.addOption(option);
+
+        option = new Option(null, "add-see-also", true, "Link user to a certificate.");
         option.setArgName("subject DN");
         options.addOption(option);
 
@@ -61,22 +84,55 @@ public class SubsystemUserModifyCLI extends SubsystemCLI {
 
         UGSubsystemConfig ugConfig = cs.getUGSubsystemConfig();
         LDAPConfig ldapConfig = ugConfig.getLDAPConfig();
-        ldapConfig.putInteger("minConns", 1);
+        ldapConfig.setMinConnections(0);
 
         PKISocketConfig socketConfig = cs.getSocketConfig();
 
         PasswordStoreConfig psc = cs.getPasswordStoreConfig();
-        IPasswordStore passwordStore = IPasswordStore.create(psc);
+        PasswordStore passwordStore = CMS.createPasswordStore(psc);
 
         UGSubsystem ugSubsystem = new UGSubsystem();
+
+        String password = cmd.getOptionValue("password");
+        String passwordFile = cmd.getOptionValue("password-file");
+
+        if (passwordFile != null) {
+            try (BufferedReader br = new BufferedReader(new FileReader(passwordFile))) {
+                password = br.readLine();
+            }
+        }
+
+        String[] attrNameValuePairs = cmd.getOptionValues("attr");
 
         String addSeeAlso = cmd.getOptionValue("add-see-also");
         String delSeeAlso = cmd.getOptionValue("del-see-also");
 
-        UserCollection response = new UserCollection();
-
         try {
             ugSubsystem.init(ldapConfig, socketConfig, passwordStore);
+            User user = ugSubsystem.getUser(userID);
+
+            if (user == null) {
+                throw new CLIException("User not found: " + userID);
+            }
+
+            if (password != null) {
+                user.setPassword(password);
+            }
+
+            if (attrNameValuePairs != null) {
+                // store attributes to be changed in the user object
+                List<LDAPAttribute> ldapAttrs = new ArrayList<>();
+                for (String attrValuePair : attrNameValuePairs) {
+                    String[] parts = attrValuePair.split("=", 2);
+                    LDAPAttribute ldapAttr = new LDAPAttribute(parts[0], parts[1]);
+                    ldapAttrs.add(ldapAttr);
+                }
+                user.setAttributes(ldapAttrs);
+            }
+
+            if (password != null || attrNameValuePairs != null) {
+                ugSubsystem.modifyUser(user);
+            }
 
             if (addSeeAlso != null) {
                 ugSubsystem.addSeeAlso(userID, addSeeAlso);

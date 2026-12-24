@@ -41,13 +41,12 @@ import com.netscape.certsrv.template.ArgList;
 import com.netscape.certsrv.template.ArgSet;
 import com.netscape.certsrv.template.ArgString;
 import com.netscape.certsrv.template.IArgValue;
-import com.netscape.certsrv.util.IStatsSubsystem;
 import com.netscape.cms.servlet.base.CMSServlet;
 import com.netscape.cms.servlet.base.UserInfo;
 import com.netscape.cms.servlet.common.CMSRequest;
 import com.netscape.cms.servlet.common.CMSTemplate;
-import com.netscape.cms.servlet.common.ServletUtils;
 import com.netscape.cmscore.authorization.AuthzSubsystem;
+import com.netscape.cmscore.util.StatsSubsystem;
 
 /**
  * This servlet is the base class of all profile servlets.
@@ -136,10 +135,7 @@ public class ProfileServlet extends CMSServlet {
     private static final String PROP_PROFILE_SUB_ID = "profileSubId";
     private static final String PROP_ID = "ID";
     public final static String PROP_RESOURCEID = "resourceID";
-    public final static String AUTHZ_SRC_LDAP = "ldap";
-    public final static String AUTHZ_SRC_TYPE = "sourceType";
 
-    public final static String AUTHZ_SRC_XML = "web.xml";
     public final static String PROP_AUTHZ_MGR = "AuthzMgr";
     public final static String PROP_ACL = "ACLinfo";
     public final static String AUTHZ_MGR_BASIC = "BasicAclAuthz";
@@ -189,10 +185,10 @@ public class ProfileServlet extends CMSServlet {
         mId = sc.getInitParameter(PROP_ID);
 
         try {
-            mAclMethod = ServletUtils.initializeAuthz(sc, mAuthz, mId);
-        } catch (ServletException e) {
+            mAclMethod = initializeAuthz(sc, mAuthz, mId);
+        } catch (EBaseException e) {
             logger.error("ProfileServlet: " + e.getMessage(), e);
-            throw e;
+            throw new ServletException("Failed to init authz info from xml config file: " + e.getMessage(), e);
         }
     }
 
@@ -260,7 +256,7 @@ public class ProfileServlet extends CMSServlet {
         }
 
         CAEngine engine = CAEngine.getInstance();
-        IStatsSubsystem statsSub = (IStatsSubsystem) engine.getSubsystem(IStatsSubsystem.ID);
+        StatsSubsystem statsSub = (StatsSubsystem) engine.getSubsystem(StatsSubsystem.ID);
         if (statsSub != null) {
             statsSub.startTiming("output_template");
         }
@@ -385,7 +381,7 @@ public class ProfileServlet extends CMSServlet {
 
     public void startTiming(String event) {
         CAEngine engine = CAEngine.getInstance();
-        IStatsSubsystem statsSub = (IStatsSubsystem) engine.getSubsystem(IStatsSubsystem.ID);
+        StatsSubsystem statsSub = (StatsSubsystem) engine.getSubsystem(StatsSubsystem.ID);
         if (statsSub != null) {
             statsSub.startTiming(event, true);
         }
@@ -394,7 +390,7 @@ public class ProfileServlet extends CMSServlet {
 
     public void endTiming(String event) {
         CAEngine engine = CAEngine.getInstance();
-        IStatsSubsystem statsSub = (IStatsSubsystem) engine.getSubsystem(IStatsSubsystem.ID);
+        StatsSubsystem statsSub = (StatsSubsystem) engine.getSubsystem(StatsSubsystem.ID);
         if (statsSub != null) {
             statsSub.endTiming(event);
         }

@@ -27,8 +27,9 @@ import javax.servlet.ServletOutputStream;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
+import org.dogtagpki.server.kra.KRAEngine;
+
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
 import com.netscape.cms.servlet.base.CMSServlet;
 import com.netscape.cms.servlet.common.CMSRequest;
 import com.netscape.cms.servlet.common.CMSTemplate;
@@ -82,9 +83,10 @@ public class ConfirmRecoverBySerial extends CMSServlet {
     @Override
     public void init(ServletConfig sc) throws ServletException {
         super.init(sc);
-        mFormPath = "/" + mAuthority.getId() + "/" + TPL_FILE;
-        mRecoveryService = (KeyRecoveryAuthority) mAuthority;
-        mKeyDB = ((KeyRecoveryAuthority) mAuthority).getKeyRepository();
+        mFormPath = "/kra/" + TPL_FILE;
+        KRAEngine engine = KRAEngine.getInstance();
+        mRecoveryService = engine.getKRA();
+        mKeyDB = engine.getKeyRepository();
 
         mTemplates.remove(CMSRequest.SUCCESS);
     }
@@ -162,7 +164,7 @@ public class ConfirmRecoverBySerial extends CMSServlet {
     /**
      * Requests for a list of agent passwords.
      */
-    private void process(IArgBlock header, BigInteger seq,
+    private void process(ArgBlock header, BigInteger seq,
             HttpServletRequest req, Locale locale) {
         try {
             header.addBigIntegerValue(OUT_SERIALNO, seq, 10);

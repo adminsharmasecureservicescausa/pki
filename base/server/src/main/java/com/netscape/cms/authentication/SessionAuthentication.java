@@ -22,15 +22,16 @@ import java.util.Collections;
 import java.util.Enumeration;
 import java.util.Locale;
 
+import org.dogtagpki.server.authentication.AuthManager;
 import org.dogtagpki.server.authentication.AuthManagerConfig;
 import org.dogtagpki.server.authentication.AuthToken;
+import org.dogtagpki.server.authentication.AuthenticationConfig;
 
 import com.netscape.certsrv.authentication.AuthCredentials;
 import com.netscape.certsrv.authentication.EMissingCredential;
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.SessionContext;
 import com.netscape.certsrv.property.IDescriptor;
-import com.netscape.cms.profile.ProfileAuthenticator;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.request.Request;
@@ -42,38 +43,20 @@ import com.netscape.cmscore.request.Request;
  * session it will unconditionally approve the request
  * (subject to constraints, etc).
  */
-public class SessionAuthentication
-        implements ProfileAuthenticator {
-
-    private String instName = null;
-    private String implName = null;
-    private AuthManagerConfig config;
+public class SessionAuthentication extends AuthManager {
 
     public SessionAuthentication() {
     }
 
     @Override
-    public void init(String instName, String implName, AuthManagerConfig config)
+    public void init(
+            AuthenticationConfig authenticationConfig,
+            String instName, String implName, AuthManagerConfig config)
             throws EBaseException {
-        this.instName = instName;
-        this.implName = implName;
-        this.config = config;
-    }
-
-    /**
-     * Gets the name of this authentication manager.
-     */
-    @Override
-    public String getName() {
-        return instName;
-    }
-
-    /**
-     * Gets the plugin name of authentication manager.
-     */
-    @Override
-    public String getImplName() {
-        return implName;
+        this.authenticationConfig = authenticationConfig;
+        this.mName = instName;
+        this.mImplName = implName;
+        this.mConfig = config;
     }
 
     @Override
@@ -109,27 +92,11 @@ public class SessionAuthentication
         return requiredCreds;
     }
 
-    @Override
-    public String[] getConfigParams() {
-        return null;
-    }
-
     /**
      * prepare this authentication manager for shutdown.
      */
     @Override
     public void shutdown() {
-    }
-
-    /**
-     * gets the configuretion substore used by this authentication
-     * manager
-     *
-     * @return configuration store
-     */
-    @Override
-    public AuthManagerConfig getConfigStore() {
-        return config;
     }
 
     // Profile-related methods

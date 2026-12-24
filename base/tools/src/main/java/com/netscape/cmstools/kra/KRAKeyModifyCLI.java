@@ -20,14 +20,15 @@ package com.netscape.cmstools.kra;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
-import org.dogtagpki.cli.CommandCLI;
 
+import com.netscape.certsrv.client.PKIClient;
 import com.netscape.certsrv.dbs.keydb.KeyId;
 import com.netscape.certsrv.key.KeyClient;
 import com.netscape.certsrv.key.KeyInfo;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
-public class KRAKeyModifyCLI extends CommandCLI {
+public class KRAKeyModifyCLI extends SubsystemCommandCLI {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(KRAKeyModifyCLI.class);
 
@@ -45,7 +46,10 @@ public class KRAKeyModifyCLI extends CommandCLI {
 
     @Override
     public void createOptions() {
-        Option option = new Option(null, "status", true, "Status of the key.\nValid values: active, inactive");
+
+        super.createOptions();
+
+        Option option = new Option(null, "status", true, "Key status: active, inactive");
         option.setArgName("status");
         options.addOption(option);
     }
@@ -70,10 +74,11 @@ public class KRAKeyModifyCLI extends CommandCLI {
         MainCLI mainCLI = (MainCLI) getRoot();
         mainCLI.init();
 
-        KeyClient keyClient = keyCLI.getKeyClient();
+        PKIClient client = getPKIClient();
+        KeyClient keyClient = keyCLI.getKeyClient(client);
         keyClient.modifyKeyStatus(keyId, status);
 
         KeyInfo keyInfo = keyClient.getKeyInfo(keyId);
-        KRAKeyCLI.printKeyInfo(keyInfo);
+        KRAKeyCLI.printKeyInfo(keyInfo, false);
     }
 }

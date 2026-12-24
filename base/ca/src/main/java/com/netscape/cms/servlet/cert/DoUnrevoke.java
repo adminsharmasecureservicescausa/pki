@@ -26,6 +26,8 @@ import java.util.Vector;
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
 import javax.servlet.ServletOutputStream;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
@@ -38,7 +40,6 @@ import com.netscape.ca.CRLIssuingPoint;
 import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.authorization.EAuthzAccessDenied;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
 import com.netscape.certsrv.dbs.certdb.CertId;
 import com.netscape.certsrv.logging.AuditFormat;
 import com.netscape.certsrv.logging.ILogger;
@@ -57,9 +58,21 @@ import com.netscape.cmscore.request.Request;
 /**
  * 'Unrevoke' a certificate. (For certificates that are on-hold only,
  * take them off-hold)
- *
- * @version $Revision$, $Date$
  */
+@WebServlet(
+        name = "caDoUnrevoke",
+        urlPatterns = "/agent/ca/doUnrevoke",
+        initParams = {
+                @WebInitParam(name="GetClientCert", value="true"),
+                @WebInitParam(name="AuthzMgr",      value="BasicAclAuthz"),
+                @WebInitParam(name="authority",     value="ca"),
+                @WebInitParam(name="templatePath",  value="/agent/ca/unrevocationResult.template"),
+                @WebInitParam(name="interface",     value="agent"),
+                @WebInitParam(name="ID",            value="caDoUnrevoke"),
+                @WebInitParam(name="AuthMgr",       value="certUserDBAuthMgr"),
+                @WebInitParam(name="resourceID",    value="certServer.ca.certificate")
+        }
+)
 public class DoUnrevoke extends CMSServlet {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(DoUnrevoke.class);
@@ -88,11 +101,9 @@ public class DoUnrevoke extends CMSServlet {
 
         CAEngine engine = CAEngine.getInstance();
 
-        mFormPath = "/" + mAuthority.getId() + "/" + TPL_FILE;
+        mFormPath = "/ca/" + TPL_FILE;
 
-        if (mAuthority instanceof CertificateAuthority) {
-            mCertDB = engine.getCertificateRepository();
-        }
+        mCertDB = engine.getCertificateRepository();
         mPublisherProcessor = engine.getPublisherProcessor();
 
         mTemplates.remove(CMSRequest.SUCCESS);
@@ -228,7 +239,7 @@ public class DoUnrevoke extends CMSServlet {
      * @param initiative string containing the audit format
      * @exception EBaseException an error has occurred
      */
-    private void process(CMSTemplateParams argSet, IArgBlock header,
+    private void process(CMSTemplateParams argSet, ArgBlock header,
             BigInteger[] serialNumbers,
             HttpServletRequest req,
             HttpServletResponse resp,
@@ -239,6 +250,8 @@ public class DoUnrevoke extends CMSServlet {
 
         RevocationProcessor processor = new RevocationProcessor(
                 servletConfig.getServletName(), getLocale(req));
+        processor.setCMSEngine(engine);
+        processor.init();
 
         processor.setInitiative(initiative);
         processor.setSerialNumber(auditSerialNumber(serialNumbers[0].toString()));
@@ -246,9 +259,7 @@ public class DoUnrevoke extends CMSServlet {
         processor.setRevocationReason(RevocationReason.CERTIFICATE_HOLD);
         processor.setRequestType(RevocationProcessor.OFF_HOLD);
 
-        if (mAuthority instanceof CertificateAuthority) {
-            processor.setAuthority((CertificateAuthority) mAuthority);
-        }
+        processor.setAuthority(engine.getCA());
 
         try {
             StringBuilder snList = new StringBuilder();
@@ -467,10 +478,6 @@ public class DoUnrevoke extends CMSServlet {
      * @return id string containing the signed audit log message RequesterID
      */
     private CertId auditSerialNumber(String eeSerialNumber) {
-        if (eeSerialNumber != null) {
-            return new CertId(eeSerialNumber.trim());
-        } else {
-            return null;
-        }
+        return eeSerialNumber == null ? null : new CertId(eeSerialNumber.trim());
     }
 }

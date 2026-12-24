@@ -19,15 +19,17 @@
 package com.netscape.cmstools.tps.profile;
 
 import org.apache.commons.cli.CommandLine;
-import org.dogtagpki.cli.CommandCLI;
 
+import com.netscape.certsrv.client.PKIClient;
+import com.netscape.certsrv.client.SubsystemClient;
 import com.netscape.certsrv.tps.profile.ProfileMappingClient;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
 /**
  * @author Endi S. Dewata
  */
-public class ProfileMappingRemoveCLI extends CommandCLI {
+public class ProfileMappingRemoveCLI extends SubsystemCommandCLI {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(ProfileMappingRemoveCLI.class);
 
@@ -54,7 +56,12 @@ public class ProfileMappingRemoveCLI extends CommandCLI {
 
         String profileMappingID = cmdArgs[0];
 
-        ProfileMappingClient profileMappingClient = profileMappingCLI.getProfileMappingClient();
+        MainCLI mainCLI = (MainCLI) getRoot();
+        mainCLI.init();
+
+        PKIClient client = getPKIClient();
+        SubsystemClient subsystemClient = getSubsystemClient(client);
+        ProfileMappingClient profileMappingClient = new ProfileMappingClient(subsystemClient);
         profileMappingClient.removeProfileMapping(profileMappingID);
 
         MainCLI.printMessage("Deleted profile mapping \"" + profileMappingID + "\"");

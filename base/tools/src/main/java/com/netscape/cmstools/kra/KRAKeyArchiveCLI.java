@@ -7,16 +7,17 @@ import java.nio.file.Paths;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
-import org.dogtagpki.cli.CommandCLI;
 import org.mozilla.jss.netscape.security.util.Utils;
 
+import com.netscape.certsrv.client.PKIClient;
 import com.netscape.certsrv.key.KeyArchivalRequest;
 import com.netscape.certsrv.key.KeyClient;
 import com.netscape.certsrv.key.KeyRequestResponse;
 import com.netscape.certsrv.util.JSONSerializer;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
-public class KRAKeyArchiveCLI extends CommandCLI {
+public class KRAKeyArchiveCLI extends SubsystemCommandCLI {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(KRAKeyArchiveCLI.class);
 
@@ -34,6 +35,9 @@ public class KRAKeyArchiveCLI extends CommandCLI {
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
+
         Option option = new Option(null, "clientKeyID", true, "Unique client key identifier.");
         option.setArgName("Client Key Identifier");
         options.addOption(option);
@@ -66,6 +70,9 @@ public class KRAKeyArchiveCLI extends CommandCLI {
         option = new Option(null, "output-format", true, "Output format: none (default), json");
         option.setArgName("format");
         options.addOption(option);
+
+        option = new Option(null, "oaep", false, "Use OAEP key wrap algorithm.");
+        options.addOption(option);
     }
 
     @Override
@@ -85,13 +92,16 @@ public class KRAKeyArchiveCLI extends CommandCLI {
         String requestFile = cmd.getOptionValue("input");
         String transportNickname = cmd.getOptionValue("transport");
         String outputFormat = cmd.getOptionValue("output-format", "none");
+        boolean useOAEP = cmd.hasOption("oaep");
 
         MainCLI mainCLI = (MainCLI) getRoot();
         mainCLI.init();
 
-        KeyRequestResponse response = null;
-        KeyClient keyClient = keyCLI.getKeyClient(transportNickname);
+        PKIClient client = getPKIClient();
+        KeyClient keyClient = keyCLI.getKeyClient(client, transportNickname);
+        keyClient.setUseOAEP(useOAEP);
 
+        KeyRequestResponse response = null;
         if (inputDataFile != null) {
             // archiving a binary data
 

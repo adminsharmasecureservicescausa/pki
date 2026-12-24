@@ -23,6 +23,7 @@ import java.util.Vector;
 
 import org.dogtagpki.server.authentication.AuthManagerConfig;
 import org.dogtagpki.server.authentication.AuthToken;
+import org.dogtagpki.server.authentication.AuthenticationConfig;
 
 import com.netscape.certsrv.authentication.AuthCredentials;
 import com.netscape.certsrv.authentication.EAuthInternalError;
@@ -31,15 +32,14 @@ import com.netscape.certsrv.authentication.EInvalidCredentials;
 import com.netscape.certsrv.authentication.EMissingCredential;
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.EPropertyNotFound;
-import com.netscape.certsrv.base.IArgBlock;
 import com.netscape.certsrv.base.IExtendedPluginInfo;
-import com.netscape.certsrv.ldap.ELdapException;
+import com.netscape.certsrv.dbs.DBException;
+import com.netscape.certsrv.profile.EProfileException;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.apps.CMSEngine;
-import com.netscape.cmscore.apps.EngineConfig;
+import com.netscape.cmscore.base.ArgBlock;
+import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.ldapconn.LDAPAuthenticationConfig;
 import com.netscape.cmscore.ldapconn.LdapBoundConnFactory;
-import com.netscape.cmscore.ldapconn.PKISocketConfig;
 
 import netscape.ldap.LDAPAttribute;
 import netscape.ldap.LDAPAttributeSet;
@@ -72,12 +72,10 @@ public class PortalEnroll extends DirBasedAuthentication {
     protected static final String PROP_OBJECTCLASS = "objectclass";
 
     /* required credentials to authenticate. uid and pwd are strings. */
-    public static final String CRED_UID = "uid";
-    public static final String CRED_PWD = "userPassword";
-    protected static String[] mRequiredCreds = { CRED_UID, CRED_PWD };
+    protected static String[] mRequiredCreds = { CRED_UID, CRED_USER_PASSWORD };
 
     /* ldap configuration sub-store */
-    private IArgBlock argblk = null;
+    private ArgBlock argblk;
     private String mObjectClass = null;
     private String mBindDN = null;
     private String mBaseDN = null;
@@ -135,12 +133,11 @@ public class PortalEnroll extends DirBasedAuthentication {
      * @exception EBaseException If an error occurs during initialization.
      */
     @Override
-    public void init(String name, String implName, AuthManagerConfig config)
+    public void init(
+            AuthenticationConfig authenticationConfig,
+            String name, String implName, AuthManagerConfig config)
             throws EBaseException {
-        super.init(name, implName, config);
-
-        CMSEngine engine = CMS.getCMSEngine();
-        EngineConfig cs = engine.getConfig();
+        super.init(authenticationConfig, name, implName, config);
 
         /* Get Bind DN for directory server */
         LDAPAuthenticationConfig authConfig = mLdapConfig.getAuthenticationConfig();
@@ -158,15 +155,16 @@ public class PortalEnroll extends DirBasedAuthentication {
         if (mObjectClass == null || mObjectClass.length() == 0)
             throw new EPropertyNotFound(CMS.getUserMessage("CMS_BASE_GET_PROPERTY_FAILED", "objectclass"));
 
-        PKISocketConfig socketConfig = cs.getSocketConfig();
-
         /* Get connect parameter */
-        mLdapFactory = new LdapBoundConnFactory("PortalEnroll");
-        mLdapFactory.init(socketConfig, mLdapConfig, engine.getPasswordStore());
+        mLdapFactory = engine.createLdapBoundConnFactory("PortalEnroll", mLdapConfig);
 
         mLdapConn = mLdapFactory.getConn();
 
         logger.info("PortalEnroll: " + CMS.getLogMessage("CMS_AUTH_PORTAL_INIT"));
+    }
+
+    @Override
+    public void init(ConfigStore config) throws EProfileException {
     }
 
     /**
@@ -197,9 +195,9 @@ public class PortalEnroll extends DirBasedAuthentication {
             }
 
             // get the password.
-            pwd = (String) authCreds.get(CRED_PWD);
+            pwd = (String) authCreds.get(CRED_USER_PASSWORD);
             if (pwd == null) {
-                throw new EMissingCredential(CMS.getUserMessage("CMS_AUTHENTICATION_NULL_CREDENTIAL", CRED_PWD));
+                throw new EMissingCredential(CMS.getUserMessage("CMS_AUTHENTICATION_NULL_CREDENTIAL", CRED_USER_PASSWORD));
             }
             if (pwd.equals("")) {
                 // anonymous binding not allowed
@@ -211,16 +209,15 @@ public class PortalEnroll extends DirBasedAuthentication {
                     LDAPv3.SCOPE_SUB, "(uid=" + uid + ")", null, false);
 
             if (res.hasMoreElements()) {
-                res.nextElement(); // consume the entry
+                res.next(); // consume the entry
 
                 throw new EAuthUserError(CMS.getUserMessage("CMS_AUTHENTICATION_INVALID_ATTRIBUTE_VALUE",
                         "UID already exists."));
-            } else {
-                dn = regist(token, uid);
-                if (dn == null)
-                    throw new EAuthUserError(CMS.getUserMessage("CMS_AUTHENTICATION_INVALID_ATTRIBUTE_VALUE",
-                            "Could not add user " + uid + "."));
             }
+            dn = regist(token, uid);
+            if (dn == null)
+                throw new EAuthUserError(CMS.getUserMessage("CMS_AUTHENTICATION_INVALID_ATTRIBUTE_VALUE",
+                        "Could not add user " + uid + "."));
 
             // bind as user dn and pwd - authenticates user with pwd.
             conn.authenticate(dn, pwd);
@@ -246,12 +243,12 @@ public class PortalEnroll extends DirBasedAuthentication {
 
             case LDAPException.SERVER_DOWN:
                 logger.error("PortalEnroll: " + CMS.getLogMessage("LDAP_SERVER_DOWN"));
-                throw new ELdapException(
+                throw new DBException(
                         CMS.getUserMessage("CMS_LDAP_SERVER_UNAVAILABLE", conn.getHost(), "" + conn.getPort()));
 
             default:
                 logger.error("PortalEnroll: " + CMS.getLogMessage("LDAP_ERROR", e.getMessage()));
-                throw new ELdapException(
+                throw new DBException(
                         CMS.getUserMessage("CMS_LDAP_OTHER_LDAP_EXCEPTION",
                                 e.errorCodeToString()));
             }

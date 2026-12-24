@@ -23,7 +23,6 @@ import java.io.FileOutputStream;
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
 import org.dogtagpki.ca.CASystemCertClient;
-import org.dogtagpki.cli.CommandCLI;
 import org.mozilla.jss.netscape.security.pkcs.PKCS7;
 import org.mozilla.jss.netscape.security.util.Cert;
 import org.mozilla.jss.netscape.security.util.Utils;
@@ -31,11 +30,12 @@ import org.mozilla.jss.netscape.security.util.Utils;
 import com.netscape.certsrv.cert.CertData;
 import com.netscape.certsrv.client.PKIClient;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
 /**
  * @author Endi S. Dewata
  */
-public class CACertSigningExportCLI extends CommandCLI {
+public class CACertSigningExportCLI extends SubsystemCommandCLI {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CACertSigningExportCLI.class);
 
@@ -53,6 +53,9 @@ public class CACertSigningExportCLI extends CommandCLI {
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
+
         Option option = new Option(null, "output-format", true, "Output format: PEM (default), DER");
         option.setArgName("format");
         options.addOption(option);
@@ -70,7 +73,7 @@ public class CACertSigningExportCLI extends CommandCLI {
         MainCLI mainCLI = (MainCLI) getRoot();
         mainCLI.init();
 
-        PKIClient client = getClient();
+        PKIClient client = getPKIClient();
         CASystemCertClient certClient = new CASystemCertClient(client, "ca");
         CertData certData = certClient.getSigningCert();
 

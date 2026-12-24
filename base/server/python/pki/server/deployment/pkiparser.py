@@ -19,19 +19,15 @@
 #
 
 # System Imports
-from __future__ import absolute_import
-from __future__ import print_function
 import argparse
 import getpass
 import json
-import ldap
 import logging
 import os
 import string
 
-from six.moves import input  # pylint: disable=W0622,F0401
-from six.moves import configparser  # pylint: disable=F0401
-from six.moves.urllib.parse import urlparse  # pylint: disable=F0401,E0611
+import configparser
+from urllib.parse import urlparse  # pylint: disable=F0401,E0611
 
 
 # PKI Imports
@@ -54,104 +50,228 @@ class PKIConfigParser:
 
     # Deprecated param can be defined with the following tuple:
     #
-    #   (sections, param, new_section, new_param)
+    #   (sections, param, new_section, new_param, info)
     #
     # The 'sections' is a list of sections to check for the deprecated param. None
     # means the following sections will be checked: DEFAULT, Tomcat, and <subsystem>.
     # The 'param' is the deprecated param name.
     # The 'new_section' is the proper section of the new param. None means unchanged.
     # The 'new_param' is the new param name.
+    # The 'info' is an additional info for the deprecation.
 
     DEPRECATED_DEFAULT_PARAMS = [
         (None, 'pki_admin_keysize',
-         None, 'pki_admin_key_size'),
+         None, 'pki_admin_key_size',
+         None),
         (None, 'pki_external_ca_cert_path',
-         None, 'pki_ca_signing_cert_path'),
+         None, 'pki_ca_signing_cert_path',
+         None),
         (None, 'pki_external_ca_cert_chain_path',
-         None, 'pki_cert_chain_path'),
+         None, 'pki_cert_chain_path',
+         None),
         (None, 'pki_external_ca_cert_chain_nickname',
-         None, 'pki_cert_chain_nickname'),
+         None, 'pki_cert_chain_nickname',
+         None),
         (None, 'pki_ssl_server_key_algorithm',
-         None, 'pki_sslserver_key_algorithm'),
+         None, 'pki_sslserver_key_algorithm',
+         None),
         (None, 'pki_ssl_server_key_size',
-         None, 'pki_sslserver_key_size'),
+         None, 'pki_sslserver_key_size',
+         None),
         (None, 'pki_ssl_server_key_type',
-         None, 'pki_sslserver_key_type'),
+         None, 'pki_sslserver_key_type',
+         None),
         (None, 'pki_ssl_server_nickname',
-         None, 'pki_sslserver_nickname'),
+         None, 'pki_sslserver_nickname',
+         None),
         (None, 'pki_ssl_server_subject_dn',
-         None, 'pki_sslserver_subject_dn'),
+         None, 'pki_sslserver_subject_dn',
+         None),
         (None, 'pki_ssl_server_token',
-         None, 'pki_sslserver_token'),
+         None, 'pki_sslserver_token',
+         None),
         (None, 'pki_database_path',
-         None, 'pki_server_database_path'),
+         None, None,
+         'This parameter can be safely removed.'),
+        (None, 'pki_server_database_path',
+         None, None,
+         'This parameter can be safely removed.'),
         (None, 'pki_pin',
-         None, 'pki_server_database_password'),
+         None, 'pki_server_database_password',
+         None),
         (None, 'pki_ajp_host',
-         None, 'pki_ajp_host_ipv4'),
+         None, 'pki_ajp_host_ipv4',
+         None),
         (None, 'pki_restart_configured_instance',
-         None, None),
+         None, None,
+         'This parameter can be safely removed.'),
+        (None, 'pki_existing',
+         None, None,
+         'This parameter can be safely removed.'),
+        (None, 'pki_clone_reindex_data',
+         None, None,
+         'This parameter can be safely removed.'),
     ]
 
     DEPRECATED_CA_PARAMS = [
         (['CA'], 'pki_external_csr_path',
-         None, 'pki_ca_signing_csr_path')
+         None, 'pki_ca_signing_csr_path',
+         None),
+        (['CA'], 'pki_ds_hostname',
+         None, 'pki_ds_url',
+         None),
+        (['CA'], 'pki_ds_ldap_port',
+         None, 'pki_ds_url',
+         None),
+        (['CA'], 'pki_ds_ldaps_port',
+         None, 'pki_ds_url',
+         None),
+        (['CA'], 'pki_ds_secure_connection',
+         None, 'pki_ds_url',
+         None),
     ]
 
     DEPRECATED_KRA_PARAMS = [
         (['KRA'], 'pki_external_admin_csr_path',
-         None, 'pki_admin_csr_path'),
+         None, 'pki_admin_csr_path',
+         None),
         (['KRA'], 'pki_external_audit_signing_csr_path',
-         None, 'pki_audit_signing_csr_path'),
+         None, 'pki_audit_signing_csr_path',
+         None),
         (['KRA'], 'pki_external_sslserver_csr_path',
-         None, 'pki_sslserver_csr_path'),
+         None, 'pki_sslserver_csr_path',
+         None),
         (['KRA'], 'pki_external_storage_csr_path',
-         None, 'pki_storage_csr_path'),
+         None, 'pki_storage_csr_path',
+         None),
         (['KRA'], 'pki_external_subsystem_csr_path',
-         None, 'pki_subsystem_csr_path'),
+         None, 'pki_subsystem_csr_path',
+         None),
         (['KRA'], 'pki_external_transport_csr_path',
-         None, 'pki_transport_csr_path'),
+         None, 'pki_transport_csr_path',
+         None),
         (['KRA'], 'pki_external_admin_cert_path',
-         None, 'pki_admin_cert_path'),
+         None, 'pki_admin_cert_path',
+         None),
         (['KRA'], 'pki_external_audit_signing_cert_path',
-         None, 'pki_audit_signing_cert_path'),
+         None, 'pki_audit_signing_cert_path',
+         None),
         (['KRA'], 'pki_external_sslserver_cert_path',
-         None, 'pki_sslserver_cert_path'),
+         None, 'pki_sslserver_cert_path',
+         None),
         (['KRA'], 'pki_external_storage_cert_path',
-         None, 'pki_storage_cert_path'),
+         None, 'pki_storage_cert_path',
+         None),
         (['KRA'], 'pki_external_subsystem_cert_path',
-         None, 'pki_subsystem_cert_path'),
+         None, 'pki_subsystem_cert_path',
+         None),
         (['KRA'], 'pki_external_transport_cert_path',
-         None, 'pki_transport_cert_path'),
+         None, 'pki_transport_cert_path',
+         None),
+        (['KRA'], 'pki_ds_hostname',
+         None, 'pki_ds_url',
+         None),
+        (['KRA'], 'pki_ds_ldap_port',
+         None, 'pki_ds_url',
+         None),
+        (['KRA'], 'pki_ds_ldaps_port',
+         None, 'pki_ds_url',
+         None),
+        (['KRA'], 'pki_ds_secure_connection',
+         None, 'pki_ds_url',
+         None),
     ]
 
     DEPRECATED_OCSP_PARAMS = [
         (['OCSP'], 'pki_external_admin_csr_path',
-         None, 'pki_admin_csr_path'),
+         None, 'pki_admin_csr_path',
+         None),
         (['OCSP'], 'pki_external_audit_signing_csr_path',
-         None, 'pki_audit_signing_csr_path'),
+         None, 'pki_audit_signing_csr_path',
+         None),
         (['OCSP'], 'pki_external_signing_csr_path',
-         None, 'pki_ocsp_signing_csr_path'),
+         None, 'pki_ocsp_signing_csr_path',
+         None),
         (['OCSP'], 'pki_external_sslserver_csr_path',
-         None, 'pki_sslserver_csr_path'),
+         None, 'pki_sslserver_csr_path',
+         None),
         (['OCSP'], 'pki_external_subsystem_csr_path',
-         None, 'pki_subsystem_csr_path'),
+         None, 'pki_subsystem_csr_path',
+         None),
         (['OCSP'], 'pki_external_admin_cert_path',
-         None, 'pki_admin_cert_path'),
+         None, 'pki_admin_cert_path',
+         None),
         (['OCSP'], 'pki_external_audit_signing_cert_path',
-         None, 'pki_audit_signing_cert_path'),
+         None, 'pki_audit_signing_cert_path',
+         None),
         (['OCSP'], 'pki_external_signing_cert_path',
-         None, 'pki_ocsp_signing_cert_path'),
+         None, 'pki_ocsp_signing_cert_path',
+         None),
         (['OCSP'], 'pki_external_sslserver_cert_path',
-         None, 'pki_sslserver_cert_path'),
+         None, 'pki_sslserver_cert_path',
+         None),
         (['OCSP'], 'pki_external_subsystem_cert_path',
-         None, 'pki_subsystem_cert_path')
+         None, 'pki_subsystem_cert_path',
+         None),
+        (['OCSP'], 'pki_ds_hostname',
+         None, 'pki_ds_url',
+         None),
+        (['OCSP'], 'pki_ds_ldap_port',
+         None, 'pki_ds_url',
+         None),
+        (['OCSP'], 'pki_ds_ldaps_port',
+         None, 'pki_ds_url',
+         None),
+        (['OCSP'], 'pki_ds_secure_connection',
+         None, 'pki_ds_url',
+         None),
+    ]
+
+    DEPRECATED_TKS_PARAMS = [
+        (['TKS'], 'pki_ds_hostname',
+         None, 'pki_ds_url',
+         None),
+        (['TKS'], 'pki_ds_ldap_port',
+         None, 'pki_ds_url',
+         None),
+        (['TKS'], 'pki_ds_ldaps_port',
+         None, 'pki_ds_url',
+         None),
+        (['TKS'], 'pki_ds_secure_connection',
+         None, 'pki_ds_url',
+         None),
+    ]
+
+    DEPRECATED_TPS_PARAMS = [
+        (['TPS'], 'pki_ds_hostname',
+         None, 'pki_ds_url',
+         None),
+        (['TPS'], 'pki_ds_ldap_port',
+         None, 'pki_ds_url',
+         None),
+        (['TPS'], 'pki_ds_ldaps_port',
+         None, 'pki_ds_url',
+         None),
+        (['TPS'], 'pki_ds_secure_connection',
+         None, 'pki_ds_url',
+         None),
+        (['TPS'], 'pki_authdb_hostname',
+         None, 'pki_authdb_url',
+         None),
+        (['TPS'], 'pki_authdb_port',
+         None, 'pki_authdb_url',
+         None),
+        (['TPS'], 'pki_authdb_secure_conn',
+         None, 'pki_authdb_url',
+         None),
     ]
 
     DEPRECATED_PARAMS = DEPRECATED_DEFAULT_PARAMS + \
         DEPRECATED_CA_PARAMS + \
         DEPRECATED_KRA_PARAMS + \
-        DEPRECATED_OCSP_PARAMS
+        DEPRECATED_OCSP_PARAMS + \
+        DEPRECATED_TKS_PARAMS + \
+        DEPRECATED_TPS_PARAMS
 
     def __init__(self, description, epilog, deployer=None):
         self.deployer = deployer
@@ -176,7 +296,7 @@ class PKIConfigParser:
             nargs=1, choices=config.PKI_SUBSYSTEMS,
             metavar='<subsystem>',
             help='where <subsystem> is '
-            'CA, KRA, OCSP, TKS, or TPS')
+            'CA, KRA, OCSP, TKS, TPS or EST')
         self.optional.add_argument(
             '-h', '--help',
             dest='help', action='help',
@@ -191,11 +311,8 @@ class PKIConfigParser:
             help='Run in debug mode')
 
         self.indent = 0
-        self.authdb_connection = None
 
-        # Master and Slot dictionaries
         self.mdict = deployer.mdict
-        self.slots_dict = deployer.slots
 
     def process_command_line_arguments(self):
 
@@ -212,23 +329,14 @@ class PKIConfigParser:
 
         return args
 
-    def validate(self):
-        # always default that configuration file exists
-        if not os.path.exists(config.default_deployment_cfg) or \
-                not os.path.isfile(config.default_deployment_cfg):
-            logger.error(
-                log.PKI_FILE_MISSING_OR_NOT_A_FILE_1,
-                config.default_deployment_cfg)
-            self.arg_parser.print_help()
-            self.arg_parser.exit(-1)
-
-        if config.user_deployment_cfg:
+    def validate(self, user_deployment_cfg):
+        if user_deployment_cfg:
             # verify user configuration file exists
-            if not os.path.exists(config.user_deployment_cfg) or \
-                    not os.path.isfile(config.user_deployment_cfg):
+            if not os.path.exists(user_deployment_cfg) or \
+                    not os.path.isfile(user_deployment_cfg):
                 logger.error(
                     log.PKI_FILE_MISSING_OR_NOT_A_FILE_1,
-                    config.user_deployment_cfg)
+                    user_deployment_cfg)
                 self.arg_parser.print_help()
                 self.arg_parser.exit(-1)
 
@@ -261,42 +369,32 @@ class PKIConfigParser:
         self.deployer.nss_db_type = self.get_nss_db_type()
         java_home = self._getenv('JAVA_HOME').strip()
 
-        # Check if a instance name is provided before assigning a default
-        # instance_name
-        if pki_instance_name:
-            default_instance_name = pki_instance_name
-        else:
-            default_instance_name = 'pki-tomcat'
-
-        default_http_port = '8080'
-        default_https_port = '8443'
-
         application_version = str(pki.util.Version(
             pki.specification_version()))
 
         charset = string.digits + string.ascii_lowercase + string.ascii_uppercase
-        self.deployer.main_config = configparser.SafeConfigParser({
+        self.deployer.main_config = configparser.ConfigParser({
             'application_version': application_version,
-            'pki_instance_name': default_instance_name,
-            'pki_http_port': default_http_port,
-            'pki_https_port': default_https_port,
             'pki_dns_domainname': self.deployer.dns_domainname,
-            'pki_subsystem': self.deployer.subsystem_name,
-            'pki_subsystem_type': self.deployer.subsystem_name.lower(),
+            'pki_subsystem': self.deployer.subsystem_type,
+            'pki_subsystem_type': self.deployer.subsystem_type.lower(),
             'nss_default_db_type': self.deployer.nss_db_type,
             'java_home': java_home,
             'home_dir': os.path.expanduser("~"),
             'pki_hostname': self.deployer.hostname,
             'pki_random_ajp_secret': pki.generate_password(charset, length=25)})
 
+        if pki_instance_name:
+            self.deployer.main_config.set('DEFAULT', 'pki_instance_name', pki_instance_name)
+
         # Make keys case-sensitive!
         self.deployer.main_config.optionxform = str
 
-        self.deployer.user_config = configparser.SafeConfigParser()
+        self.deployer.user_config = configparser.ConfigParser()
         self.deployer.user_config.optionxform = str
 
-        with open(config.default_deployment_cfg, encoding='utf-8') as f:
-            self.deployer.main_config.readfp(f)
+        with open(config.DEFAULT_DEPLOYMENT_CFG, encoding='utf-8') as f:
+            self.deployer.main_config.read_file(f)
 
         self.deployer.flatten_master_dict()
 
@@ -396,11 +494,11 @@ class PKIConfigParser:
 
         return password
 
-    def read_pki_configuration_file(self):
+    def read_pki_configuration_file(self, user_deployment_cfg):
         """Read configuration file sections into dictionaries"""
         rv = 0
         try:
-            if config.user_deployment_cfg:
+            if user_deployment_cfg:
                 # We don't allow interpolation in password settings, which
                 # means that we need to deal with escaping '%' characters
                 # that might be present.
@@ -421,12 +519,12 @@ class PKIConfigParser:
                     'pki_token_password')
 
                 print('Loading deployment configuration from ' +
-                      config.user_deployment_cfg + '.')
+                      user_deployment_cfg + '.')
 
-                self.validate_user_config(config.user_deployment_cfg)
+                self.validate_user_config(user_deployment_cfg)
 
-                self.deployer.main_config.read([config.user_deployment_cfg])
-                self.deployer.user_config.read([config.user_deployment_cfg])
+                self.deployer.main_config.read([user_deployment_cfg])
+                self.deployer.user_config.read([user_deployment_cfg])
 
                 # Look through each section and see if any password settings
                 # are present.  If so, escape any '%' characters.
@@ -460,7 +558,7 @@ class PKIConfigParser:
                             except configparser.NoOptionError:
                                 continue
         except configparser.ParsingError:
-            logger.exception(log.PKI_UNABLE_TO_PARSE_1, config.user_deployment_cfg)
+            logger.exception(log.PKI_UNABLE_TO_PARSE_1, user_deployment_cfg)
             rv = 1
         return rv
 
@@ -473,13 +571,14 @@ class PKIConfigParser:
 
         # Check all deprecated params.
 
-        for (sections, param, new_section, new_param) in PKIConfigParser.DEPRECATED_PARAMS:
+        for (sections, param, new_section, new_param, info) \
+                in PKIConfigParser.DEPRECATED_PARAMS:
 
             # If list of sections is not defined, check DEFAULT, Tomcat, and <subsystem> sections.
             # Check DEFAULT first because params in DEFAULT will appear in all other sections.
 
             if not sections:
-                sections = ['DEFAULT', 'Tomcat', self.deployer.subsystem_name]
+                sections = ['DEFAULT', 'Tomcat', self.deployer.subsystem_type]
 
             # Find param in the listed sections.
 
@@ -496,50 +595,24 @@ class PKIConfigParser:
 
             # no new section and no replacement param -> display removal warning
             if not new_section and not new_param:
-                logger.warning(
-                    'The \'%s\' in [%s] is no longer used. Remove the parameter.',
-                    param, section)
-                return
+                message = 'The \'{}\' in [{}] is no longer used.'.format(param, section)
 
-            # display deprecation warning
-            message = 'The \'%s\' in [%s] has been deprecated.' % (param, section)
-
-            # If new param is defined in a different section, include it in message.
-
-            if new_section and new_section != section:
-                message = '%s Use \'%s\' in [%s] instead.' % (message, new_param, new_section)
             else:
-                message = '%s Use \'%s\' instead.' % (message, new_param)
+                # display deprecation warning
+                message = 'The \'{}\' in [{}] has been deprecated.'.format(param, section)
+
+                # If new param is defined in a different section, include it in message.
+
+                if new_section and new_section != section:
+                    message = '{} Use \'{}\' in [{}] instead.'.format(message, new_param,
+                                                                      new_section)
+                else:
+                    message = '{} Use \'{}\' instead.'.format(message, new_param)
+
+            if info:
+                message = '{} {}'.format(message, info)
 
             logger.warning(message)
-
-    def authdb_connect(self):
-
-        hostname = self.mdict['pki_authdb_hostname']
-        port = self.mdict['pki_authdb_port']
-
-        if config.str2bool(self.mdict['pki_authdb_secure_conn']):
-            protocol = 'ldaps'
-        else:
-            protocol = 'ldap'
-
-        self.authdb_connection = ldap.initialize(
-            protocol + '://' + hostname + ':' + port)
-        self.authdb_connection.search_s('', ldap.SCOPE_BASE)
-
-    def authdb_base_dn_exists(self):
-        try:
-            results = self.authdb_connection.search_s(
-                self.mdict['pki_authdb_basedn'],
-                ldap.SCOPE_BASE)
-
-            if results is None or len(results) == 0:
-                return False
-
-            return True
-
-        except ldap.NO_SUCH_OBJECT:
-            return False
 
     def get_server_status(self, system_type, system_uri):
         parse = urlparse(self.mdict[system_uri])
@@ -562,18 +635,13 @@ class PKIConfigParser:
         # get cert token
         token = self.mdict.get(name)
 
-        # if not specified, get default token name
-        if not token:
-            token = self.mdict.get('pki_token_name')
-
         # DO NOT normalise the token name here, to avoid re-interpreting
-        # the internal token as the default token.  The token name must
-        # be conveyed to the Java SystemConfigService as-is.
+        # the internal token as the default token.
 
         # update cert token
         self.mdict[name] = token
 
-    def compose_pki_master_dictionary(self):
+    def compose_pki_master_dictionary(self, user_deployment_cfg):
         """
         Create a single master PKI dictionary from the
         sectional dictionaries
@@ -586,9 +654,7 @@ class PKIConfigParser:
             self.mdict['pki_timestamp'] = self.deployer.log_timestamp
             self.mdict['pki_certificate_timestamp'] = self.deployer.certificate_timestamp
             self.mdict['pki_architecture'] = self.deployer.architecture
-            self.mdict['pki_default_deployment_cfg'] = \
-                config.default_deployment_cfg
-            self.mdict['pki_user_deployment_cfg'] = config.user_deployment_cfg
+            self.mdict['pki_user_deployment_cfg'] = user_deployment_cfg
             self.mdict['pki_deployed_instance_name'] = \
                 config.pki_deployed_instance_name
 
@@ -617,212 +683,7 @@ class PKIConfigParser:
                not len(self.mdict['pki_subordinate']):
                 self.mdict['pki_subordinate'] = "false"
 
-            # PKI Target (slot substitution) name/value pairs
-            self.mdict['pki_target_cs_cfg'] = \
-                os.path.join(
-                    self.mdict['pki_subsystem_configuration_path'],
-                    "CS.cfg")
-
-            self.mdict['pki_target_server_xml'] = \
-                os.path.join(
-                    self.mdict['pki_instance_configuration_path'],
-                    "server.xml")
-            self.mdict['pki_target_context_xml'] = \
-                os.path.join(
-                    self.mdict['pki_instance_configuration_path'],
-                    "context.xml")
-            self.mdict['pki_target_tomcat_conf_instance_id'] = \
-                "/etc/sysconfig/" + \
-                self.mdict['pki_instance_name']
-            self.mdict['pki_target_tomcat_conf'] = \
-                os.path.join(
-                    self.mdict['pki_instance_configuration_path'],
-                    "tomcat.conf")
-
-            self.mdict['pki_target_registry_cfg'] = \
-                os.path.join(
-                    self.mdict['pki_subsystem_configuration_path'],
-                    "registry.cfg")
-
-            # subystem-specific slot substitution name/value pairs
-            if self.mdict['pki_subsystem'] == "CA":
-                self.mdict['pki_target_flatfile_txt'] = \
-                    os.path.join(
-                        self.mdict['pki_subsystem_configuration_path'],
-                        "flatfile.txt")
-                self.mdict['pki_target_proxy_conf'] = \
-                    os.path.join(
-                        self.mdict['pki_subsystem_configuration_path'],
-                        "proxy.conf")
-                # '*.profile'
-                self.mdict['pki_target_admincert_profile'] = \
-                    os.path.join(
-                        self.mdict['pki_subsystem_configuration_path'],
-                        "adminCert.profile")
-                self.mdict['pki_target_caauditsigningcert_profile'] = \
-                    os.path.join(
-                        self.mdict['pki_subsystem_configuration_path'],
-                        "caAuditSigningCert.profile")
-                self.mdict['pki_target_cacert_profile'] = \
-                    os.path.join(
-                        self.mdict['pki_subsystem_configuration_path'],
-                        "caCert.profile")
-                self.mdict['pki_target_caocspcert_profile'] = \
-                    os.path.join(
-                        self.mdict['pki_subsystem_configuration_path'],
-                        "caOCSPCert.profile")
-                self.mdict['pki_target_servercert_profile'] = \
-                    os.path.join(
-                        self.mdict['pki_subsystem_configuration_path'],
-                        "serverCert.profile")
-                self.mdict['pki_target_subsystemcert_profile'] = \
-                    os.path.join(
-                        self.mdict['pki_subsystem_configuration_path'],
-                        "subsystemCert.profile")
-                # in-place slot substitution name/value pairs
-                if config.str2bool(self.mdict['pki_profiles_in_ldap']):
-                    self.mdict['PKI_PROFILE_SUBSYSTEM_SLOT'] = \
-                        'LDAPProfileSubsystem'
-                else:
-                    self.mdict['PKI_PROFILE_SUBSYSTEM_SLOT'] = \
-                        'ProfileSubsystem'
-            elif self.mdict['pki_subsystem'] == "TPS":
-                self.mdict['pki_target_registry_cfg'] = \
-                    os.path.join(
-                        self.mdict['pki_subsystem_configuration_path'],
-                        "registry.cfg")
-                self.mdict['pki_target_phone_home_xml'] = \
-                    os.path.join(
-                        self.mdict['pki_subsystem_configuration_path'],
-                        "phoneHome.xml")
-
-            # Slot assignment name/value pairs
-            #     NOTE:  Master key == Slots key; Master value ==> Slots value
-            self.mdict['PKI_INSTANCE_NAME_SLOT'] = \
-                self.mdict['pki_instance_name']
-
-            self.mdict['PKI_ADMIN_SECURE_PORT_SLOT'] = \
-                self.mdict['pki_https_port']
-            self.mdict['PKI_AGENT_SECURE_PORT_SLOT'] = \
-                self.mdict['pki_https_port']
-            self.mdict['PKI_AJP_PORT_SLOT'] = \
-                self.mdict['pki_ajp_port']
-            self.mdict['PKI_AJP_HOST_IPv4_SLOT'] = \
-                self.mdict['pki_ajp_host']
-            if (self.mdict['pki_ajp_host'] == 'localhost4' and
-                    self.mdict['pki_ajp_host_ipv4'] != 'localhost4'):
-                self.mdict['PKI_AJP_HOST_IPv4_SLOT'] = \
-                    self.mdict['pki_ajp_host_ipv4']
-            self.mdict['PKI_AJP_HOST_IPv6_SLOT'] = \
-                self.mdict['pki_ajp_host_ipv6']
-            self.mdict['PKI_AJP_SECRET_SLOT'] = \
-                self.mdict['pki_ajp_secret']
-            self.mdict['PKI_AJP_REDIRECT_PORT_SLOT'] = \
-                self.mdict['pki_https_port']
-            self.mdict['PKI_CLOSE_SEPARATE_PORTS_SERVER_COMMENT_SLOT'] = \
-                "-->"
-            self.mdict['PKI_CLOSE_SEPARATE_PORTS_WEB_COMMENT_SLOT'] = \
-                "-->"
-            self.mdict['PKI_DS_SECURE_CONNECTION_SLOT'] = \
-                self.mdict['pki_ds_secure_connection'].lower()
-            self.mdict['PKI_EE_SECURE_CLIENT_AUTH_PORT_SLOT'] = \
-                self.mdict['pki_https_port']
-            self.mdict['PKI_EE_SECURE_PORT_SLOT'] = \
-                self.mdict['pki_https_port']
-            self.mdict['PKI_INSTANCE_PATH_SLOT'] = \
-                self.mdict['pki_instance_path']
-            self.mdict['PKI_INSTANCE_ROOT_SLOT'] = \
-                self.mdict['pki_path']
-            self.mdict['PKI_HOSTNAME_SLOT'] = \
-                self.mdict['pki_hostname']
-            self.mdict['PKI_OPEN_SEPARATE_PORTS_SERVER_COMMENT_SLOT'] = \
-                "<!--"
-            self.mdict['PKI_OPEN_SEPARATE_PORTS_WEB_COMMENT_SLOT'] = \
-                "<!--"
-            if config.str2bool(self.mdict['pki_enable_proxy']):
-                self.mdict['PKI_CLOSE_AJP_PORT_COMMENT_SLOT'] = \
-                    ""
-                self.mdict['PKI_CLOSE_ENABLE_PROXY_COMMENT_SLOT'] = \
-                    ""
-                self.mdict['PKI_PROXY_SECURE_PORT_SLOT'] = \
-                    self.mdict['pki_proxy_https_port']
-                self.mdict['PKI_PROXY_UNSECURE_PORT_SLOT'] = \
-                    self.mdict['pki_proxy_http_port']
-                self.mdict['PKI_OPEN_AJP_PORT_COMMENT_SLOT'] = \
-                    ""
-                self.mdict['PKI_OPEN_ENABLE_PROXY_COMMENT_SLOT'] = \
-                    ""
-            else:
-                self.mdict['PKI_CLOSE_AJP_PORT_COMMENT_SLOT'] = \
-                    "-->"
-                self.mdict['PKI_CLOSE_ENABLE_PROXY_COMMENT_SLOT'] = \
-                    "-->"
-                self.mdict['PKI_PROXY_SECURE_PORT_SLOT'] = ""
-                self.mdict['PKI_PROXY_UNSECURE_PORT_SLOT'] = ""
-                self.mdict['PKI_OPEN_AJP_PORT_COMMENT_SLOT'] = \
-                    "<!--"
-                self.mdict['PKI_OPEN_ENABLE_PROXY_COMMENT_SLOT'] = \
-                    "<!--"
-            if config.str2bool(self.mdict['pki_standalone']):
-                # Stand-alone PKI
-                self.mdict['PKI_CLOSE_STANDALONE_COMMENT_SLOT'] = \
-                    ""
-                self.mdict['PKI_OPEN_STANDALONE_COMMENT_SLOT'] = \
-                    ""
-                self.mdict['PKI_STANDALONE_SLOT'] = "true"
-            else:
-                self.mdict['PKI_CLOSE_STANDALONE_COMMENT_SLOT'] = \
-                    "-->"
-                self.mdict['PKI_OPEN_STANDALONE_COMMENT_SLOT'] = \
-                    "<!--"
-                self.mdict['PKI_STANDALONE_SLOT'] = "false"
-            if config.str2bool(self.mdict['pki_enable_access_log']):
-                self.mdict['PKI_CLOSE_TOMCAT_ACCESS_LOG_COMMENT_SLOT'] = \
-                    ""
-                self.mdict['PKI_OPEN_TOMCAT_ACCESS_LOG_COMMENT_SLOT'] = \
-                    ""
-            else:
-                self.mdict['PKI_CLOSE_TOMCAT_ACCESS_LOG_COMMENT_SLOT'] = \
-                    "-->"
-                self.mdict['PKI_OPEN_TOMCAT_ACCESS_LOG_COMMENT_SLOT'] = \
-                    "<!--"
-            self.mdict['PKI_SECURE_PORT_SLOT'] = \
-                self.mdict['pki_https_port']
-            self.mdict['PKI_SUBSYSTEM_TYPE_SLOT'] = \
-                self.mdict['pki_subsystem'].lower()
-            self.mdict['PKI_UNSECURE_PORT_SLOT'] = \
-                self.mdict['pki_http_port']
-
-            if self.mdict['pki_subsystem'] == "TPS":
-                self.mdict['SERVER_KEYGEN_SLOT'] = \
-                    self.mdict['pki_enable_server_side_keygen']
-
-            self.mdict['TOMCAT_SERVER_PORT_SLOT'] = \
-                self.mdict['pki_tomcat_server_port']
-
-            if self.mdict['pki_subsystem'] == "CA":
-                self.mdict['PKI_ENABLE_RANDOM_SERIAL_NUMBERS'] = \
-                    self.mdict['pki_random_serial_numbers_enable'].lower()
-            # Tomcat NSS security database name/value pairs
-            self.mdict['pki_shared_pfile'] = \
-                os.path.join(
-                    self.mdict['pki_instance_configuration_path'],
-                    "pfile")
-            self.mdict['pki_shared_password_conf'] = \
-                os.path.join(
-                    self.mdict['pki_instance_configuration_path'],
-                    "password.conf")
-
-            self.mdict['pki_self_signed_subject'] = \
-                "cn=" + self.mdict['pki_hostname'] + "," + \
-                "o=" + self.mdict['pki_certificate_timestamp']
-
-            # Tomcat NSS security database convenience
-            # symbolic links
-            self.mdict['pki_subsystem_configuration_password_conf_link'] = \
-                os.path.join(
-                    self.mdict['pki_subsystem_configuration_path'],
-                    "password.conf")
+            self.mdict['pki_standalone'] = self.mdict['pki_standalone'].lower()
 
             # Configuration scriptlet
             # 'Security Domain' Configuration name/value pairs
@@ -864,7 +725,7 @@ class PKIConfigParser:
             #
 
             # if the case insensitive softokn name is the 'default' value
-            if not pki.nssdb.normalize_token(self.mdict['pki_token_name']):
+            if pki.nssdb.internal_token(self.mdict['pki_token_name']):
                 # always normalize 'default' softokn name
                 self.mdict['pki_token_name'] = pki.nssdb.INTERNAL_TOKEN_NAME
 
@@ -902,7 +763,7 @@ class PKIConfigParser:
                 # Stand-alone PKI
                 self.mdict['pki_security_domain_type'] = "new"
 
-            elif self.deployer.subsystem_name != "CA" or \
+            elif self.deployer.subsystem_type != "CA" or \
                     config.str2bool(self.mdict['pki_clone']) or \
                     config.str2bool(self.mdict['pki_subordinate']) and \
                     not config.str2bool(self.mdict['pki_subordinate_create_new_security_domain']):
@@ -936,43 +797,6 @@ class PKIConfigParser:
 
             self.mdict['pki_admin_profile_id'] = "caAdminCert"
 
-            self.mdict['pki_ca_signing_tag'] = "signing"
-            if self.mdict['pki_subsystem'] == "CA":
-                self.mdict['pki_ocsp_signing_tag'] = "ocsp_signing"
-            elif self.mdict['pki_subsystem'] == "OCSP":
-                self.mdict['pki_ocsp_signing_tag'] = "signing"
-            self.mdict['pki_sslserver_tag'] = "sslserver"
-            self.mdict['pki_subsystem_tag'] = "subsystem"
-            self.mdict['pki_audit_signing_tag'] = "audit_signing"
-            self.mdict['pki_transport_tag'] = "transport"
-            self.mdict['pki_storage_tag'] = "storage"
-
-            # Finalization name/value pairs
-            self.mdict['pki_default_deployment_cfg_replica'] = \
-                os.path.join(self.mdict['pki_subsystem_registry_path'],
-                             config.DEFAULT_DEPLOYMENT_CONFIGURATION)
-            self.mdict['pki_user_deployment_cfg_replica'] = \
-                os.path.join(self.mdict['pki_subsystem_registry_path'],
-                             config.USER_DEPLOYMENT_CONFIGURATION)
-            self.mdict['pki_user_deployment_cfg_spawn_archive'] = \
-                self.mdict['pki_subsystem_archive_log_path'] + "/" + \
-                "spawn" + "_" + \
-                config.USER_DEPLOYMENT_CONFIGURATION + "." + \
-                self.mdict['pki_timestamp']
-            self.mdict['pki_manifest'] = \
-                self.mdict['pki_subsystem_registry_path'] + "/" + \
-                "manifest"
-            self.mdict['pki_manifest_spawn_archive'] = \
-                self.mdict['pki_subsystem_archive_log_path'] + "/" + \
-                "spawn" + "_" + "manifest" + "." + \
-                self.mdict['pki_timestamp']
-            # Compose this "systemd" execution management command
-            self.mdict['pki_registry_initscript_command'] = \
-                "systemctl" + " " + \
-                "restart" + " " + \
-                "pki-tomcatd" + "@" + \
-                self.mdict['pki_instance_name'] + "." + "service"
-
         except OSError as exc:
             logger.error(log.PKI_OSERROR_1, exc)
             raise
@@ -984,21 +808,6 @@ class PKIConfigParser:
             logger.error(log.PKIHELPER_DICTIONARY_INTERPOLATION_2, err)
             raise
         return
-
-    def compose_pki_slots_dictionary(self):
-        """Read the slots configuration file to create
-           the appropriate PKI slots dictionary"""
-        rv = 0
-        try:
-            parser = configparser.ConfigParser()
-            # Make keys case-sensitive!
-            parser.optionxform = str
-            parser.read(config.PKI_DEPLOYMENT_SLOTS_CONFIGURATION_FILE)
-            # Slots configuration file name/value pairs
-            self.slots_dict.update(dict(parser.items('Tomcat')))
-        except configparser.ParsingError as err:
-            rv = err
-        return rv
 
     @staticmethod
     def read_existing_deployment_data(instance_name):

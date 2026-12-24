@@ -18,15 +18,14 @@
 
 package org.dogtagpki.server.cli;
 
-import javax.ws.rs.ProcessingException;
-
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
 import org.apache.commons.cli.UnrecognizedOptionException;
 import org.dogtagpki.cli.CLI;
 import org.dogtagpki.cli.CLIException;
+import org.dogtagpki.cli.CLIModule;
 import org.dogtagpki.util.logging.PKILogger;
-import org.dogtagpki.util.logging.PKILogger.Level;
+import org.dogtagpki.util.logging.PKILogger.LogLevel;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -42,8 +41,7 @@ public class PKIServerCLI extends CLI {
         addModule("ocsp", "org.dogtagpki.server.ocsp.cli.OCSPCLI");
         addModule("tks", "org.dogtagpki.server.tks.cli.TKSCLI");
         addModule("tps", "org.dogtagpki.server.tps.cli.TPSCLI");
-
-        createOptions();
+        addModule("acme", "org.dogtagpki.server.acme.cli.ACMECLI");
     }
 
     @Override
@@ -51,6 +49,7 @@ public class PKIServerCLI extends CLI {
         return moduleName;
     }
 
+    @Override
     public void createOptions() throws Exception {
 
         Option option = new Option("d", true, "NSS database location");
@@ -67,6 +66,21 @@ public class PKIServerCLI extends CLI {
     }
 
     @Override
+    public CommandLine parseOptions(String[] args) throws Exception {
+
+        CommandLine cmd = parser.parse(options, args, true);
+
+        if (cmd.hasOption("debug")) {
+            PKILogger.setLevel(LogLevel.DEBUG);
+
+        } else if (cmd.hasOption("verbose")) {
+            PKILogger.setLevel(LogLevel.INFO);
+        }
+
+        return cmd;
+    }
+
+    @Override
     public void printHelp() throws Exception {
 
         formatter.printHelp(name + " [OPTIONS..] <command> [ARGS..]", options);
@@ -76,24 +90,38 @@ public class PKIServerCLI extends CLI {
     }
 
     @Override
-    public void execute(String[] args) throws Exception {
+    public void executeCommand(String[] args) throws Exception {
 
-        CommandLine cmd = parser.parse(options, args, true);
+        String command = args[0];
 
-        if (cmd.hasOption("debug")) {
-            PKILogger.setLevel(Level.DEBUG);
-
-        } else if (cmd.hasOption("verbose")) {
-            PKILogger.setLevel(Level.INFO);
+        CLIModule module = findModule(command);
+        if (module == null) {
+            throw new Exception("Invalid module \"" + command + "\".");
         }
 
-        String[] cmdArgs = cmd.getArgs();
-        logger.info("Command: " + String.join(" ", cmdArgs));
+        CLI cli = module.getCLI();
 
-        super.execute(cmdArgs);
+        String[] cmdArgs = new String[args.length-1];
+        System.arraycopy(args, 1, cmdArgs, 0, args.length-1);
+
+        cli.execute(cmdArgs);
     }
 
-    public static void handleException(Throwable t) {
+    @Override
+    public void execute(String[] args) throws Exception {
+
+        createOptions();
+
+        CommandLine cmd = parseOptions(args);
+
+        String[] cmdArgs = cmd.getArgs();
+        logger.debug("Command: " + String.join(" ", cmdArgs));
+
+        executeCommand(cmdArgs);
+    }
+
+    @Override
+    public void handleException(Throwable t) {
 
         if (logger.isInfoEnabled()) {
             t.printStackTrace(System.err);
@@ -106,11 +134,6 @@ public class PKIServerCLI extends CLI {
             // display only the error message
             System.err.println(t.getMessage());
 
-        } else if (t instanceof ProcessingException) {
-            // display the cause of the exception
-            t = t.getCause();
-            System.err.println(t.getClass().getSimpleName() + ": " + t.getMessage());
-
         } else {
             // display the actual Exception
             System.err.println(t.getClass().getSimpleName() + ": " + t.getMessage());
@@ -118,8 +141,8 @@ public class PKIServerCLI extends CLI {
     }
 
     public static void main(String[] args) throws Exception {
+        PKIServerCLI cli = new PKIServerCLI();
         try {
-            PKIServerCLI cli = new PKIServerCLI();
             cli.execute(args);
 
         } catch (CLIException e) {
@@ -130,7 +153,7 @@ public class PKIServerCLI extends CLI {
             System.exit(e.getCode());
 
         } catch (Throwable t) {
-            handleException(t);
+            cli.handleException(t);
             System.exit(-1);
         }
     }

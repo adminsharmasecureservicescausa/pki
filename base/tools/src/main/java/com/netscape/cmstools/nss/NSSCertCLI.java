@@ -5,6 +5,9 @@
 //
 package com.netscape.cmstools.nss;
 
+import java.io.PrintWriter;
+import java.io.StringWriter;
+
 import org.dogtagpki.cli.CLI;
 import org.mozilla.jss.crypto.X509Certificate;
 import org.mozilla.jss.pkcs11.PK11Cert;
@@ -20,24 +23,49 @@ public class NSSCertCLI extends CLI {
         addModule(new NSSCertExportCLI(this));
         addModule(new NSSCertImportCLI(this));
         addModule(new NSSCertIssueCLI(this));
+        addModule(new NSSCertModifyCLI(this));
         addModule(new NSSCertRequestCLI(this));
         addModule(new NSSCertShowCLI(this));
+        addModule(new NSSCertRemoveCLI(this));
+        addModule(new NSSCertVerifyCLI(this));
     }
 
-    public static void printCertInfo(X509Certificate cert) throws Exception {
+    public static NSSCertInfo createCertInfo(X509Certificate cert) throws Exception {
 
-        System.out.println("  Nickname: " + cert.getNickname());
+        NSSCertInfo certInfo = new NSSCertInfo();
 
-        CertId serialNumber = new CertId(cert.getSerialNumber());
-        System.out.println("  Serial Number: " + serialNumber.toHexString());
+        certInfo.setNickname(cert.getNickname());
+        certInfo.setSerialNumber(new CertId(cert.getSerialNumber()));
 
-        System.out.println("  Subject DN: " + cert.getSubjectDN());
-        System.out.println("  Issuer DN: " + cert.getIssuerDN());
+        certInfo.setSubjectDN(cert.getSubjectDN().toString());
+        certInfo.setIssuerDN(cert.getIssuerDN().toString());
 
         PK11Cert pk11Cert = (PK11Cert) cert;
-        System.out.println("  Not Valid Before: " + pk11Cert.getNotBefore());
-        System.out.println("  Not Valid After: " + pk11Cert.getNotAfter());
 
-        System.out.println("  Trust Flags: " + pk11Cert.getTrustFlags());
+        certInfo.setNotBefore(pk11Cert.getNotBefore());
+        certInfo.setNotAfter(pk11Cert.getNotAfter());
+
+        certInfo.setTrustFlags(pk11Cert.getTrustFlags());
+
+        return certInfo;
+    }
+
+    public static void printCertInfo(NSSCertInfo cert) throws Exception {
+        try (StringWriter sb = new StringWriter();
+                PrintWriter out = new PrintWriter(sb)) {
+            printCertInfo(cert, out);
+            System.out.print(sb);
+            System.out.flush();
+        }
+    }
+
+    public static void printCertInfo(NSSCertInfo cert, PrintWriter out) throws Exception {
+        out.println("  Nickname: " + cert.getNickname());
+        out.println("  Serial Number: " + cert.getSerialNumber().toHexString());
+        out.println("  Subject DN: " + cert.getSubjectDN());
+        out.println("  Issuer DN: " + cert.getIssuerDN());
+        out.println("  Not Valid Before: " + cert.getNotBefore());
+        out.println("  Not Valid After: " + cert.getNotAfter());
+        out.println("  Trust Flags: " + cert.getTrustFlags());
     }
 }

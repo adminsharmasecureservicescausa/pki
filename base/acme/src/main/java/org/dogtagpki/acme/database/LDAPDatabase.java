@@ -12,6 +12,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 import java.util.TimeZone;
 import java.util.stream.Collectors;
 
@@ -26,12 +27,17 @@ import org.dogtagpki.acme.ACMENonce;
 import org.dogtagpki.acme.ACMEOrder;
 import org.dogtagpki.acme.JWK;
 
+import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.apps.EngineConfig;
 import com.netscape.cmscore.base.FileConfigStorage;
+import com.netscape.cmscore.ldapconn.LDAPAuthenticationConfig;
 import com.netscape.cmscore.ldapconn.LDAPConfig;
+import com.netscape.cmscore.ldapconn.LDAPConnectionConfig;
+import com.netscape.cmscore.ldapconn.LdapAuthInfo;
 import com.netscape.cmscore.ldapconn.LdapBoundConnFactory;
 import com.netscape.cmscore.ldapconn.PKISocketConfig;
-import com.netscape.cmsutil.password.IPasswordStore;
+import com.netscape.cmscore.ldapconn.PKISocketFactory;
+import com.netscape.cmsutil.password.PasswordStore;
 import com.netscape.cmsutil.password.PlainPasswordFile;
 
 import netscape.ldap.LDAPAttribute;
@@ -42,6 +48,13 @@ import netscape.ldap.LDAPException;
 import netscape.ldap.LDAPModification;
 import netscape.ldap.LDAPModificationSet;
 import netscape.ldap.LDAPSearchResults;
+import netscape.ldap.util.DN;
+import netscape.ldap.util.LDIF;
+import netscape.ldap.util.LDIFAttributeContent;
+import netscape.ldap.util.LDIFContent;
+import netscape.ldap.util.LDIFModifyContent;
+import netscape.ldap.util.LDIFRecord;
+import netscape.ldap.util.RDN;
 
 /**
  * LDAP database plugin for ACME service.
@@ -54,7 +67,7 @@ import netscape.ldap.LDAPSearchResults;
  * "basedn" : base DN of ACME subtree in LDAP directory
  *
  * A note about why we have different object classes for different
- * challenge types.  The dns-01 and http-01 challenge types both
+ * challenge types.  The dns-01, http-01, and tls-alpn-01 challenge types
  * only store a 'token'.  But challenge types could involve storing
  * other data.  So we define a different object class for each
  * challenge type, and each class specifies the challenge-specific
@@ -100,6 +113,7 @@ public class LDAPDatabase extends ACMEDatabase {
     static final String OBJ_CHALLENGE = "acmeChallenge";
     static final String OBJ_CHALLENGE_DNS01 = "acmeChallengeDns01";
     static final String OBJ_CHALLENGE_HTTP01 = "acmeChallengeHttp01";
+    static final String OBJ_CHALLENGE_TLSALPN01 = "acmeChallengeTlsAlpn01";
     static final String OBJ_NONCE = "acmeNonce";
     static final String OBJ_ORDER = "acmeOrder";
 
@@ -123,7 +137,7 @@ public class LDAPDatabase extends ACMEDatabase {
     public void init() throws Exception {
 
         EngineConfig cs;
-        IPasswordStore ps;
+        PasswordStore ps;
         LDAPConfig ldapConfig;
 
         String configFile = config.getParameter("configFile");
@@ -214,7 +228,7 @@ public class LDAPDatabase extends ACMEDatabase {
             cs = new EngineConfig(new FileConfigStorage(configFile));
             cs.load();
 
-            ps = IPasswordStore.create(cs.getPasswordStoreConfig());
+            ps = CMS.createPasswordStore(cs.getPasswordStoreConfig());
             ldapConfig = cs.getInternalDBConfig();
         }
 
@@ -228,8 +242,20 @@ public class LDAPDatabase extends ACMEDatabase {
 
         PKISocketConfig socketConfig = cs.getSocketConfig();
 
+        LDAPConnectionConfig connConfig = ldapConfig.getConnectionConfig();
+        LDAPAuthenticationConfig authConfig = ldapConfig.getAuthenticationConfig();
+
+        PKISocketFactory socketFactory = new PKISocketFactory();
+        socketFactory.setSecure(connConfig.isSecure());
+        if (LdapAuthInfo.LDAP_SSLCLIENTAUTH_STR.equals(authConfig.getAuthType())) {
+            socketFactory.setClientCertNickname(authConfig.getClientCertNickname());
+        }
+        socketFactory.init(socketConfig);
+
         connFactory = new LdapBoundConnFactory("acme");
-        connFactory.init(socketConfig, ldapConfig, ps);
+        connFactory.setSocketFactory(socketFactory);
+        connFactory.setPasswordStore(ps);
+        connFactory.init(ldapConfig);
 
         String monitorEnabled = config.getParameter("monitor.enabled");
         logger.info("- monitor enabled: " + monitorEnabled);
@@ -240,6 +266,280 @@ public class LDAPDatabase extends ACMEDatabase {
             monitor.setDatabase(this);
 
             new Thread(monitor, "LDAPConfigMonitor").start();
+        }
+    }
+
+    public void importLDIFRecord(LDAPConnection connection, LDIFRecord record) throws Exception {
+
+        String dn = record.getDN();
+        LDIFContent content = record.getContent();
+
+        int type = content.getType();
+
+        if (type == LDIFContent.ATTRIBUTE_CONTENT) {
+
+            logger.info("Adding " + dn);
+
+            LDIFAttributeContent c = (LDIFAttributeContent) content;
+            LDAPAttributeSet attrs = new LDAPAttributeSet();
+
+            for (LDAPAttribute attr : c.getAttributes()) {
+                attrs.add(attr);
+            }
+
+            LDAPEntry entry = new LDAPEntry(dn, attrs);
+
+            try {
+                connection.add(entry);
+
+            } catch (LDAPException e) {
+                String message = "Unable to add " + dn + ": " + e;
+                logger.error(message);
+                throw new Exception(message, e);
+            }
+
+        } else if (type == LDIFContent.MODIFICATION_CONTENT) {
+
+            logger.info("Modifying " + dn);
+
+            LDIFModifyContent c = (LDIFModifyContent) content;
+            LDAPModification[] mods = c.getModifications();
+
+            for (LDAPModification mod : mods) {
+                int operation = mod.getOp();
+                LDAPAttribute attr = mod.getAttribute();
+                String name = attr.getName();
+                String[] values = attr.getStringValueArray();
+
+                switch (operation) {
+                case LDAPModification.ADD:
+                    for (String value : values) {
+                        logger.info("Adding " + name + ": " + value);
+                    }
+                    break;
+                case LDAPModification.REPLACE:
+                    for (String value : values) {
+                        logger.info("Replacing " + name + ": " + value);
+                    }
+                    break;
+                case LDAPModification.DELETE:
+                    if (values == null) {
+                        logger.info("Deleting " + name);
+                    } else {
+                        for (String value : values) {
+                            logger.info("Deleting " + name + ": " + value);
+                        }
+                    }
+                    break;
+                }
+            }
+
+            try {
+                connection.modify(dn, mods);
+
+            } catch (LDAPException e) {
+                String message = "Unable to modify " + dn + ": " + e;
+                logger.error(message);
+                throw new Exception(message, e);
+            }
+        }
+    }
+
+    public void importSchema(LDAPConnection connection) throws Exception {
+
+        logger.info("Importing ACME schema");
+
+        String filename = "/usr/share/pki/acme/database/ds/schema.ldif";
+        LDIF ldif = new LDIF(filename);
+
+        while (true) {
+            LDIFRecord record = ldif.nextRecord();
+            if (record == null) break;
+
+            importLDIFRecord(connection, record);
+        }
+    }
+
+    public void createIndexes(LDAPConnection connection, Map<String, String> params) throws Exception {
+
+        logger.info("Creating ACME indexes");
+
+        String backend = params.getOrDefault("backend", "userroot");
+
+        String filename = "/usr/share/pki/acme/database/ds/index.ldif";
+        LDIF ldif = new LDIF(filename);
+
+        while (true) {
+            LDIFRecord record = ldif.nextRecord();
+            if (record == null) break;
+
+            // parse cn=<name>,cn=index,cn=<backend>,cn=ldbm database,cn=plugins,cn=config
+            DN dn = new DN(record.getDN());
+            List<RDN> rdns = dn.getRDNs();
+
+            // replace cn=<backend> with the provided value
+            dn = new DN();
+            for (int i=0; i<rdns.size(); i++) {
+                RDN rdn = rdns.get(i);
+                if (i == 2) {
+                    rdn = new RDN("cn=" + backend);
+                }
+                dn.addRDNToBack(rdn);
+            }
+
+            // import record with the updated DN
+            record = new LDIFRecord(dn.toString(), record.getContent());
+            importLDIFRecord(connection, record);
+        }
+    }
+
+    public void waitForTask(LDAPConnection connection, String dn) throws Exception {
+
+        String returnCode = null;
+        int count = 0;
+        int maxCount = 0; // TODO: make it configurable
+
+        while (maxCount <= 0 || count < maxCount) {
+
+            Thread.sleep(1000);
+
+            count++;
+            logger.info("Waiting for task " + dn + " (" + count + "s)");
+
+            try {
+                LDAPEntry task = connection.read(dn);
+                LDAPAttribute attr = task.getAttribute("nsTaskExitCode");
+                if (attr == null) continue;
+
+                returnCode = attr.getStringValues().nextElement();
+                break;
+
+            } catch (Exception e) {
+                logger.warn("Unable to read task " + dn + ": " + e);
+            }
+        }
+
+        if (returnCode == null || !"0".equals(returnCode)) {
+            String message = "Task " + dn + " failed: nsTaskExitCode=" + returnCode;
+            logger.error(message);
+            throw new Exception(message);
+        }
+
+        logger.info("Task " + dn + " complete");
+    }
+
+    public void rebuildIndexes(LDAPConnection connection, Map<String, String> params) throws Exception {
+
+        logger.info("Rebuilding ACME indexes");
+
+        String backend = params.getOrDefault("backend", "userroot");
+
+        String filename = "/usr/share/pki/acme/database/ds/indextask.ldif";
+        LDIF ldif = new LDIF(filename);
+
+        LDIFRecord record = ldif.nextRecord();
+        if (record == null) return;
+
+        DN dn = new DN(record.getDN());
+
+        LDIFAttributeContent content = (LDIFAttributeContent) record.getContent();
+        for (LDAPAttribute attribute: content.getAttributes()) {
+            String name = attribute.getName();
+            String value = attribute.getStringValueArray()[0];
+
+            if (!"nsinstance".equalsIgnoreCase(name)) {
+                continue;
+            }
+
+            // replace nsinstance with the provided value
+            attribute.removeValue(value);
+            attribute.addValue(backend);
+        }
+
+        // import record with the updated attribute
+        record = new LDIFRecord(dn.toString(), record.getContent());
+        importLDIFRecord(connection, record);
+
+        waitForTask(connection, record.getDN());
+    }
+
+    public void createSubtree(LDAPConnection connection) throws Exception {
+
+        logger.info("Creating ACME database subtree");
+
+        String filename = "/usr/share/pki/acme/database/ds/create.ldif";
+        LDIF ldif = new LDIF(filename);
+
+        while (true) {
+            LDIFRecord record = ldif.nextRecord();
+            if (record == null) break;
+
+            importLDIFRecord(connection, record);
+        }
+    }
+
+    public void importSchema() throws Exception {
+
+        LDAPConnection connection = null;
+        try {
+            connection = connFactory.getConn();
+            importSchema(connection);
+
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
+    public void createIndexes(Map<String, String> params) throws Exception {
+
+        LDAPConnection connection = null;
+        try {
+            connection = connFactory.getConn();
+            createIndexes(connection, params);
+
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
+    public void rebuildIndexes(Map<String, String> params) throws Exception {
+
+        LDAPConnection connection = null;
+        try {
+            connection = connFactory.getConn();
+            rebuildIndexes(connection, params);
+
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
+    public void createSubtree() throws Exception {
+
+        LDAPConnection connection = null;
+        try {
+            connection = connFactory.getConn();
+            createSubtree(connection);
+
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
+    @Override
+    public void initDatabase(Map<String, String> params) throws Exception {
+
+        LDAPConnection connection = null;
+        try {
+            connection = connFactory.getConn();
+
+            importSchema(connection);
+            createIndexes(connection, params);
+            rebuildIndexes(connection, params);
+            createSubtree(connection);
+
+        } finally {
+            if (connection != null) connection.disconnect();
         }
     }
 
@@ -708,6 +1008,8 @@ public class LDAPDatabase extends ACMEDatabase {
             challenge.setType("dns-01");
         } else if (classes.contains(OBJ_CHALLENGE_HTTP01)) {
             challenge.setType("http-01");
+        } else if (classes.contains(OBJ_CHALLENGE_TLSALPN01)) {
+            challenge.setType("tls-alpn-01");
         } else {
             throw new RuntimeException(
                 "unable to determine challenge type from objectclass "
@@ -778,6 +1080,10 @@ public class LDAPDatabase extends ACMEDatabase {
                         + "," + RDN_AUTHORIZATION + "," + baseDN;
         LDAPEntry entry = new LDAPEntry(dn, attrSet);
         ldapAdd(entry);
+
+        for (ACMEChallenge challenge : authorization.getChallenges()) {
+            addChallenge(authorization.getAccountID(), challenge);
+        }
     }
 
     public void addChallenge(String accountID, ACMEChallenge challenge)
@@ -788,6 +1094,8 @@ public class LDAPDatabase extends ACMEDatabase {
             objclass = OBJ_CHALLENGE_DNS01;
         } else if (type.equals("http-01")) {
             objclass = OBJ_CHALLENGE_HTTP01;
+        } else if (type.equals("tls-alpn-01")) {
+            objclass = OBJ_CHALLENGE_TLSALPN01;
         } else {
             throw new RuntimeException("unrecognised challenge type: " + type);
         }
@@ -802,6 +1110,11 @@ public class LDAPDatabase extends ACMEDatabase {
             new LDAPAttribute(ATTR_TOKEN, challenge.getToken())
         };
         LDAPAttributeSet attrSet = new LDAPAttributeSet(attrs);
+
+        Date validationTime = challenge.getValidationTime();
+        if (validationTime != null) {
+            attrSet.add(new LDAPAttribute(ATTR_VALIDATED_AT, dateFormat.format(validationTime)));
+        }
 
         String dn = ATTR_CHALLENGE_ID + "=" + challenge.getID()
                         + "," + RDN_CHALLENGE + "," + baseDN;
@@ -983,12 +1296,13 @@ public class LDAPDatabase extends ACMEDatabase {
 
     void ldapAdd(LDAPEntry entry) throws Exception {
 
-        logger.info("LDAP: add " + entry.getDN());
+        logger.info("LDAPDatabase: Adding " + entry.getDN());
 
         LDAPConnection conn = connFactory.getConn();
         try {
             conn.add(entry);
         } catch (LDAPException e) {
+            logger.error("LDAPDatabase: Unable to add " + entry.getDN());
             throw new Exception("LDAP add failed: " + e, e);
         } finally {
             connFactory.returnConn(conn);
@@ -997,12 +1311,13 @@ public class LDAPDatabase extends ACMEDatabase {
 
     void ldapModify(String dn, LDAPModificationSet mods) throws Exception {
 
-        logger.info("LDAP: modify " + dn);
+        logger.info("LDAPDatabase: Modifying " + dn);
 
         LDAPConnection conn = connFactory.getConn();
         try {
             conn.modify(dn, mods);
         } catch (LDAPException e) {
+            logger.error("LDAPDatabase: Unable to modify " + dn);
             throw new Exception("LDAP modify failed: " + e, e);
         } finally {
             connFactory.returnConn(conn);
@@ -1011,18 +1326,20 @@ public class LDAPDatabase extends ACMEDatabase {
 
     void ldapDelete(String dn, OnNoSuchObject action) throws Exception {
 
-        logger.info("LDAP: delete " + dn);
+        logger.info("LDAPDatabase: Deleting " + dn);
 
         LDAPConnection conn = connFactory.getConn();
         try {
             conn.delete(dn);
         } catch (LDAPException e) {
+            logger.error("LDAPDatabase: Unable to delete " + dn);
             if (
                 e.getLDAPResultCode() != LDAPException.NO_SUCH_OBJECT
                 || action == OnNoSuchObject.Throw
             ) {
                 throw e;
             }
+
         } finally {
             connFactory.returnConn(conn);
         }
@@ -1033,7 +1350,7 @@ public class LDAPDatabase extends ACMEDatabase {
      */
     LDAPEntry ldapGet(String dn) throws Exception {
 
-        logger.info("LDAP: search " + dn);
+        logger.info("LDAPDatabase: Searching " + dn);
 
         LDAPConnection conn = connFactory.getConn();
         try {
@@ -1047,9 +1364,8 @@ public class LDAPDatabase extends ACMEDatabase {
         } catch (LDAPException e) {
             if (e.getLDAPResultCode() == LDAPException.NO_SUCH_OBJECT) {
                 return null;
-            } else {
-                throw new Exception("LDAP search failed: " + e, e);
             }
+            throw new Exception("LDAP search failed: " + e, e);
         } finally {
             connFactory.returnConn(conn);
         }
@@ -1064,7 +1380,7 @@ public class LDAPDatabase extends ACMEDatabase {
     List<LDAPEntry> ldapSearch(String searchBase, String filter, String[] attrs)
             throws Exception {
 
-        logger.info("LDAP: search " + searchBase);
+        logger.info("LDAPDatabase: Searching " + searchBase);
 
         List<LDAPEntry> l = new ArrayList<>();
 

@@ -29,15 +29,17 @@ import java.util.Vector;
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
 import javax.servlet.ServletOutputStream;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
-import org.dogtag.util.cert.CertUtil;
-import org.dogtagpki.legacy.policy.IPolicyProcessor;
+import org.dogtagpki.legacy.policy.PolicyProcessor;
 import org.dogtagpki.server.authentication.AuthToken;
 import org.dogtagpki.server.authorization.AuthzToken;
 import org.dogtagpki.server.ca.CAEngine;
 import org.dogtagpki.server.ca.CAEngineConfig;
+import org.dogtagpki.util.cert.CertUtil;
 import org.mozilla.jss.netscape.security.extensions.CertInfo;
 import org.mozilla.jss.netscape.security.pkcs.PKCS10;
 import org.mozilla.jss.netscape.security.util.Utils;
@@ -51,7 +53,6 @@ import org.mozilla.jss.netscape.security.x509.X509Key;
 import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.authorization.EAuthzAccessDenied;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
 import com.netscape.certsrv.base.KeyGenInfo;
 import com.netscape.certsrv.logging.AuditEvent;
 import com.netscape.certsrv.logging.AuditFormat;
@@ -59,6 +60,7 @@ import com.netscape.certsrv.logging.ILogger;
 import com.netscape.certsrv.logging.event.CertRequestProcessedEvent;
 import com.netscape.certsrv.request.RequestStatus;
 import com.netscape.cms.servlet.base.CMSServlet;
+import com.netscape.cms.servlet.common.CAServlet;
 import com.netscape.cms.servlet.common.CMSGateway;
 import com.netscape.cms.servlet.common.CMSRequest;
 import com.netscape.cms.servlet.common.ECMSGWException;
@@ -69,12 +71,15 @@ import com.netscape.cms.servlet.processors.KeyGenProcessor;
 import com.netscape.cms.servlet.processors.PKCS10Processor;
 import com.netscape.cms.servlet.processors.PKIProcessor;
 import com.netscape.cmscore.apps.CMS;
+import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.authentication.AuthSubsystem;
+import com.netscape.cmscore.base.ArgBlock;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.cert.CertUtils;
 import com.netscape.cmscore.dbs.CertRecord;
-import com.netscape.cmscore.dbs.CertRecordList;
 import com.netscape.cmscore.dbs.CertificateRepository;
+import com.netscape.cmscore.dbs.RecordPagedList;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.request.CertRequestRepository;
 import com.netscape.cmscore.request.Request;
 import com.netscape.cmscore.usrgrp.Group;
@@ -83,10 +88,21 @@ import com.netscape.cmscore.usrgrp.User;
 
 /**
  * Submit a Certificate Enrollment request
- *
- * @version $Revision$, $Date$
  */
-public class EnrollServlet extends CMSServlet {
+@WebServlet(
+        name = "caenrollment",
+        urlPatterns = "/enrollment",
+        initParams = {
+                @WebInitParam(name="GetClientCert",   value="false"),
+                @WebInitParam(name="successTemplate", value="/ca/EnrollSuccess.template"),
+                @WebInitParam(name="AuthzMgr",        value="BasicAclAuthz"),
+                @WebInitParam(name="authority",       value="ca"),
+                @WebInitParam(name="interface",       value="ee"),
+                @WebInitParam(name="ID",              value="caenrollment"),
+                @WebInitParam(name="resourceID",      value="certServer.ee.request.enrollment")
+        }
+)
+public class EnrollServlet extends CAServlet {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(EnrollServlet.class);
     private static final long serialVersionUID = -6983729702665630013L;
@@ -155,8 +171,6 @@ public class EnrollServlet extends CMSServlet {
             + "indeterminate reason for inability to process "
             + "cert request due to an EBaseException"
         };
-    private static final String HEADER = "-----BEGIN NEW CERTIFICATE REQUEST-----";
-    private static final String TRAILER = "-----END NEW CERTIFICATE REQUEST-----";
 
     public EnrollServlet() {
         super();
@@ -214,7 +228,7 @@ public class EnrollServlet extends CMSServlet {
                 if (PKI_Subsystem.trim().equalsIgnoreCase("ca")) {
                     String policyStatus = PKI_Subsystem.trim().toLowerCase()
                                         + "." + "Policy"
-                                        + "." + IPolicyProcessor.PROP_ENABLE;
+                                        + "." + PolicyProcessor.PROP_ENABLE;
 
                     if (configStore.getBoolean(policyStatus, true) == true) {
                         // NOTE:  If "<subsystem>.Policy.enable=<boolean>"
@@ -328,10 +342,14 @@ public class EnrollServlet extends CMSServlet {
     @Override
     protected void process(CMSRequest cmsReq)
             throws EBaseException {
+
+        CMSEngine engine = getCMSEngine();
+        CMSGateway gateway = engine.getCMSGateway();
+
         // SPECIAL CASE:
         // if it is adminEnroll servlet,check if it's enabled
         if (mId.equals(ADMIN_ENROLL_SERVLET_ID) &&
-                !CMSGateway.getEnableAdminEnroll()) {
+                !gateway.getEnableAdminEnroll()) {
             logger.error(CMS.getLogMessage("ADMIN_SRVLT_ENROLL_ACCESS_AFTER_SETUP"));
             throw new ECMSGWException(
                     CMS.getUserMessage("CMS_GW_REDIRECTING_ADMINENROLL_ERROR",
@@ -341,7 +359,7 @@ public class EnrollServlet extends CMSServlet {
         processX509(cmsReq);
     }
 
-    private boolean getCertAuthEnrollStatus(IArgBlock httpParams) {
+    private boolean getCertAuthEnrollStatus(ArgBlock httpParams) {
 
         /*
          * === certAuth based enroll ===
@@ -367,7 +385,7 @@ public class EnrollServlet extends CMSServlet {
 
     }
 
-    private String getCertAuthEnrollType(IArgBlock httpParams, boolean certAuthEnroll)
+    private String getCertAuthEnrollType(ArgBlock httpParams, boolean certAuthEnroll)
             throws EBaseException {
 
         String certauthEnrollType = null;
@@ -462,78 +480,63 @@ public class EnrollServlet extends CMSServlet {
                 "(&(x509cert.subject="
                         + certBasedOldSubjectDN + ")(!(x509cert.serialNumber=" + certBasedOldSerialNum
                         + "))(certStatus=VALID))";
-        CertRecordList list = cr.findCertRecordsInList(filter, null, 10);
-        int size = list.getSize();
-        Enumeration<CertRecord> en = list.getCertRecords(0, size - 1);
+        RecordPagedList<CertRecord> list = cr.findPagedCertRecords(filter, null, null);
 
-        logger.debug("EnrollServlet: signing cert filter " + filter);
+        logger.debug("EnrollServlet: signing cert filter {}", filter);
 
-        if (!en.hasMoreElements()) {
-            logger.warn("EnrollServlet: pairing encryption cert not found!");
-            return null;
-            // pairing encryption cert not found
-        } else {
-            X509CertInfo encCertInfo = new CertInfo();
-            X509CertInfo[] cInfoArray = new X509CertInfo[] { certInfo,
+        X509CertInfo encCertInfo;
+        X509CertInfo[] cInfoArray;
+
+        for (CertRecord rec: list) {
+            X509CertImpl cert = rec.getCertificate();
+
+            // if not encryption cert only, try next one
+            if (!CertUtils.isEncryptionCert(cert) ||
+                    CertUtils.isEncryptionCert(cert) &&
+                    CertUtils.isSigningCert(cert)) {
+
+                logger.debug("EnrollServlet: Not encryption only cert, will try next one.");
+                continue;
+            }
+
+            key = (X509Key) cert.getPublicKey();
+            logger.debug("EnrollServlet: Found key for encryption cert.");
+
+            try {
+                encCertInfo = (X509CertInfo)
+                        cert.get(
+                                X509CertImpl.NAME + "." + X509CertImpl.INFO);
+
+            } catch (CertificateParsingException ex) {
+                logger.error(CMS.getLogMessage("CMSGW_MISSING_CERTINFO_ENCRYPT_CERT"), ex);
+                throw new ECMSGWException(CMS.getUserMessage("CMS_GW_MISSING_CERTINFO"), ex);
+            }
+
+            try {
+                encCertInfo.set(X509CertInfo.KEY, new CertificateX509Key(key));
+
+            } catch (CertificateException e) {
+                logger.error(CMS.getLogMessage("CMSGW_FAILED_SET_KEY_FROM_CERT_AUTH_ENROLL_1", e.toString()), e);
+                throw new ECMSGWException(CMS.getUserMessage("CMS_GW_SET_KEY_FROM_CERT_AUTH_ENROLL_FAILED", e.toString()), e);
+
+            } catch (IOException e) {
+                logger.error(CMS.getLogMessage("CMSGW_FAILED_SET_KEY_FROM_CERT_AUTH_ENROLL_1", e.toString()), e);
+                throw new ECMSGWException(CMS.getUserMessage("CMS_GW_SET_KEY_FROM_CERT_AUTH_ENROLL_FAILED", e.toString()), e);
+            }
+
+            logger.debug("EnrollServlet: About to fillCertInfoFromAuthToken!");
+            PKIProcessor.fillCertInfoFromAuthToken(encCertInfo, authToken);
+
+            cInfoArray = new X509CertInfo[] { certInfo,
                     encCertInfo };
-            int i = 1;
 
-            boolean encCertFound = false;
-
-            while (en.hasMoreElements()) {
-                CertRecord record = en.nextElement();
-                X509CertImpl cert = record.getCertificate();
-
-                // if not encryption cert only, try next one
-                if (!CertUtils.isEncryptionCert(cert) ||
-                        CertUtils.isEncryptionCert(cert) &&
-                        CertUtils.isSigningCert(cert)) {
-
-                    logger.debug("EnrollServlet: Not encryption only cert, will try next one.");
-                    continue;
-                }
-
-                key = (X509Key) cert.getPublicKey();
-                logger.debug("EnrollServlet: Found key for encryption cert.");
-                encCertFound = true;
-
-                try {
-                    encCertInfo = (X509CertInfo)
-                            cert.get(
-                                    X509CertImpl.NAME + "." + X509CertImpl.INFO);
-
-                } catch (CertificateParsingException ex) {
-                    logger.error(CMS.getLogMessage("CMSGW_MISSING_CERTINFO_ENCRYPT_CERT"), ex);
-                    throw new ECMSGWException(CMS.getUserMessage("CMS_GW_MISSING_CERTINFO"), ex);
-                }
-
-                try {
-                    encCertInfo.set(X509CertInfo.KEY, new CertificateX509Key(key));
-
-                } catch (CertificateException e) {
-                    logger.error(CMS.getLogMessage("CMSGW_FAILED_SET_KEY_FROM_CERT_AUTH_ENROLL_1", e.toString()), e);
-                    throw new ECMSGWException(CMS.getUserMessage("CMS_GW_SET_KEY_FROM_CERT_AUTH_ENROLL_FAILED", e.toString()), e);
-
-                } catch (IOException e) {
-                    logger.error(CMS.getLogMessage("CMSGW_FAILED_SET_KEY_FROM_CERT_AUTH_ENROLL_1", e.toString()), e);
-                    throw new ECMSGWException(CMS.getUserMessage("CMS_GW_SET_KEY_FROM_CERT_AUTH_ENROLL_FAILED", e.toString()), e);
-                }
-
-                logger.debug("EnrollServlet: About to fillCertInfoFromAuthToken!");
-                PKIProcessor.fillCertInfoFromAuthToken(encCertInfo, authToken);
-
-                cInfoArray[i++] = encCertInfo;
-                break;
-
-            }
-            if (encCertFound == false) {
-                logger.warn("EnrollServlet: Leaving because Enc Cert not found.");
-                return null;
-            }
-
-            logger.debug("EnrollServlet: returning cInfoArray of length " + cInfoArray.length);
+            logger.debug("EnrollServlet: returning cInfoArray of length {}", cInfoArray.length);
             return cInfoArray;
+
         }
+        logger.warn("EnrollServlet: pairing encryption cert not found!");
+        return null;
+        // pairing encryption cert not found
 
     }
 
@@ -573,7 +576,7 @@ public class EnrollServlet extends CMSServlet {
                         }
                         logger.info(
                                 AuditFormat.ENROLLMENTFORMAT,
-                                req.getRequestId(),
+                                req.getRequestId().toHexString(),
                                 initiative,
                                 authMgr,
                                 status.toString(),
@@ -583,7 +586,7 @@ public class EnrollServlet extends CMSServlet {
                     } else { // no policy violation, from agent
                         logger.info(
                                 AuditFormat.ENROLLMENTFORMAT,
-                                req.getRequestId(),
+                                req.getRequestId().toHexString(),
                                 initiative,
                                 authMgr,
                                 status.toString(),
@@ -596,7 +599,7 @@ public class EnrollServlet extends CMSServlet {
 
                     logger.info(
                             AuditFormat.ENROLLMENTFORMAT,
-                            req.getRequestId(),
+                            req.getRequestId().toHexString(),
                             initiative,
                             authMgr,
                             status.toString(),
@@ -637,7 +640,7 @@ public class EnrollServlet extends CMSServlet {
                         try {
                             logger.info(
                                     AuditFormat.ENROLLMENTFORMAT,
-                                    req.getRequestId(),
+                                    req.getRequestId().toHexString(),
                                     initiative,
                                     authMgr,
                                     "completed with error: " + err,
@@ -692,6 +695,7 @@ public class EnrollServlet extends CMSServlet {
         CAEngine engine = CAEngine.getInstance();
         CAEngineConfig configStore = engine.getConfig();
 
+        Auditor auditor = engine.getAuditor();
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
         String auditRequesterID = ILogger.UNIDENTIFIED;
@@ -700,7 +704,7 @@ public class EnrollServlet extends CMSServlet {
 
         // define variables common to try-catch-blocks
         long startTime = 0;
-        IArgBlock httpParams = null;
+        ArgBlock httpParams = null;
         HttpServletRequest httpReq = null;
         AuthToken authToken = null;
         AuthzToken authzToken = null;
@@ -747,7 +751,7 @@ public class EnrollServlet extends CMSServlet {
                             auditServiceID,
                             auditCertificateSubjectName);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 return;
             }
@@ -759,7 +763,7 @@ public class EnrollServlet extends CMSServlet {
             // retrieve the actual "auditRequesterID"
             if (req != null) {
                 // overwrite "auditRequesterID" if and only if "id" != null
-                id = req.getRequestId().toString();
+                id = req.getRequestId().toHexString();
                 if (id != null) {
                     auditRequesterID = id.trim();
                 }
@@ -811,7 +815,7 @@ public class EnrollServlet extends CMSServlet {
                             auditServiceID,
                             auditCertificateSubjectName);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 throw new ECMSGWException(e.toString());
             }
@@ -853,7 +857,7 @@ public class EnrollServlet extends CMSServlet {
                                 auditServiceID,
                                 auditCertificateSubjectName);
 
-                    audit(auditMessage);
+                    auditor.log(auditMessage);
 
                     throw new ECMSGWException(
                             CMS.getUserMessage("CMS_GW_MISSING_SSL_CLIENT_CERT"));
@@ -893,7 +897,7 @@ public class EnrollServlet extends CMSServlet {
                                 auditServiceID,
                                 auditCertificateSubjectName);
 
-                    audit(auditMessage);
+                    auditor.log(auditMessage);
 
                     throw new ECMSGWException(
                             CMS.getUserMessage(getLocale(httpReq), "CMS_GW_MISSING_CERTINFO"));
@@ -946,7 +950,7 @@ public class EnrollServlet extends CMSServlet {
                                 auditServiceID,
                                 auditCertificateSubjectName);
 
-                    audit(auditMessage);
+                    auditor.log(auditMessage);
 
                     return;
                 }
@@ -1002,23 +1006,21 @@ public class EnrollServlet extends CMSServlet {
                 }
             }
 
-            String cmc = null;
-            String asciiBASE64Blob = httpParams.getValueAsString(CMC_REQUEST, null);
+            String cmcBase64 = httpParams.getValueAsString(CMC_REQUEST, null);
+            logger.debug("EnrollServlet: CMC: " + cmcBase64);
 
-            if (asciiBASE64Blob != null) {
-                int startIndex = asciiBASE64Blob.indexOf(HEADER);
-                int endIndex = asciiBASE64Blob.indexOf(TRAILER);
-                if (startIndex != -1 && endIndex != -1) {
-                    startIndex = startIndex + HEADER.length();
-                    cmc = asciiBASE64Blob.substring(startIndex, endIndex);
-                } else
-                    cmc = asciiBASE64Blob;
-                logger.debug("EnrollServlet: cmc " + cmc);
+            byte[] cmc = null;
+            if (cmcBase64 != null && !cmcBase64.isBlank()) {
+                cmc = CertUtil.parseCSR(cmcBase64);
             }
 
-            String crmf = httpParams.getValueAsString(CRMF_REQUEST, null);
+            String crmfBase64 = httpParams.getValueAsString(CRMF_REQUEST, null);
+            logger.debug("EnrollServlet: CRMF: " + crmfBase64);
 
-            logger.debug("EnrollServlet: crmf " + crmf);
+            byte[] crmf = null;
+            if (crmfBase64 != null && !crmfBase64.isBlank()) {
+                crmf = Utils.base64decode(crmfBase64);
+            }
 
             if (certAuthEnroll == true) {
 
@@ -1049,7 +1051,7 @@ public class EnrollServlet extends CMSServlet {
                                     auditServiceID,
                                     auditCertificateSubjectName);
 
-                        audit(auditMessage);
+                        auditor.log(auditMessage);
 
                         throw new ECMSGWException(e.toString());
                     }
@@ -1078,7 +1080,7 @@ public class EnrollServlet extends CMSServlet {
                                     auditServiceID,
                                     auditCertificateSubjectName);
 
-                        audit(auditMessage);
+                        auditor.log(auditMessage);
 
                         throw new ECMSGWException(
                                 CMS.getUserMessage("CMS_GW_ENCRYPTION_CERT_NOT_FOUND"));
@@ -1105,7 +1107,7 @@ public class EnrollServlet extends CMSServlet {
                                     auditServiceID,
                                     auditCertificateSubjectName);
 
-                        audit(auditMessage);
+                        auditor.log(auditMessage);
 
                         throw new ECMSGWException(e.toString());
                     }
@@ -1114,8 +1116,8 @@ public class EnrollServlet extends CMSServlet {
                      * either crmf or keyGenInfo
                      */
                     if (keyGenInfo != null) {
-                        KeyGenProcessor keyGenProc = new KeyGenProcessor(cmsReq,
-                                this);
+                        KeyGenProcessor keyGenProc = new KeyGenProcessor(cmsReq, this);
+                        keyGenProc.setCMSEngine(engine);
 
                         keyGenProc.fillCertInfo(null, certInfo,
                                 authToken, httpParams);
@@ -1124,18 +1126,22 @@ public class EnrollServlet extends CMSServlet {
                                 sslClientCert.getIssuerDN().toString());
                         logger.debug("EnrollServlet: sslClientCert issuerDN = " +
                                 sslClientCert.getIssuerDN().toString());
-                    } else if (crmf != null && crmf != "") {
-                        CRMFProcessor crmfProc = new CRMFProcessor(cmsReq, this, enforcePop);
 
-                        certInfoArray = crmfProc.fillCertInfoArray(crmf,
-                                    authToken,
-                                    httpParams,
-                                    req);
+                    } else if (crmf != null) {
+                        CRMFProcessor crmfProc = new CRMFProcessor(cmsReq, this, enforcePop);
+                        crmfProc.setCMSEngine(engine);
+
+                        certInfoArray = crmfProc.fillCertInfoArray(
+                                crmf,
+                                authToken,
+                                httpParams,
+                                req);
 
                         req.setExtData(CLIENT_ISSUER,
                                 sslClientCert.getIssuerDN().toString());
                         logger.debug("EnrollServlet: sslClientCert issuerDN = " +
                                 sslClientCert.getIssuerDN().toString());
+
                     } else {
                         logger.error(CMS.getLogMessage("CMSGW_CANT_PROCESS_ENROLL_REQ") +
                                         CMS.getLogMessage("CMSGW_MISSING_KEYGEN_INFO"));
@@ -1152,7 +1158,7 @@ public class EnrollServlet extends CMSServlet {
                                     auditServiceID,
                                     auditCertificateSubjectName);
 
-                        audit(auditMessage);
+                        auditor.log(auditMessage);
 
                         throw new ECMSGWException(
                                 CMS.getUserMessage(getLocale(httpReq), "CMS_GW_MISSING_KEYGEN_INFO"));
@@ -1168,26 +1174,33 @@ public class EnrollServlet extends CMSServlet {
 
                         keyGenProc.fillCertInfo(null, certInfo,
                                 authToken, httpParams);
+
                     } else if (pkcs10 != null) {
-                        PKCS10Processor pkcs10Proc = new PKCS10Processor(cmsReq,
-                                this);
+                        PKCS10Processor pkcs10Proc = new PKCS10Processor(cmsReq, this);
+                        pkcs10Proc.setCMSEngine(engine);
 
                         pkcs10Proc.fillCertInfo(pkcs10, certInfo,
                                 authToken, httpParams);
-                    } else if (cmc != null && cmc != "") {
-                        CMCProcessor cmcProc = new CMCProcessor(cmsReq, this, enforcePop);
 
-                        certInfoArray = cmcProc.fillCertInfoArray(cmc,
-                                    authToken,
-                                    httpParams,
-                                    req);
-                    } else if (crmf != null && crmf != "") {
+                    } else if (cmc != null) {
+                        CMCProcessor cmcProc = new CMCProcessor(cmsReq, this, enforcePop);
+                        cmcProc.setCMSEngine(engine);
+
+                        certInfoArray = cmcProc.fillCertInfoArray(
+                                cmc,
+                                authToken,
+                                httpParams,
+                                req);
+
+                    } else if (crmf != null) {
                         CRMFProcessor crmfProc = new CRMFProcessor(cmsReq, this, enforcePop);
 
-                        certInfoArray = crmfProc.fillCertInfoArray(crmf,
-                                    authToken,
-                                    httpParams,
-                                    req);
+                        certInfoArray = crmfProc.fillCertInfoArray(
+                                crmf,
+                                authToken,
+                                httpParams,
+                                req);
+
                     } else {
                         logger.error(CMS.getLogMessage("CMSGW_CANT_PROCESS_ENROLL_REQ") +
                                         CMS.getLogMessage("CMSGW_MISSING_KEYGEN_INFO"));
@@ -1204,7 +1217,7 @@ public class EnrollServlet extends CMSServlet {
                                     auditServiceID,
                                     auditCertificateSubjectName);
 
-                        audit(auditMessage);
+                        auditor.log(auditMessage);
 
                         throw new ECMSGWException(
                                 CMS.getUserMessage(getLocale(httpReq), "CMS_GW_MISSING_KEYGEN_INFO"));
@@ -1219,23 +1232,33 @@ public class EnrollServlet extends CMSServlet {
                 KeyGenProcessor keyGenProc = new KeyGenProcessor(cmsReq, this);
 
                 keyGenProc.fillCertInfo(null, certInfo, authToken, httpParams);
+
             } else if (pkcs10 != null) {
                 logger.debug("EnrollServlet: Trying PKCS10 with no cert auth.");
                 PKCS10Processor pkcs10Proc = new PKCS10Processor(cmsReq, this);
 
                 pkcs10Proc.fillCertInfo(pkcs10, certInfo, authToken, httpParams);
+
             } else if (cmc != null) {
                 logger.debug("EnrollServlet: Trying CMC with no cert auth.");
                 CMCProcessor cmcProc = new CMCProcessor(cmsReq, this, enforcePop);
 
-                certInfoArray = cmcProc.fillCertInfoArray(cmc, authToken,
-                            httpParams, req);
-            } else if (crmf != null && crmf != "") {
+                certInfoArray = cmcProc.fillCertInfoArray(
+                        cmc,
+                        authToken,
+                        httpParams,
+                        req);
+
+            } else if (crmf != null) {
                 logger.debug("EnrollServlet: Trying CRMF with no cert auth.");
                 CRMFProcessor crmfProc = new CRMFProcessor(cmsReq, this, enforcePop);
 
-                certInfoArray = crmfProc.fillCertInfoArray(crmf, authToken,
-                            httpParams, req);
+                certInfoArray = crmfProc.fillCertInfoArray(
+                        crmf,
+                        authToken,
+                        httpParams,
+                        req);
+
             } else {
                 logger.error(CMS.getLogMessage("CMSGW_CANT_PROCESS_ENROLL_REQ") +
                                 CMS.getLogMessage("CMSGW_MISSING_KEYGEN_INFO"));
@@ -1252,7 +1275,7 @@ public class EnrollServlet extends CMSServlet {
                             auditServiceID,
                             auditCertificateSubjectName);
 
-                audit(auditMessage);
+                auditor.log(auditMessage);
 
                 throw new ECMSGWException(CMS.getUserMessage(getLocale(httpReq), "CMS_GW_MISSING_KEYGEN_INFO"));
             }
@@ -1294,7 +1317,7 @@ public class EnrollServlet extends CMSServlet {
                         auditServiceID,
                         auditCertificateSubjectName);
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
         } catch (EBaseException eAudit1) {
             // store a message in the signed audit log file
@@ -1309,7 +1332,7 @@ public class EnrollServlet extends CMSServlet {
                         auditServiceID,
                         auditCertificateSubjectName);
 
-            audit(auditMessage);
+            auditor.log(auditMessage);
 
             throw eAudit1;
         }
@@ -1338,7 +1361,7 @@ public class EnrollServlet extends CMSServlet {
                     for (int i = 0; i < issuedCerts.length; i++) {
                         // (automated "agent" cert request processed
                         //  - "accepted")
-                        audit(CertRequestProcessedEvent.createSuccessEvent(
+                        auditor.log(CertRequestProcessedEvent.createSuccessEvent(
                                     auditSubjectID,
                                     auditRequesterID,
                                     ILogger.SIGNED_AUDIT_ACCEPTANCE,
@@ -1348,7 +1371,7 @@ public class EnrollServlet extends CMSServlet {
                     cmsReq.setStatus(CMSRequest.ERROR);
 
                     // (automated "agent" cert request processed - "rejected")
-                    audit(CertRequestProcessedEvent.createFailureEvent(
+                    auditor.log(CertRequestProcessedEvent.createFailureEvent(
                                 auditSubjectID,
                                 auditRequesterID,
                                 ILogger.SIGNED_AUDIT_REJECTION,
@@ -1364,7 +1387,7 @@ public class EnrollServlet extends CMSServlet {
 
             if (completed == false) {
                 // (automated "agent" cert request processed - "rejected")
-                audit(CertRequestProcessedEvent.createFailureEvent(
+                auditor.log(CertRequestProcessedEvent.createFailureEvent(
                             auditSubjectID,
                             auditRequesterID,
                             ILogger.SIGNED_AUDIT_REJECTION,
@@ -1393,7 +1416,7 @@ public class EnrollServlet extends CMSServlet {
 
             logger.info(
                     AuditFormat.ENROLLMENTFORMAT,
-                    req.getRequestId(),
+                    req.getRequestId().toHexString(),
                     initiative,
                     mAuthMgr,
                     "completed",
@@ -1414,7 +1437,7 @@ public class EnrollServlet extends CMSServlet {
 
                 for (int i = 0; i < issuedCerts.length; i++) {
                     // (automated "agent" cert request processed - "accepted")
-                    audit(CertRequestProcessedEvent.createSuccessEvent(
+                    auditor.log(CertRequestProcessedEvent.createSuccessEvent(
                                 auditSubjectID,
                                 auditRequesterID,
                                 ILogger.SIGNED_AUDIT_ACCEPTANCE,
@@ -1433,7 +1456,7 @@ public class EnrollServlet extends CMSServlet {
 
                 for (int i = 0; i < issuedCerts.length; i++) {
                     // (automated "agent" cert request processed - "accepted")
-                    audit(CertRequestProcessedEvent.createSuccessEvent(
+                    auditor.log(CertRequestProcessedEvent.createSuccessEvent(
                                 auditSubjectID,
                                 auditRequesterID,
                                 ILogger.SIGNED_AUDIT_ACCEPTANCE,
@@ -1445,7 +1468,7 @@ public class EnrollServlet extends CMSServlet {
                                 e.toString()), e);
 
                 // (automated "agent" cert request processed - "rejected")
-                audit(CertRequestProcessedEvent.createFailureEvent(
+                auditor.log(CertRequestProcessedEvent.createFailureEvent(
                             auditSubjectID,
                             auditRequesterID,
                             ILogger.SIGNED_AUDIT_REJECTION,
@@ -1457,7 +1480,7 @@ public class EnrollServlet extends CMSServlet {
         } catch (EBaseException eAudit1) {
             // store a message in the signed audit log file
             // (automated "agent" cert request processed - "rejected")
-            audit(CertRequestProcessedEvent.createFailureEvent(
+            auditor.log(CertRequestProcessedEvent.createFailureEvent(
                         auditSubjectID,
                         auditRequesterID,
                         ILogger.SIGNED_AUDIT_REJECTION,
@@ -1475,10 +1498,14 @@ public class EnrollServlet extends CMSServlet {
      */
     protected void checkAdminEnroll(CMSRequest cmsReq, X509CertImpl[] issuedCerts)
             throws EBaseException {
+
+        CMSEngine engine = getCMSEngine();
+        CMSGateway gateway = engine.getCMSGateway();
+
         // this is special case, get the admin certificate
         if (mAuthMgr != null && mAuthMgr.equals(AuthSubsystem.PASSWDUSERDB_AUTHMGR_ID)) {
             addAdminAgent(cmsReq, issuedCerts);
-            CMSGateway.disableAdminEnroll();
+            gateway.disableAdminEnroll();
         }
     }
 

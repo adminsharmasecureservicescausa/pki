@@ -21,23 +21,32 @@ import java.util.Date;
 import java.util.Enumeration;
 import java.util.TimerTask;
 
-import com.netscape.certsrv.base.ISecurityDomainSessionTable;
+import com.netscape.certsrv.base.PKIException;
+import com.netscape.certsrv.base.SecurityDomainSessionTable;
 import com.netscape.certsrv.logging.AuditEvent;
 import com.netscape.certsrv.logging.ILogger;
-import com.netscape.cms.logging.Logger;
-import com.netscape.cms.logging.SignedAuditLogger;
 import com.netscape.cmscore.apps.CMS;
+import com.netscape.cmscore.apps.CMSEngine;
+import com.netscape.cmscore.logging.Auditor;
 
 public class SessionTimer extends TimerTask {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(SessionTimer.class);
-    private static Logger signedAuditLogger = SignedAuditLogger.getLogger();
 
-    private ISecurityDomainSessionTable m_sessiontable = null;
+    protected CMSEngine engine;
+    private SecurityDomainSessionTable m_sessiontable = null;
 
-    public SessionTimer(ISecurityDomainSessionTable table) {
+    public SessionTimer(SecurityDomainSessionTable table) {
         super();
         m_sessiontable = table;
+    }
+
+    public CMSEngine getCMSEngine() {
+        return engine;
+    }
+
+    public void setCMSEngine(CMSEngine engine) {
+        this.engine = engine;
     }
 
     @Override
@@ -52,6 +61,8 @@ public class SessionTimer extends TimerTask {
     public void runImpl() throws Exception {
 
         logger.info("SessionTimer: checking security domain sessions");
+
+        Auditor auditor = engine.getAuditor();
         Enumeration<String> keys = m_sessiontable.getSessionIDs();
 
         while (keys.hasMoreElements()) {
@@ -61,19 +72,30 @@ public class SessionTimer extends TimerTask {
             long nowTime = nowDate.getTime();
             long timeToLive = m_sessiontable.getTimeToLive();
 
-            if ((nowTime - beginTime) > timeToLive) {
+            if ((nowTime - beginTime) <= timeToLive) continue;
+
+            logger.info("SessionTimer: Removing expired session: " + sessionId);
+            String auditParams = "operation;;expire_token+token;;" + sessionId;
+
+            try {
                 m_sessiontable.removeEntry(sessionId);
-                logger.info("SessionTimer: removed expired security domain session: " + sessionId);
 
-                // audit message
-                String auditParams = "operation;;expire_token+token;;" + sessionId;
-                String auditMessage = CMS.getLogMessage(
-                                         AuditEvent.SECURITY_DOMAIN_UPDATE,
-                                         "system",
-                                         ILogger.SUCCESS,
-                                         auditParams);
+                String message = CMS.getLogMessage(
+                        AuditEvent.SECURITY_DOMAIN_UPDATE,
+                        "system",
+                        ILogger.SUCCESS,
+                        auditParams);
+                auditor.log(message);
 
-                signedAuditLogger.log(auditMessage);
+            } catch (Exception e) {
+                String message = CMS.getLogMessage(
+                        AuditEvent.SECURITY_DOMAIN_UPDATE,
+                        "system",
+                        ILogger.FAILURE,
+                        auditParams);
+                 auditor.log(message);
+
+                 throw new PKIException("Unable to remove expired session: " + e.getMessage(), e);
             }
         }
     }

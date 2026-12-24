@@ -25,11 +25,14 @@ import java.util.Locale;
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
 import javax.servlet.ServletOutputStream;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
 import org.dogtagpki.server.authentication.AuthToken;
 import org.dogtagpki.server.authorization.AuthzToken;
+import org.dogtagpki.server.ocsp.OCSPEngine;
 import org.mozilla.jss.netscape.security.util.Cert;
 import org.mozilla.jss.netscape.security.x509.X509CRLImpl;
 
@@ -47,14 +50,23 @@ import com.netscape.ocsp.OCSPAuthority;
 
 /**
  * Check the status of a specific certificate
- *
- * @version $Revision$ $Date$
  */
+@WebServlet(
+        name = "ocspCheckCert",
+        urlPatterns = "/agent/ocsp/checkCert",
+        initParams = {
+                @WebInitParam(name="GetClientCert", value="true"),
+                @WebInitParam(name="AuthzMgr",      value="BasicAclAuthz"),
+                @WebInitParam(name="interface",     value="agent"),
+                @WebInitParam(name="authority",     value="ocsp"),
+                @WebInitParam(name="ID",            value="ocspCheckCert"),
+                @WebInitParam(name="AuthMgr",       value="certUserDBAuthMgr"),
+                @WebInitParam(name="resourceID",    value="certServer.ocsp.certificate"),
+                @WebInitParam(name="templatePath",  value="/agent/ocsp/checkCert.template")
+        }
+)
 public class CheckCertServlet extends CMSServlet {
 
-    /**
-     *
-     */
     private static final long serialVersionUID = 7782198059640825050L;
 
     public static final String ATTR_STATUS = "status";
@@ -85,9 +97,12 @@ public class CheckCertServlet extends CMSServlet {
         super.init(sc);
         // override success to display own output.
 
-        mFormPath = "/" + mAuthority.getId() + "/" + TPL_FILE;
+        mFormPath = "/ocsp/" + TPL_FILE;
         mTemplates.remove(CMSRequest.SUCCESS);
-        mOCSPAuthority = (OCSPAuthority) mAuthority;
+
+        OCSPEngine engine = OCSPEngine.getInstance();
+        mOCSPAuthority = engine.getOCSP();
+
         if (mOutputTemplatePath != null)
             mFormPath = mOutputTemplatePath;
     }

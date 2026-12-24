@@ -21,26 +21,22 @@ import org.dogtagpki.server.authentication.AuthToken;
 import org.mozilla.jss.netscape.security.util.Utils;
 
 import com.netscape.certsrv.base.SessionContext;
-import com.netscape.certsrv.evaluators.IAccessEvaluator;
+import com.netscape.certsrv.evaluators.AccessEvaluator;
 import com.netscape.cmscore.apps.CMS;
 
 /**
  * A class represents a IP address acls evaluator.
- * <P>
- *
- * @version $Revision$, $Date$
  */
-public class IPAddressAccessEvaluator implements IAccessEvaluator {
+public class IPAddressAccessEvaluator extends AccessEvaluator {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(IPAddressAccessEvaluator.class);
-
-    private String mType = "ipaddress";
-    private String mDescription = "IP Address evaluator";
 
     /**
      * Class constructor.
      */
     public IPAddressAccessEvaluator() {
+        this.type = "ipaddress";
+        this.description = "IP Address evaluator";
     }
 
     /**
@@ -48,26 +44,6 @@ public class IPAddressAccessEvaluator implements IAccessEvaluator {
      */
     @Override
     public void init() {
-    }
-
-    /**
-     * gets the type name for this acl evaluator
-     *
-     * @return type for this acl evaluator: ipaddress
-     */
-    @Override
-    public String getType() {
-        return mType;
-    }
-
-    /**
-     * gets the description for this acl evaluator
-     *
-     * @return description for this acl evaluator
-     */
-    @Override
-    public String getDescription() {
-        return mDescription;
     }
 
     @Override
@@ -111,16 +87,13 @@ public class IPAddressAccessEvaluator implements IAccessEvaluator {
         value = Utils.stripQuotes(value);
         String ipaddress = (String) mSC.get(SessionContext.IPADDRESS);
 
-        if (type.equals(mType)) {
+        if (type.equals(this.type)) {
             if (ipaddress == null) {
                 logger.warn("IPAddressAccessEvaluator: " + CMS.getLogMessage("EVALUATOR_IPADDRESS_NULL"));
                 return false;
             }
-            if (op.equals("=")) {
-                return ipaddress.matches(value);
-            } else {
-                return !(ipaddress.matches(value));
-            }
+            boolean ipMatches = ipaddress.matches(value);
+            return op.equals("=") ? ipMatches : !ipMatches;
 
         }
 

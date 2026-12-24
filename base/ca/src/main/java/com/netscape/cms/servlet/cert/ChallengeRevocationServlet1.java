@@ -20,7 +20,6 @@ package com.netscape.cms.servlet.cert;
 import java.io.IOException;
 import java.math.BigInteger;
 import java.util.Date;
-import java.util.Enumeration;
 import java.util.Locale;
 import java.util.Vector;
 
@@ -43,7 +42,6 @@ import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 import com.netscape.ca.CRLIssuingPoint;
 import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
 import com.netscape.certsrv.logging.AuditFormat;
 import com.netscape.certsrv.request.RequestStatus;
 import com.netscape.cms.servlet.base.CMSServlet;
@@ -55,8 +53,8 @@ import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.authentication.AuthSubsystem;
 import com.netscape.cmscore.base.ArgBlock;
 import com.netscape.cmscore.dbs.CertRecord;
-import com.netscape.cmscore.dbs.CertRecordList;
 import com.netscape.cmscore.dbs.CertificateRepository;
+import com.netscape.cmscore.dbs.RecordPagedList;
 import com.netscape.cmscore.ldap.CAPublisherProcessor;
 import com.netscape.cmscore.request.CertRequestRepository;
 import com.netscape.cmscore.request.Request;
@@ -107,14 +105,11 @@ public class ChallengeRevocationServlet1 extends CMSServlet {
         super.init(sc);
 
         CAEngine engine = CAEngine.getInstance();
-        String authorityId = mAuthority.getId();
 
-        mFormPath = "/" + authorityId + "/" + TPL_FILE;
+        mFormPath = "/ca/" + TPL_FILE;
 
         mTemplates.remove(CMSRequest.SUCCESS);
-        if (mAuthority instanceof CertificateAuthority) {
-            mCertDB = engine.getCertificateRepository();
-        }
+        mCertDB = engine.getCertificateRepository();
 
         mPublisherProcessor = engine.getPublisherProcessor();
         mQueue = engine.getRequestQueue();
@@ -132,7 +127,7 @@ public class ChallengeRevocationServlet1 extends CMSServlet {
      */
     @Override
     protected void process(CMSRequest cmsReq) throws EBaseException {
-        IArgBlock httpParams = cmsReq.getHttpParams();
+        ArgBlock httpParams = cmsReq.getHttpParams();
         HttpServletRequest req = cmsReq.getHttpReq();
         HttpServletResponse resp = cmsReq.getHttpResp();
 
@@ -206,12 +201,10 @@ public class ChallengeRevocationServlet1 extends CMSServlet {
         }
 
         if (serialNoArray != null && serialNoArray.length > 0) {
-            if (mAuthority instanceof CertificateAuthority) {
-                certs = new X509CertImpl[serialNoArray.length];
+            certs = new X509CertImpl[serialNoArray.length];
 
-                for (int i = 0; i < serialNoArray.length; i++) {
-                    certs[i] = cr.getX509Certificate(serialNoArray[i]);
-                }
+            for (int i = 0; i < serialNoArray.length; i++) {
+                certs[i] = cr.getX509Certificate(serialNoArray[i]);
             }
 
             header.addIntegerValue("totalRecordCount", serialNoArray.length);
@@ -272,7 +265,7 @@ public class ChallengeRevocationServlet1 extends CMSServlet {
         }
     }
 
-    private void process(CMSTemplateParams argSet, IArgBlock header,
+    private void process(CMSTemplateParams argSet, ArgBlock header,
             int reason, Date invalidityDate,
             String initiative,
             HttpServletRequest req,
@@ -312,35 +305,31 @@ public class ChallengeRevocationServlet1 extends CMSServlet {
                 entryExtn.set(invalidityDateExtn.getName(), invalidityDateExtn);
             }
 
-            if (mAuthority instanceof CertificateAuthority) {
-                CertRecordList list = mCertDB.findCertRecordsInList(revokeAll, null, totalRecordCount);
-                Enumeration<CertRecord> e = list.getCertRecords(0, totalRecordCount - 1);
+            RecordPagedList<CertRecord> list = mCertDB.findPagedCertRecords(revokeAll, null, null);
 
-                while (e != null && e.hasMoreElements()) {
-                    CertRecord rec = e.nextElement();
-                    X509CertImpl cert = rec.getCertificate();
-                    ArgBlock rarg = new ArgBlock();
+            for (CertRecord rec: list) {
+                X509CertImpl cert = rec.getCertificate();
+                ArgBlock rarg = new ArgBlock();
 
-                    rarg.addBigIntegerValue("serialNumber",
-                            cert.getSerialNumber(), 16);
+                rarg.addBigIntegerValue("serialNumber",
+                        cert.getSerialNumber(), 16);
 
-                    if (rec.getStatus().equals(CertRecord.STATUS_REVOKED)) {
-                        rarg.addStringValue("error", "Certificate " +
-                                cert.getSerialNumber().toString() +
-                                " is already revoked.");
-                    } else {
-                        oldCertsV.addElement(cert);
+                if (rec.getStatus().equals(CertRecord.STATUS_REVOKED)) {
+                    rarg.addStringValue("error", "Certificate " +
+                            cert.getSerialNumber().toString() +
+                            " is already revoked.");
+                } else {
+                    oldCertsV.addElement(cert);
 
-                        RevokedCertImpl revCertImpl =
-                                new RevokedCertImpl(cert.getSerialNumber(),
-                                        new Date(), entryExtn);
+                    RevokedCertImpl revCertImpl =
+                            new RevokedCertImpl(cert.getSerialNumber(),
+                                    new Date(), entryExtn);
 
-                        revCertImplsV.addElement(revCertImpl);
-                        count++;
-                        rarg.addStringValue("error", null);
-                    }
-                    argSet.addRepeatRecord(rarg);
+                    revCertImplsV.addElement(revCertImpl);
+                    count++;
+                    rarg.addStringValue("error", null);
                 }
+                argSet.addRepeatRecord(rarg);
             }
 
             header.addIntegerValue("totalRecordCount", count);
@@ -452,56 +441,55 @@ public class ChallengeRevocationServlet1 extends CMSServlet {
                         }
                     }
                 }
-                if (mAuthority instanceof CertificateAuthority) {
-                    // let known update and publish status of all crls.
-                    for (CRLIssuingPoint crl : engine.getCRLIssuingPoints()) {
-                        String crlId = crl.getId();
 
-                        if (crlId.equals(CertificateAuthority.PROP_MASTER_CRL))
+                // let known update and publish status of all crls.
+                for (CRLIssuingPoint crl : engine.getCRLIssuingPoints()) {
+                    String crlId = crl.getId();
+
+                    if (crlId.equals(CertificateAuthority.PROP_MASTER_CRL))
+                        continue;
+                    String updateStatusStr = crl.getCrlUpdateStatusStr();
+                    Integer updateResult = revReq.getExtDataInInteger(updateStatusStr);
+
+                    if (updateResult != null) {
+                        if (updateResult.equals(Request.RES_SUCCESS)) {
+                            logger.debug("ChallengeRevcationServlet1: "
+                                    + CMS.getLogMessage("ADMIN_SRVLT_ADDING_HEADER",
+                                            updateStatusStr));
+                            header.addStringValue(updateStatusStr, "yes");
+                        } else {
+                            String updateErrorStr = crl.getCrlUpdateErrorStr();
+
+                            logger.debug("ChallengeRevcationServlet1: "
+                                    + CMS.getLogMessage("ADMIN_SRVLT_ADDING_HEADER_NO",
+                                            updateStatusStr));
+                            header.addStringValue(updateStatusStr, "no");
+                            String error =
+                                    revReq.getExtDataInString(updateErrorStr);
+
+                            if (error != null)
+                                header.addStringValue(updateErrorStr,
+                                        error);
+                        }
+                        String publishStatusStr = crl.getCrlPublishStatusStr();
+                        Integer publishResult =
+                                revReq.getExtDataInInteger(publishStatusStr);
+
+                        if (publishResult == null)
                             continue;
-                        String updateStatusStr = crl.getCrlUpdateStatusStr();
-                        Integer updateResult = revReq.getExtDataInInteger(updateStatusStr);
+                        if (publishResult.equals(Request.RES_SUCCESS)) {
+                            header.addStringValue(publishStatusStr, "yes");
+                        } else {
+                            String publishErrorStr =
+                                    crl.getCrlPublishErrorStr();
 
-                        if (updateResult != null) {
-                            if (updateResult.equals(Request.RES_SUCCESS)) {
-                                logger.debug("ChallengeRevcationServlet1: "
-                                        + CMS.getLogMessage("ADMIN_SRVLT_ADDING_HEADER",
-                                                updateStatusStr));
-                                header.addStringValue(updateStatusStr, "yes");
-                            } else {
-                                String updateErrorStr = crl.getCrlUpdateErrorStr();
+                            header.addStringValue(publishStatusStr, "no");
+                            String error =
+                                    revReq.getExtDataInString(publishErrorStr);
 
-                                logger.debug("ChallengeRevcationServlet1: "
-                                        + CMS.getLogMessage("ADMIN_SRVLT_ADDING_HEADER_NO",
-                                                updateStatusStr));
-                                header.addStringValue(updateStatusStr, "no");
-                                String error =
-                                        revReq.getExtDataInString(updateErrorStr);
-
-                                if (error != null)
-                                    header.addStringValue(updateErrorStr,
-                                            error);
-                            }
-                            String publishStatusStr = crl.getCrlPublishStatusStr();
-                            Integer publishResult =
-                                    revReq.getExtDataInInteger(publishStatusStr);
-
-                            if (publishResult == null)
-                                continue;
-                            if (publishResult.equals(Request.RES_SUCCESS)) {
-                                header.addStringValue(publishStatusStr, "yes");
-                            } else {
-                                String publishErrorStr =
-                                        crl.getCrlPublishErrorStr();
-
-                                header.addStringValue(publishStatusStr, "no");
-                                String error =
-                                        revReq.getExtDataInString(publishErrorStr);
-
-                                if (error != null)
-                                    header.addStringValue(
-                                            publishErrorStr, error);
-                            }
+                            if (error != null)
+                                header.addStringValue(
+                                        publishErrorStr, error);
                         }
                     }
                 }

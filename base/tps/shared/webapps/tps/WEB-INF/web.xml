@@ -7,149 +7,11 @@
 
     <display-name>Token Processing Service</display-name>
 
-    <servlet>
-        <servlet-name>tpsug</servlet-name>
-        <servlet-class>com.netscape.cms.servlet.admin.UsrGrpAdminServlet</servlet-class>
-        <init-param>
-            <param-name>ID</param-name>
-            <param-value>tpsug</param-value>
-        </init-param>
-        <init-param>
-            <param-name>AuthzMgr</param-name>
-            <param-value>BasicAclAuthz</param-value>
-        </init-param>
-    </servlet>
-
-    <servlet>
-        <servlet-name>tpslog</servlet-name>
-        <servlet-class>com.netscape.cms.servlet.admin.LogAdminServlet</servlet-class>
-        <init-param>
-            <param-name>ID</param-name>
-            <param-value>tpslog</param-value> </init-param>
-        <init-param>
-            <param-name>AuthzMgr</param-name>
-            <param-value>BasicAclAuthz</param-value>
-        </init-param>
-    </servlet>
-
-    <servlet>
-        <servlet-name>tpsGetStatus </servlet-name>
-        <servlet-class> com.netscape.cms.servlet.csadmin.GetStatus</servlet-class>
-        <init-param>
-            <param-name>GetClientCert</param-name>
-            <param-value>false</param-value>
-        </init-param>
-        <init-param>
-            <param-name>authority</param-name>
-            <param-value>tps</param-value>
-        </init-param>
-        <init-param>
-            <param-name>ID</param-name>
-            <param-value>tpsGetStatus</param-value>
-        </init-param>
-    </servlet>
-
-    <servlet>
-        <servlet-name>tpsGetConfigEntries</servlet-name>
-        <servlet-class>com.netscape.cms.servlet.csadmin.GetConfigEntries</servlet-class>
-        <init-param>
-            <param-name>GetClientCert</param-name>
-            <param-value>false</param-value>
-        </init-param>
-        <init-param>
-            <param-name>authority</param-name>
-            <param-value>tps</param-value>
-        </init-param>
-        <init-param>
-            <param-name>ID</param-name>
-            <param-value>tpsGetConfigEntries</param-value>
-        </init-param>
-        <init-param>
-            <param-name>AuthzMgr</param-name>
-            <param-value>BasicAclAuthz</param-value>
-        </init-param>
-        <init-param>
-            <param-name>AuthMgr</param-name>
-            <param-value>TokenAuth</param-value>
-        </init-param>
-        <init-param>
-            <param-name>resourceID</param-name>
-            <param-value>certServer.clone.configuration.GetConfigEntries</param-value>
-        </init-param>
-    </servlet>
-
-    <servlet>
-     <servlet-name>phoneHome</servlet-name>
-     <servlet-class>org.dogtagpki.server.tps.TPSPhoneHome</servlet-class>
-    </servlet>
-
-    <servlet>
-        <servlet-name>tps</servlet-name>
-        <servlet-class>org.dogtagpki.server.tps.TPSServlet</servlet-class>
-    </servlet>
-
-    <listener>
-        <listener-class>org.jboss.resteasy.plugins.server.servlet.ResteasyBootstrap</listener-class>
-    </listener>
-
-    <context-param>
-        <param-name>resteasy.servlet.mapping.prefix</param-name>
-        <param-value>/rest</param-value>
-    </context-param>
-
-    <context-param>
-        <param-name>resteasy.resource.method-interceptors</param-name>
-        <param-value>org.jboss.resteasy.core.ResourceMethodSecurityInterceptor</param-value>
-    </context-param>
-
-    <servlet>
-        <servlet-name>Resteasy</servlet-name>
-        <servlet-class>org.jboss.resteasy.plugins.server.servlet.HttpServletDispatcher</servlet-class>
-        <init-param>
-            <param-name>javax.ws.rs.Application</param-name>
-            <param-value>org.dogtagpki.server.tps.rest.TPSApplication</param-value>
-        </init-param>
-    </servlet>
-
-    <servlet-mapping>
-        <servlet-name>Resteasy</servlet-name>
-        <url-pattern>/rest/*</url-pattern>
-    </servlet-mapping>
-
-    <servlet-mapping>
-        <servlet-name>tpsug</servlet-name>
-        <url-pattern>/ug</url-pattern>
-    </servlet-mapping>
-
-    <servlet-mapping>
-        <servlet-name>tpslog</servlet-name>
-        <url-pattern>/log</url-pattern>
-    </servlet-mapping>
-
-    <servlet-mapping>
-        <servlet-name>tpsGetStatus</servlet-name>
-        <url-pattern>/admin/tps/getStatus</url-pattern>
-    </servlet-mapping>
-
-    <servlet-mapping>
-        <servlet-name>tpsGetConfigEntries</servlet-name>
-        <url-pattern>/admin/tps/getConfigEntries</url-pattern>
-    </servlet-mapping>
-
-    <servlet-mapping>
-        <servlet-name>phoneHome</servlet-name>
-        <url-pattern>/phoneHome</url-pattern>
-    </servlet-mapping>
-
-    <servlet-mapping>
-        <servlet-name>tps</servlet-name>
-        <url-pattern>/tps</url-pattern>
-    </servlet-mapping>
-
     <security-constraint>
         <web-resource-collection>
             <web-resource-name>Account Services</web-resource-name>
-            <url-pattern>/rest/account/*</url-pattern>
+            <url-pattern>/v1/account/*</url-pattern>
+            <url-pattern>/v2/account/*</url-pattern>
         </web-resource-collection>
         <auth-constraint>
             <role-name>*</role-name>
@@ -162,7 +24,8 @@
     <security-constraint>
         <web-resource-collection>
             <web-resource-name>Admin Services</web-resource-name>
-            <url-pattern>/rest/admin/*</url-pattern>
+            <url-pattern>/v1/admin/*</url-pattern>
+            <url-pattern>/v2/admin/*</url-pattern>
         </web-resource-collection>
         <auth-constraint>
             <role-name>*</role-name>
@@ -175,7 +38,8 @@
     <security-constraint>
         <web-resource-collection>
             <web-resource-name>Audit</web-resource-name>
-            <url-pattern>/rest/audit/*</url-pattern>
+            <url-pattern>/v1/audit/*</url-pattern>
+            <url-pattern>/v2/audit/*</url-pattern>
         </web-resource-collection>
         <auth-constraint>
             <role-name>*</role-name>
@@ -188,7 +52,8 @@
     <security-constraint>
         <web-resource-collection>
             <web-resource-name>Authenticators</web-resource-name>
-            <url-pattern>/rest/authenticators/*</url-pattern>
+            <url-pattern>/v1/authenticators/*</url-pattern>
+            <url-pattern>/v2/authenticators/*</url-pattern>
         </web-resource-collection>
         <auth-constraint>
             <role-name>*</role-name>
@@ -201,7 +66,8 @@
     <security-constraint>
         <web-resource-collection>
             <web-resource-name>Configuration</web-resource-name>
-            <url-pattern>/rest/config/*</url-pattern>
+            <url-pattern>/v1/config/*</url-pattern>
+            <url-pattern>/v2/config/*</url-pattern>
         </web-resource-collection>
         <auth-constraint>
             <role-name>*</role-name>
@@ -214,7 +80,8 @@
     <security-constraint>
         <web-resource-collection>
             <web-resource-name>Connectors</web-resource-name>
-            <url-pattern>/rest/connectors/*</url-pattern>
+            <url-pattern>/v1/connectors/*</url-pattern>
+            <url-pattern>/v2/connectors/*</url-pattern>
         </web-resource-collection>
         <auth-constraint>
             <role-name>*</role-name>
@@ -227,7 +94,8 @@
     <security-constraint>
         <web-resource-collection>
             <web-resource-name>Profiles</web-resource-name>
-            <url-pattern>/rest/profiles/*</url-pattern>
+            <url-pattern>/v1/profiles/*</url-pattern>
+            <url-pattern>/v2/profiles/*</url-pattern>
         </web-resource-collection>
         <auth-constraint>
             <role-name>*</role-name>
@@ -240,7 +108,8 @@
     <security-constraint>
         <web-resource-collection>
             <web-resource-name>Profile Mappings</web-resource-name>
-            <url-pattern>/rest/profile-mappings/*</url-pattern>
+            <url-pattern>/v1/profile-mappings/*</url-pattern>
+            <url-pattern>/v2/profile-mappings/*</url-pattern>
         </web-resource-collection>
         <auth-constraint>
             <role-name>*</role-name>
@@ -253,7 +122,8 @@
     <security-constraint>
         <web-resource-collection>
             <web-resource-name>Self Tests</web-resource-name>
-            <url-pattern>/rest/selftests/*</url-pattern>
+            <url-pattern>/v1/selftests/*</url-pattern>
+            <url-pattern>/v2/selftests/*</url-pattern>
         </web-resource-collection>
         <auth-constraint>
             <role-name>*</role-name>
@@ -266,7 +136,8 @@
     <security-constraint>
         <web-resource-collection>
             <web-resource-name>Token Services</web-resource-name>
-            <url-pattern>/rest/tokens/*</url-pattern>
+            <url-pattern>/v1/tokens/*</url-pattern>
+            <url-pattern>/v2/tokens/*</url-pattern>
         </web-resource-collection>
         <auth-constraint>
             <role-name>*</role-name>

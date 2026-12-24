@@ -46,6 +46,9 @@ public class ClientCertModifyCLI extends CommandCLI {
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
+
         Option option = new Option(null, "trust", true, "Trust flags. Default: u,u,u.");
         option.setArgName("trust flags");
         options.addOption(option);
@@ -53,6 +56,9 @@ public class ClientCertModifyCLI extends CommandCLI {
 
     @Override
     public void execute(CommandLine cmd) throws Exception {
+
+        logger.warn("The pki client-cert-mod has been deprecated. Use the following command instead:");
+        logger.warn("  $ pki nss-cert-mod --trust-flags <flags> <nickname>");
 
         String[] cmdArgs = cmd.getArgs();
 

@@ -13,7 +13,7 @@ import javax.crypto.spec.RC2ParameterSpec;
 
 import org.dogtagpki.server.kra.KRAEngine;
 import org.dogtagpki.server.kra.KRAEngineConfig;
-import org.dogtagpki.server.kra.rest.KeyRequestService;
+import org.dogtagpki.server.kra.rest.base.KeyRequestProcessor;
 import org.mozilla.jss.asn1.OBJECT_IDENTIFIER;
 import org.mozilla.jss.asn1.OCTET_STRING;
 import org.mozilla.jss.crypto.CryptoToken;
@@ -38,17 +38,14 @@ import org.mozilla.jss.util.Password;
 
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.dbs.keydb.KeyId;
-import com.netscape.certsrv.key.KeyRequestResource;
+import com.netscape.certsrv.key.KeyParameters;
 import com.netscape.certsrv.kra.EKRAException;
 import com.netscape.certsrv.logging.event.SecurityDataArchivalProcessedEvent;
 import com.netscape.certsrv.request.RequestId;
-import com.netscape.certsrv.security.IStorageKeyUnit;
-import com.netscape.certsrv.security.ITransportKeyUnit;
-import com.netscape.cms.logging.Logger;
-import com.netscape.cms.logging.SignedAuditLogger;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.dbs.KeyRecord;
 import com.netscape.cmscore.dbs.KeyRepository;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.request.Request;
 import com.netscape.cmscore.security.JssSubsystem;
 import com.netscape.cmsutil.crypto.CryptoUtil;
@@ -56,15 +53,14 @@ import com.netscape.cmsutil.crypto.CryptoUtil;
 public class SecurityDataProcessor {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(SecurityDataProcessor.class);
-    private static Logger signedAuditLogger = SignedAuditLogger.getLogger();
 
     public final static String ATTR_KEY_RECORD = "keyRecord";
     public static final String ATTR_SERIALNO = "serialNumber";
     private final static String STATUS_ACTIVE = "active";
 
     private KeyRecoveryAuthority kra;
-    private ITransportKeyUnit transportUnit = null;
-    private IStorageKeyUnit storageUnit = null;
+    private TransportKeyUnit transportUnit;
+    private StorageKeyUnit storageUnit;
     private KeyRepository keyRepository = null;
 
     private boolean useOAEPKeyWrap = false;
@@ -76,7 +72,8 @@ public class SecurityDataProcessor {
         this.kra = kra;
         transportUnit = kra.getTransportKeyUnit();
         storageUnit = kra.getStorageKeyUnit();
-        keyRepository = kra.getKeyRepository();
+        KRAEngine engine = KRAEngine.getInstance();
+        keyRepository = engine.getKeyRepository();
     }
 
     public boolean archive(Request request)
@@ -112,19 +109,21 @@ public class SecurityDataProcessor {
         try {
             config = engine.getConfig();
             allowEncDecrypt_archival = config.getBoolean("kra.allowEncDecrypt.archival", false);
-            useOAEPKeyWrap = config.getBoolean("keyWrap.useOAEP", false);
+            useOAEPKeyWrap = config.getUseOAEPKeyWrap();
         } catch (Exception e) {
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_ERROR", e.toString()));
         }
 
 
         String owner = request.getExtDataInString(Request.ATTR_REQUEST_OWNER);
+
+        Auditor auditor = engine.getAuditor();
         String auditSubjectID = owner;
 
         //Check here even though restful layer checks for this.
         if (clientKeyId == null || dataType == null) {
 
-            signedAuditLogger.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
+            auditor.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
                     auditSubjectID,
                     null,
                     requestId,
@@ -174,9 +173,9 @@ public class SecurityDataProcessor {
         String keyType = null;
         byte [] tmp_unwrapped = null;
         byte [] unwrapped = null;
-        if (dataType.equals(KeyRequestResource.SYMMETRIC_KEY_TYPE)) {
+        if (dataType.equals(KeyParameters.SYMMETRIC_KEY_TYPE)) {
             // Symmetric Key
-            keyType = KeyRequestResource.SYMMETRIC_KEY_TYPE;
+            keyType = KeyParameters.SYMMETRIC_KEY_TYPE;
 
             if (allowEncDecrypt_archival) {
                 try {
@@ -207,15 +206,15 @@ public class SecurityDataProcessor {
                             algStr,
                             sparams,
                             secdata,
-                            KeyRequestService.SYMKEY_TYPES.get(algorithm),
+                            KeyRequestProcessor.SYMKEY_TYPES.get(algorithm),
                             strength);
                 } catch (Exception e) {
                     throw new EBaseException("Unable to decrypt symmetric key: " + e.getMessage(), e);
                 }
             }
 
-        } else if (dataType.equals(KeyRequestResource.PASS_PHRASE_TYPE)) {
-            keyType = KeyRequestResource.PASS_PHRASE_TYPE;
+        } else if (dataType.equals(KeyParameters.PASS_PHRASE_TYPE)) {
+            keyType = KeyParameters.PASS_PHRASE_TYPE;
             try {
                 securityData = transportUnit.decryptExternalPrivate(
                         wrappedSessionKey,
@@ -247,7 +246,7 @@ public class SecurityDataProcessor {
                 doEncrypt = true;
             } else { // We have no data.
 
-                signedAuditLogger.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
+                auditor.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
                         auditSubjectID,
                         null,
                         requestId,
@@ -261,7 +260,7 @@ public class SecurityDataProcessor {
         } catch (Exception e) {
             logger.error("Failed to create security data to archive: " + e.getMessage(), e);
 
-            signedAuditLogger.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
+            auditor.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
                     auditSubjectID,
                     null,
                     requestId,
@@ -292,7 +291,7 @@ public class SecurityDataProcessor {
 
         if (rec.getSerialNumber() != null) {
 
-            signedAuditLogger.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
+            auditor.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
                     auditSubjectID,
                     null,
                     requestId,
@@ -309,7 +308,7 @@ public class SecurityDataProcessor {
         if (serialNo == null) {
             logger.error(CMS.getLogMessage("CMSCORE_KRA_GET_NEXT_SERIAL"));
 
-            signedAuditLogger.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
+            auditor.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
                     auditSubjectID,
                     null,
                     requestId,
@@ -325,7 +324,7 @@ public class SecurityDataProcessor {
         rec.set(KeyRecord.ATTR_DATA_TYPE, keyType);
         rec.set(KeyRecord.ATTR_STATUS, STATUS_ACTIVE);
 
-        if (dataType.equals(KeyRequestResource.SYMMETRIC_KEY_TYPE)) {
+        if (dataType.equals(KeyParameters.SYMMETRIC_KEY_TYPE)) {
             rec.set(KeyRecord.ATTR_ALGORITHM, algorithm);
             rec.set(KeyRecord.ATTR_KEY_SIZE, strength);
         }
@@ -335,11 +334,12 @@ public class SecurityDataProcessor {
         }
 
         try {
-            rec.setWrappingParams(params, doEncrypt);
+            String storageKeyAlg = storageUnit.getPublicKey().getAlgorithm();
+            rec.setWrappingParams(params, doEncrypt, storageKeyAlg);
         } catch (Exception e) {
             logger.error("Unable to store wrapping parameters: " + e.getMessage(), e);
 
-            signedAuditLogger.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
+            auditor.log(SecurityDataArchivalProcessedEvent.createFailureEvent(
                     auditSubjectID,
                     null,
                     requestId,
@@ -355,7 +355,7 @@ public class SecurityDataProcessor {
 
         keyRepository.addKeyRecord(rec);
 
-        signedAuditLogger.log(SecurityDataArchivalProcessedEvent.createSuccessEvent(
+        auditor.log(SecurityDataArchivalProcessedEvent.createSuccessEvent(
                 auditSubjectID,
                 null,
                 requestId,
@@ -381,7 +381,7 @@ public class SecurityDataProcessor {
         try {
             config = engine.getConfig();
             allowEncDecrypt_recovery = config.getBoolean("kra.allowEncDecrypt.recovery", false);
-            useOAEPKeyWrap = config.getBoolean("keyWrap.useOAEP", false);
+            useOAEPKeyWrap = config.getUseOAEPKeyWrap();
         } catch (Exception e) {
             throw new EBaseException(CMS.getUserMessage("CMS_BASE_CERT_ERROR", e.toString()));
         }
@@ -417,7 +417,7 @@ public class SecurityDataProcessor {
         KeyRecord keyRecord = keyRepository.readKeyRecord(keyId.toBigInteger());
 
         String dataType = (String) keyRecord.get(KeyRecord.ATTR_DATA_TYPE);
-        if (dataType == null) dataType = KeyRequestResource.ASYMMETRIC_KEY_TYPE;
+        if (dataType == null) dataType = KeyParameters.ASYMMETRIC_KEY_TYPE;
 
         SymmetricKey unwrappedSess = null;
         SymmetricKey symKey = null;
@@ -431,7 +431,7 @@ public class SecurityDataProcessor {
             encrypted = allowEncDecrypt_recovery;
         }
 
-        if (dataType.equals(KeyRequestResource.SYMMETRIC_KEY_TYPE)) {
+        if (dataType.equals(KeyParameters.SYMMETRIC_KEY_TYPE)) {
             if (encrypted) {
                 logger.debug("Recover symmetric key by decrypting as per allowEncDecrypt_recovery: true.");
                 unwrappedSecData = recoverSecurityData(keyRecord);
@@ -439,9 +439,9 @@ public class SecurityDataProcessor {
                 symKey = recoverSymKey(keyRecord);
             }
 
-        } else if (dataType.equals(KeyRequestResource.PASS_PHRASE_TYPE)) {
+        } else if (dataType.equals(KeyParameters.PASS_PHRASE_TYPE)) {
             unwrappedSecData = recoverSecurityData(keyRecord);
-        } else if (dataType.equals(KeyRequestResource.ASYMMETRIC_KEY_TYPE)) {
+        } else if (dataType.equals(KeyParameters.ASYMMETRIC_KEY_TYPE)) {
             try {
                 if (encrypted) {
                     logger.debug("Recover asymmetric key by decrypting as per allowEncDecrypt_recovery: true.");
@@ -486,17 +486,27 @@ public class SecurityDataProcessor {
 
         byte[] iv = null;
         byte[] iv_wrap = null;
+        // Check if client provided IV in the request
+        String ivStr_in = null;
+
+        // Only generate IVs if client doesn't provide.
         try {
-            iv = generate_iv(
-                    payloadEncryptOID,
-                    transportUnit.getOldWrappingParams().getPayloadEncryptionAlgorithm());
+             ivStr_in = (String) params.get(Request.SECURITY_DATA_IV_STRING_IN);
+             iv = ivStr_in != null ? Utils.base64decode(ivStr_in) : null;
+
+            if (iv == null) {
+                iv = generate_iv(
+                        payloadEncryptOID,
+                        transportUnit.getOldWrappingParams().getPayloadEncryptionAlgorithm());
+            }
             iv_wrap = generate_wrap_iv(
-                    payloadWrapName,
-                    transportUnit.getOldWrappingParams().getPayloadWrapAlgorithm());
+                payloadWrapName,
+                transportUnit.getOldWrappingParams().getPayloadWrapAlgorithm());
         } catch (Exception e1) {
             jssSubsystem.obscureBytes(unwrappedSecData);
-            throw new EBaseException("Failed to generate IV when wrapping secret", e1);
+            throw new EBaseException("Failed to generate IV data when wrapping secret", e1);
         }
+
         String ivStr = iv != null? Utils.base64encode(iv, false): null;
         String ivStr_wrap = iv_wrap != null ? Utils.base64encode(iv_wrap, false): null;
 
@@ -559,7 +569,7 @@ public class SecurityDataProcessor {
                 jssSubsystem.obscureChars(passChars);
 
 
-                if (dataType.equals(KeyRequestResource.SYMMETRIC_KEY_TYPE)) {
+                if (dataType.equals(KeyParameters.SYMMETRIC_KEY_TYPE)) {
 
                     logger.debug("SecurityDataProcessor.recover(): wrap or encrypt stored symmetric key with transport passphrase");
                     if (encrypted) {
@@ -569,11 +579,11 @@ public class SecurityDataProcessor {
                         pbeWrappedData = createEncryptedContentInfo(ct, symKey, null, null, pass);
                     }
 
-                } else if (dataType.equals(KeyRequestResource.PASS_PHRASE_TYPE)) {
+                } else if (dataType.equals(KeyParameters.PASS_PHRASE_TYPE)) {
 
                     logger.debug("SecurityDataProcessor.recover(): encrypt stored passphrase with transport passphrase");
                     pbeWrappedData = createEncryptedContentInfo(ct, null, unwrappedSecData, null, pass);
-                } else if (dataType.equals(KeyRequestResource.ASYMMETRIC_KEY_TYPE)) {
+                } else if (dataType.equals(KeyParameters.ASYMMETRIC_KEY_TYPE)) {
                     if (encrypted) {
                         logger.debug("SecurityDataProcessor.recover(): allowEncDecyypt_recovery: true, asymmetric key:  create blob with unwrapped key.");
                         pbeWrappedData = createEncryptedContentInfo(ct, null, unwrappedSecData, null, pass);
@@ -601,7 +611,7 @@ public class SecurityDataProcessor {
         } else {
             logger.debug("SecurityDataProcessor.recover(): secure retrieved data with session key");
 
-            if (dataType.equals(KeyRequestResource.SYMMETRIC_KEY_TYPE)) {
+            if (dataType.equals(KeyParameters.SYMMETRIC_KEY_TYPE)) {
                 logger.debug("SecurityDataProcessor.recover(): wrap or encrypt stored symmetric key with session key");
                 try {
                     if (encrypted) {
@@ -630,7 +640,7 @@ public class SecurityDataProcessor {
                     throw new EBaseException("Cannot wrap symmetric key: " + e, e);
                 }
 
-            } else if (dataType.equals(KeyRequestResource.PASS_PHRASE_TYPE)) {
+            } else if (dataType.equals(KeyParameters.PASS_PHRASE_TYPE)) {
                 logger.debug("SecurityDataProcessor.recover(): encrypt stored passphrase with session key");
                 try {
                     unwrappedSess = transportUnit.unwrap_session_key(ct, wrappedSessKey,
@@ -647,7 +657,7 @@ public class SecurityDataProcessor {
                     throw new EBaseException("Cannot encrypt passphrase: " + e, e);
                 }
 
-            } else if (dataType.equals(KeyRequestResource.ASYMMETRIC_KEY_TYPE)) {
+            } else if (dataType.equals(KeyParameters.ASYMMETRIC_KEY_TYPE)) {
                 logger.debug("SecurityDataProcessor.recover(): wrap or encrypt stored private key with session key");
                 try {
                     if (encrypted) {
@@ -689,7 +699,7 @@ public class SecurityDataProcessor {
         params.put(Request.SECURITY_DATA_PL_WRAPPING_NAME,
                 wrapParams.getPayloadWrapAlgorithm().toString());
 
-        if (encrypted || dataType.equals(KeyRequestResource.PASS_PHRASE_TYPE)) {
+        if (encrypted || dataType.equals(KeyParameters.PASS_PHRASE_TYPE)) {
             params.put(Request.SECURITY_DATA_PL_WRAPPED, Boolean.toString(false));
             if (wrapParams.getPayloadEncryptionIV() != null) {
                 params.put(Request.SECURITY_DATA_IV_STRING_OUT, ivStr);
@@ -791,7 +801,7 @@ public class SecurityDataProcessor {
             SymmetricKey symKey =
                     storageUnit.unwrap(
                             keyRecord.getPrivateKeyData(),
-                            KeyRequestService.SYMKEY_TYPES.get(keyRecord.getAlgorithm()),
+                            KeyRequestProcessor.SYMKEY_TYPES.get(keyRecord.getAlgorithm()),
                             keyRecord.getKeySize(),
                             keyRecord.getWrappingParams(storageUnit.getOldWrappingParams()));
             return symKey;

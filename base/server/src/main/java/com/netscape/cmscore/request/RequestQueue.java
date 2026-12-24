@@ -17,6 +17,7 @@
 // --- END COPYRIGHT BLOCK ---
 package com.netscape.cmscore.request;
 
+import java.util.Collection;
 import java.util.Date;
 import java.util.Enumeration;
 import java.util.Hashtable;
@@ -25,16 +26,11 @@ import java.util.Vector;
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.SessionContext;
 import com.netscape.certsrv.request.AgentApprovals;
-import com.netscape.certsrv.request.IPolicy;
+import com.netscape.certsrv.request.Policy;
 import com.netscape.certsrv.request.IService;
 import com.netscape.certsrv.request.PolicyResult;
-import com.netscape.certsrv.request.RequestId;
 import com.netscape.certsrv.request.RequestStatus;
 import com.netscape.cms.request.RequestScheduler;
-import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.apps.CMSEngine;
-import com.netscape.cmscore.dbs.DBSSession;
-import com.netscape.cmscore.dbs.DBSearchResults;
 import com.netscape.cmscore.dbs.DBSubsystem;
 
 /**
@@ -71,7 +67,7 @@ public class RequestQueue {
 
     // RequestIDTable mTable = new RequestIDTable();
 
-    IPolicy mPolicy;
+    Policy mPolicy;
     IService mService;
     RequestNotifier mNotify;
     RequestNotifier mPendingNotify;
@@ -99,7 +95,7 @@ public class RequestQueue {
     public RequestQueue(
             DBSubsystem dbSubsystem,
             RequestRepository requestRepository,
-            IPolicy policy,
+            Policy policy,
             IService service,
             RequestNotifier notifier,
             RequestNotifier pendingNotifier)
@@ -169,10 +165,6 @@ public class RequestQueue {
         clone.setExtData("dbStatus", "NOT_UPDATED");
 
         return clone;
-    }
-
-    public Request findRequest(RequestId id) throws EBaseException {
-        return requestRepository.readRequest(id);
     }
 
     /**
@@ -419,96 +411,6 @@ public class RequestQueue {
     }
 
     /**
-     * Locates a request from the SourceId.
-     *
-     * @param id a unique identifier for the record that is based on the source
-     *  of the request, and possibly an identify assigned by the source.
-     * @return The requestid corresponding to this source id. null is
-     *  returned if the source id does not exist.
-     */
-    public RequestId findRequestBySourceId(String id) {
-        RequestList irl = findRequestsBySourceId(id);
-
-        if (irl == null)
-            return null;
-
-        return irl.nextRequestId();
-    }
-
-    /**
-     * Locates all requests with a particular SourceId.
-     *
-     * @param id an identifier for the record that is based on the source
-     *  of the request
-     * @return A list of requests corresponding to this source id. null is
-     *  returned if the source id does not exist.
-     */
-    public RequestList findRequestsBySourceId(String id) {
-        DBSearchResults results = null;
-        DBSSession dbs = null;
-
-        // Need only the requestid in the result of the search
-        // TODO: generic search returning RequestId
-        String filter = "(" + RequestRecord.ATTR_SOURCE_ID + "=" + id + ")";
-
-        try {
-            dbs = dbSubsystem.createSession();
-            results = dbs.search(mBaseDN, filter);
-        } catch (EBaseException e) {
-            logger.error("Error in Ldap Request searching code: " + e.getMessage(), e);
-        } finally {
-            // Close session - ignoring errors (UTIL)
-            if (dbs != null)
-                try {
-                    dbs.close();
-                } catch (EBaseException e) {
-                }
-        }
-
-        if (results == null || !results.hasMoreElements())
-            return null;
-
-        return new SearchEnumeration(results);
-
-    }
-
-    /**
-     * Get complete list of RequestId values found in this queue.
-     *
-     * This method can form the basis for creating other types of search/list
-     * operations (although there are probably more efficient ways of doing this.
-     * RequestQueue implements default versions of some of the searching by using
-     * this method as a basis.
-     *
-     * TODO: return IRequestList -or- just use listRequests as the basic engine.
-     *
-     * @return an Enumeration that generates RequestId objects.
-     */
-    protected Enumeration<RequestId> getRawList() {
-        DBSearchResults results = null;
-        DBSSession dbs = null;
-
-        try {
-            dbs = dbSubsystem.createSession();
-            results = dbs.search(mBaseDN, "(requestId=*)");
-        } catch (EBaseException e) {
-            logger.warn("RequestQueue: " + e.getMessage(), e);
-        } finally {
-            // Close session - ignoring errors (UTIL)
-            if (dbs != null)
-                try {
-                    dbs.close();
-                } catch (EBaseException e) {
-                }
-        }
-
-        if (results == null)
-            return null;
-
-        return new SearchEnumeration(results);
-    }
-
-    /**
      * Protected access for setting the modification time of a request.
      *
      * @param request The request to be modified.
@@ -529,23 +431,6 @@ public class RequestQueue {
     }
 
     /**
-     * Returns an enumerator that lists all RequestIds in the
-     * queue. The caller should use the RequestIds to locate
-     * each request by calling findRequest().
-     *
-     * NOTE: This interface will not be useful for large databases.
-     * This needs to be replaced by a VLV (paged) search object.
-     *
-     * Should be overridden by the specialized class if a more
-     * efficient method is available for implementing this operation.
-     *
-     * @return request list
-     */
-    public RequestList listRequests() {
-        return new RequestList(getRawList());
-    }
-
-    /**
      * Returns an enumerator that lists all RequestIds for requests
      * that are in the given status. For example, all the PENDING
      * requests could be listed by specifying RequestStatus.PENDING
@@ -560,37 +445,11 @@ public class RequestQueue {
      * @param s request status
      * @return request list
      */
-    public RequestList listRequestsByStatus(RequestStatus s) {
-        DBSearchResults results = null;
-        DBSSession dbs = null;
-
-        try {
-            String f1;
-            String f2;
-
-            f1 = "(" + RequestRecord.ATTR_REQUEST_STATE + "=" + s + ")";
-            f2 = "(" + RequestRecord.ATTR_REQUEST_ID + "=*)";
-
-            f1 = "(&" + f1 + f2 + ")";
-
-            dbs = dbSubsystem.createSession();
-            results = dbs.search(mBaseDN, f1);
-        } catch (EBaseException e) {
-            //System.err.println("Error: "+e);
-            //e.printStackTrace();
-        } finally {
-            // Close session - ignoring errors (UTIL)
-            if (dbs != null)
-                try {
-                    dbs.close();
-                } catch (EBaseException e) {
-                }
-        }
-
-        if (results == null)
-            return null;
-
-        return new SearchEnumeration(results);
+    public Collection<RequestRecord> listRequestsByStatus(RequestStatus s) throws EBaseException {
+        String f1 = "(" + RequestRecord.ATTR_REQUEST_STATE + "=" + s + ")";
+        String f2 = "(" + RequestRecord.ATTR_REQUEST_ID + "=*)";
+        String filter = "(&" + f1 + f2 + ")";
+        return requestRepository.listRequestsByFilter(filter);
     }
 
     /**
@@ -618,20 +477,14 @@ public class RequestQueue {
      * Recovers from a crash. Resends all requests that are in
      * the APPROVED state.
      */
-    public void recoverWillBlock() {
+    public void recoverWillBlock() throws Exception {
 
-        RequestList list = listRequestsByStatus(RequestStatus.APPROVED);
+        Collection<RequestRecord> records = listRequestsByStatus(RequestStatus.APPROVED);
 
-        if (list == null) {
-            return;
-        }
-
-        while (list.hasMoreElements()) {
-            RequestId requestID = list.nextRequestId();
+        for (RequestRecord record : records) {
+            Request request = record.toRequest();
 
             try {
-                Request request = requestRepository.readRequest(requestID);
-
                 // Recheck the status - should be the same!!
                 if (request.getRequestStatus() == RequestStatus.APPROVED) {
                     stateEngine(request);
@@ -713,19 +566,6 @@ public class RequestQueue {
      */
     public final void releaseRequest(Request request) {
         // mTable.unlock(request.getRequestId());
-    }
-
-    /**
-     * Resends requests
-     *
-     * New non-blocking recover method.
-     */
-    public void recover() {
-        CMSEngine engine = CMS.getCMSEngine();
-        if (engine.isRunningMode()) {
-            RecoverThread t = new RecoverThread(this);
-            t.start();
-        }
     }
 }
 

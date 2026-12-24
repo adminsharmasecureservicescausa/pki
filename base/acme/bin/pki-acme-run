@@ -1,4 +1,4 @@
-#!/bin/sh -e
+#!/usr/bin/sh -e
 #
 # Copyright Red Hat, Inc.
 #
@@ -7,23 +7,43 @@
 
 . /usr/share/pki/scripts/config
 
+# Allow the owner of the container (who might not be in the root group)
+# to manage the config and log files.
+umask 000
+
+echo "################################################################################"
+
+if [ -z "$(ls -A /conf 2> /dev/null)" ]
+then
+    echo "INFO: Installing default config files"
+    cp -r /var/lib/pki/pki-tomcat/conf.default/* /conf
+fi
+
+mkdir -p /conf/acme
+
+if [ "$UID" = "0" ]
+then
+    chown -Rf pkiuser:root /conf
+    chown -Rf pkiuser:root /logs
+fi
+
 echo "################################################################################"
 
 # import metadata configuration if available
-if [ -d /var/lib/tomcats/pki/conf/acme/metadata ] && \
-   [ "$(ls /var/lib/tomcats/pki/conf/acme/metadata)" ]
+if [ -d /metadata ] && [ "$(ls /metadata)" ]
 then
     echo "INFO: Importing metadata configuration"
 
     # empty current metadata configuration
-    > /var/lib/tomcats/pki/conf/acme/metadata.conf
+    > /conf/acme/metadata.conf
 
     # import metadata configuration parameters
-    for filename in /var/lib/tomcats/pki/conf/acme/metadata/*
+    for filename in /metadata/*
     do
         [ -e "$filename" ] || break
-        value=$(cat /var/lib/tomcats/pki/conf/acme/metadata/$filename)
-        echo "$filename=$value" >> /var/lib/tomcats/pki/conf/acme/metadata.conf
+        name=$(basename $filename)
+        value=$(cat $filename)
+        echo "$name=$value" >> /conf/acme/metadata.conf
     done
 else
     echo "INFO: Using default metadata configuration"
@@ -32,20 +52,20 @@ fi
 echo "################################################################################"
 
 # import database configuration if available
-if [ -d /var/lib/tomcats/pki/conf/acme/database ] && \
-   [ "$(ls /var/lib/tomcats/pki/conf/acme/database)" ]
+if [ -d /database ] && [ "$(ls /database)" ]
 then
     echo "INFO: Importing database configuration"
 
     # empty current database configuration
-    > /var/lib/tomcats/pki/conf/acme/database.conf
+    > /conf/acme/database.conf
 
     # import database configuration parameters
-    for filename in /var/lib/tomcats/pki/conf/acme/database/*
+    for filename in /database/*
     do
         [ -e "$filename" ] || break
-        value=$(cat /var/lib/tomcats/pki/conf/acme/database/$filename)
-        echo "$filename=$value" >> /var/lib/tomcats/pki/conf/acme/database.conf
+        name=$(basename $filename)
+        value=$(cat $filename)
+        echo "$name=$value" >> /conf/acme/database.conf
     done
 else
     echo "INFO: Using default database configuration"
@@ -54,20 +74,20 @@ fi
 echo "################################################################################"
 
 # import issuer configuration if available
-if [ -d /var/lib/tomcats/pki/conf/acme/issuer ] && \
-   [ "$(ls /var/lib/tomcats/pki/conf/acme/issuer)" ]
+if [ -d /issuer ] && [ "$(ls /issuer)" ]
 then
     echo "INFO: Importing issuer configuration"
 
     # empty current issuer configuration
-    > /var/lib/tomcats/pki/conf/acme/issuer.conf
+    > /conf/acme/issuer.conf
 
     # import issuer configuration parameters
-    for filename in /var/lib/tomcats/pki/conf/acme/issuer/*
+    for filename in /issuer/*
     do
         [ -e "$filename" ] || break
-        value=$(cat /var/lib/tomcats/pki/conf/acme/issuer/$filename)
-        echo "$filename=$value" >> /var/lib/tomcats/pki/conf/acme/issuer.conf
+        name=$(basename $filename)
+        value=$(cat $filename)
+        echo "$name=$value" >> /conf/acme/issuer.conf
     done
 else
     echo "INFO: Using default issuer configuration"
@@ -76,20 +96,20 @@ fi
 echo "################################################################################"
 
 # import realm configuration if available
-if [ -d /var/lib/tomcats/pki/conf/acme/realm ] && \
-   [ "$(ls /var/lib/tomcats/pki/conf/acme/realm)" ]
+if [ -d /realm ] && [ "$(ls /realm)" ]
 then
     echo "INFO: Importing realm configuration"
 
     # empty current realm configuration
-    > /var/lib/tomcats/pki/conf/acme/realm.conf
+    > /conf/acme/realm.conf
 
     # import realm configuration parameters
-    for filename in /var/lib/tomcats/pki/conf/acme/realm/*
+    for filename in /realm/*
     do
         [ -e "$filename" ] || break
-        value=$(cat /var/lib/tomcats/pki/conf/acme/realm/$filename)
-        echo "$filename=$value" >> /var/lib/tomcats/pki/conf/acme/realm.conf
+        name=$(basename $filename)
+        value=$(cat $filename)
+        echo "$name=$value" >> /conf/acme/realm.conf
     done
 else
     echo "INFO: Using default realm configuration"

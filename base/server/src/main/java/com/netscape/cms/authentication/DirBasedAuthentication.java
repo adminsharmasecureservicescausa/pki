@@ -22,12 +22,14 @@ import java.io.IOException;
 import java.security.cert.CertificateException;
 import java.util.Date;
 import java.util.Enumeration;
+import java.util.Locale;
 import java.util.StringTokenizer;
 import java.util.Vector;
 
 import org.dogtagpki.server.authentication.AuthManager;
 import org.dogtagpki.server.authentication.AuthManagerConfig;
 import org.dogtagpki.server.authentication.AuthToken;
+import org.dogtagpki.server.authentication.AuthenticationConfig;
 import org.mozilla.jss.netscape.security.util.Utils;
 import org.mozilla.jss.netscape.security.x509.CertificateExtensions;
 import org.mozilla.jss.netscape.security.x509.CertificateSubjectName;
@@ -43,16 +45,14 @@ import com.netscape.certsrv.authentication.EMissingCredential;
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.EPropertyNotFound;
 import com.netscape.certsrv.base.IExtendedPluginInfo;
-import com.netscape.certsrv.ldap.ELdapException;
-import com.netscape.certsrv.ldap.ILdapConnFactory;
+import com.netscape.certsrv.dbs.DBException;
+import com.netscape.certsrv.ldap.LdapConnFactory;
+import com.netscape.certsrv.profile.EProfileException;
+import com.netscape.certsrv.property.IDescriptor;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.apps.CMSEngine;
-import com.netscape.cmscore.apps.EngineConfig;
 import com.netscape.cmscore.ldapconn.LDAPAuthenticationConfig;
 import com.netscape.cmscore.ldapconn.LDAPConfig;
-import com.netscape.cmscore.ldapconn.LdapAnonConnFactory;
-import com.netscape.cmscore.ldapconn.LdapBoundConnFactory;
-import com.netscape.cmscore.ldapconn.PKISocketConfig;
+import com.netscape.cmscore.request.Request;
 
 import netscape.ldap.LDAPAttribute;
 import netscape.ldap.LDAPConnection;
@@ -71,10 +71,15 @@ import netscape.ldap.LDAPv3;
  *
  * @version $Revision$, $Date$
  */
-public abstract class DirBasedAuthentication
-        implements AuthManager, IExtendedPluginInfo {
+public abstract class DirBasedAuthentication extends AuthManager implements IExtendedPluginInfo {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(DirBasedAuthentication.class);
+
+    public static final String CRED_UID = "uid";
+    public static final String CRED_PWD = "pwd";
+    public static final String CRED_USER_PASSWORD = "userPassword";
+    public static final String CRED_PIN = "pin";
+    public static final String CRED_ShrTok = "shrTok";
 
     protected static final String USER_DN = "userDN";
 
@@ -93,15 +98,6 @@ public abstract class DirBasedAuthentication
 
     // members
 
-    /* name of this authentication manager instance */
-    protected String mName = null;
-
-    /* name of the authentication manager plugin */
-    protected String mImplName = null;
-
-    /* configuration store */
-    protected AuthManagerConfig mConfig;
-
     /* ldap configuration sub-store */
     protected LDAPConfig mLdapConfig;
 
@@ -118,7 +114,7 @@ public abstract class DirBasedAuthentication
 
     protected boolean mBoundConnEnable = false;
     /* factory of anonymous ldap connections */
-    protected ILdapConnFactory mConnFactory = null;
+    protected LdapConnFactory mConnFactory = null;
 
     /* the subject DN pattern */
     protected DNPattern mPattern = null;
@@ -253,23 +249,25 @@ public abstract class DirBasedAuthentication
      * @exception EBaseException If an error occurs during initialization.
      */
     @Override
-    public void init(String name, String implName, AuthManagerConfig config)
+    public void init(
+            AuthenticationConfig authenticationConfig,
+            String name, String implName, AuthManagerConfig config)
             throws EBaseException {
-        init(name, implName, config, true);
+        init(authenticationConfig, name, implName, config, true);
     }
 
-    public void init(String name, String implName, AuthManagerConfig config, boolean needBaseDN)
+    public void init(
+            AuthenticationConfig authenticationConfig,
+            String name, String implName, AuthManagerConfig config, boolean needBaseDN)
             throws EBaseException {
 
         logger.info("DirBasedAuthentication: Initializing " + name);
+        logger.debug("DirBasedAuthentication: - plugin: " + implName);
 
-        mName = name;
-        mImplName = implName;
-        mConfig = config;
-        String method = "DirBasedAuthentication: init: ";
-
-        CMSEngine engine = CMS.getCMSEngine();
-        EngineConfig cs = engine.getConfig();
+        this.authenticationConfig = authenticationConfig;
+        this.mName = name;
+        this.mImplName = implName;
+        this.mConfig = config;
 
         /* initialize ldap server configuration */
         mLdapConfig = mConfig.getLDAPConfig();
@@ -280,45 +278,39 @@ public abstract class DirBasedAuthentication
                 throw new EPropertyNotFound(CMS.getUserMessage("CMS_BASE_GET_PROPERTY_FAILED", "basedn"));
 
             mGroupsEnable = mLdapConfig.getBoolean(PROP_GROUPS_ENABLE, false);
-            logger.info("DirBasedAuthentication: Groups enable: " + mGroupsEnable);
+            logger.debug("DirBasedAuthentication: - groups enable: " + mGroupsEnable);
 
             mGroupsBaseDN = mLdapConfig.getString(PROP_GROUPS_BASEDN, mBaseDN);
-            logger.info("DirBasedAuthentication: Groups base DN: " + mGroupsBaseDN);
+            logger.debug("DirBasedAuthentication: - groups base DN: " + mGroupsBaseDN);
 
             mGroups= mLdapConfig.getString(PROP_GROUPS, "ou=groups");
-            logger.info("DirBasedAuthentication: Groups: " + mGroups);
+            logger.debug("DirBasedAuthentication: - groups: " + mGroups);
 
             mGroupObjectClass = mLdapConfig.getString(PROP_GROUP_OBJECT_CLASS, "groupofuniquenames");
-            logger.info("DirBasedAuthentication: Group object class: " + mGroupObjectClass);
+            logger.debug("DirBasedAuthentication: - group object class: " + mGroupObjectClass);
 
             mUserIDName = mLdapConfig.getString(PROP_USERID_NAME, "uid");
-            logger.info("DirBasedAuthentication: User ID name: " + mUserIDName);
+            logger.debug("DirBasedAuthentication: - user ID name: " + mUserIDName);
 
             mSearchGroupUserByUserdn = mLdapConfig.getBoolean(PROP_SEARCH_GROUP_USER_BY_USERDN, true);
-            logger.info("DirBasedAuthentication: Search group user by user DN: " + mSearchGroupUserByUserdn);
+            logger.debug("DirBasedAuthentication: - search group user by user DN: " + mSearchGroupUserByUserdn);
 
             mGroupUserIDName = mLdapConfig.getString(PROP_GROUP_USERID_NAME, "cn");
-            logger.info("DirBasedAuthentication: Group user ID name: " + mGroupUserIDName);
+            logger.debug("DirBasedAuthentication: - group user ID name: " + mGroupUserIDName);
         }
 
-        PKISocketConfig socketConfig = cs.getSocketConfig();
-
         mBoundConnEnable = mLdapConfig.getBoolean(PROP_LDAP_BOUND_CONN, false);
-        logger.info("DirBasedAuthentication: Bound connection enable: " + mBoundConnEnable);
+        logger.debug("DirBasedAuthentication: - bound connection enabled: " + mBoundConnEnable);
 
         if (mBoundConnEnable) {
             LDAPAuthenticationConfig authConfig = mLdapConfig.getAuthenticationConfig();
             mTag = mLdapConfig.getString("bindPWPrompt");
-            logger.info("DirBasedAuthentication: Bind password prompt: " + mTag);
+            logger.debug("DirBasedAuthentication: - bind password prompt: " + mTag);
 
-            LdapBoundConnFactory connFactory = new LdapBoundConnFactory(mTag);
-            connFactory.init(socketConfig, mLdapConfig, engine.getPasswordStore());
-            mConnFactory = connFactory;
+            mConnFactory = engine.createLdapBoundConnFactory(mTag, mLdapConfig);
 
         } else {
-            LdapAnonConnFactory connFactory = new LdapAnonConnFactory("DirBasedAuthentication");
-            connFactory.init(socketConfig, mLdapConfig);
-            mConnFactory = connFactory;
+            mConnFactory = engine.createLdapAnonConnFactory("DirBasedAuthentication", mLdapConfig);
         }
 
         /* initialize dn pattern */
@@ -327,7 +319,7 @@ public abstract class DirBasedAuthentication
         if (pattern == null || pattern.length() == 0)
             pattern = DEFAULT_DNPATTERN;
 
-        logger.info("DirBasedAuthentication: DN pattern: " + pattern);
+        logger.debug("DirBasedAuthentication: - DN pattern: " + pattern);
 
         mPattern = new DNPattern(pattern);
         String[] patternLdapAttrs = mPattern.getLdapAttrs();
@@ -355,9 +347,9 @@ public abstract class DirBasedAuthentication
             }
         }
 
-        logger.debug("DirBasedAuthentication: String attributes:");
+        logger.debug("DirBasedAuthentication: - string attributes:");
         for (String attr : mLdapStringAttrs) {
-            logger.debug("DirBasedAuthentication: - " + attr);
+            logger.debug("DirBasedAuthentication:   - " + attr);
         }
 
         /* initialize ldap byte[] attribute list */
@@ -374,33 +366,40 @@ public abstract class DirBasedAuthentication
             }
         }
 
-        logger.debug("DirBasedAuthentication: Byte attributes:");
+        logger.debug("DirBasedAuthentication: - byte attributes:");
         for (String attr : mLdapByteAttrs) {
-            logger.debug("DirBasedAuthentication: - " + attr);
+            logger.debug("DirBasedAuthentication:   - " + attr);
         }
 
         /* make the combined list */
         mLdapAttrs = new String[mLdapStringAttrs.length + mLdapByteAttrs.length];
         System.arraycopy(mLdapStringAttrs, 0, mLdapAttrs, 0, mLdapStringAttrs.length);
         System.arraycopy(mLdapByteAttrs, 0, mLdapAttrs, mLdapStringAttrs.length, mLdapByteAttrs.length);
-
-        logger.info("DirBasedAuthentication: Initialization complete");
     }
 
-    /**
-     * gets the name of this authentication manager instance
-     */
     @Override
-    public String getName() {
-        return mName;
+    public String getText(Locale locale) {
+        return null;
     }
 
-    /**
-     * gets the plugin name of this authentication manager.
-     */
     @Override
-    public String getImplName() {
-        return mImplName;
+    public Enumeration<String> getValueNames() {
+        return null;
+    }
+
+    @Override
+    public IDescriptor getValueDescriptor(Locale locale, String name) {
+        return null;
+    }
+
+    @Override
+    public boolean isValueWriteable(String name) {
+        return false;
+    }
+
+    @Override
+    public boolean isSSLClientRequired() {
+        return false;
     }
 
     /**
@@ -427,46 +426,29 @@ public abstract class DirBasedAuthentication
         AuthToken authToken = new AuthToken(this);
         String method = "DirBasedAuthentication: authenticate:";
 
-        logger.debug(method + " begins...mBoundConnEnable=" + mBoundConnEnable);
-
-        CMSEngine engine = CMS.getCMSEngine();
-        EngineConfig cs = engine.getConfig();
-
-        PKISocketConfig socketConfig = cs.getSocketConfig();
+        logger.info("DirBasedAuthentication: Processing authentication");
 
         try {
             if (mConnFactory == null) {
-                logger.debug(method + " mConnFactory null, getting conn factory");
-
                 if (mBoundConnEnable) {
                     LDAPAuthenticationConfig authConfig = mLdapConfig.getAuthenticationConfig();
                     mTag = authConfig.getString("bindPWPrompt");
-                    logger.debug(method + " getting ldap bound conn factory using id= " + mTag);
+                    logger.debug("DirBasedAuthentication: - bind password prompt: " + mTag);
 
-                    LdapBoundConnFactory connFactory = new LdapBoundConnFactory(mTag);
-                    connFactory.init(socketConfig, mLdapConfig, engine.getPasswordStore());
-                    mConnFactory = connFactory;
+                    mConnFactory = engine.createLdapBoundConnFactory(mTag, mLdapConfig);
 
                 } else {
-                    LdapAnonConnFactory connFactory = new LdapAnonConnFactory("DirBasedAuthentication");
-                    connFactory.init(socketConfig, mLdapConfig);
-                    mConnFactory = connFactory;
+                    mConnFactory = engine.createLdapAnonConnFactory("DirBasedAuthentication", mLdapConfig);
                 }
-
-                if (mConnFactory != null) {
-                    logger.debug(method + " mConnFactory gotten, calling getConn");
-                    conn = mConnFactory.getConn();
-                }
-            } else {
-                logger.debug(method + " mConnFactory class name = " + mConnFactory.getClass().getName());
-                logger.debug(method + " mConnFactory not null, calling getConn");
-                conn = mConnFactory.getConn();
             }
 
+            logger.debug("DirBasedAuthentication: - connection factory: " + mConnFactory.getClass().getName());
+            conn = mConnFactory.getConn();
+
             // authenticate the user and get a user entry.
-            logger.debug(method + " before authenticate() call");
             userdn = authenticate(conn, authCred, authToken);
-            logger.debug(method + " after authenticate() call");
+            logger.debug("DirBasedAuthentication: - user DN: " + userdn);
+
             authToken.set(USER_DN, userdn);
 
             // formulate the cert info.
@@ -478,45 +460,41 @@ public abstract class DirBasedAuthentication
 
             // set subject name.
             try {
-                CertificateSubjectName subjectname = (CertificateSubjectName)
-                        certInfo.get(X509CertInfo.SUBJECT);
+                CertificateSubjectName subjectname = (CertificateSubjectName) certInfo.get(X509CertInfo.SUBJECT);
 
-                if (subjectname != null)
-                    authToken.set(AuthToken.TOKEN_CERT_SUBJECT,
-                            subjectname.toString());
-            } // error means it's not set.
-            catch (CertificateException e) {
-            } catch (IOException e) {
+                if (subjectname != null) {
+                    authToken.set(AuthToken.TOKEN_CERT_SUBJECT, subjectname.toString());
+                }
+
+            } catch (CertificateException | IOException e) {
+                // error means it's not set
             }
 
             // set validity if any
             try {
-                CertificateValidity validity = (CertificateValidity)
-                        certInfo.get(X509CertInfo.VALIDITY);
+                CertificateValidity validity = (CertificateValidity) certInfo.get(X509CertInfo.VALIDITY);
 
                 if (validity != null) {
                     // the gets throws IOException but only if attribute
                     // not recognized. In these cases they are always.
-                    authToken.set(AuthToken.TOKEN_CERT_NOTBEFORE,
-                            (Date) validity.get(CertificateValidity.NOT_BEFORE));
-                    authToken.set(AuthToken.TOKEN_CERT_NOTAFTER,
-                            (Date) validity.get(CertificateValidity.NOT_AFTER));
+                    authToken.set(AuthToken.TOKEN_CERT_NOTBEFORE, (Date) validity.get(CertificateValidity.NOT_BEFORE));
+                    authToken.set(AuthToken.TOKEN_CERT_NOTAFTER, (Date) validity.get(CertificateValidity.NOT_AFTER));
                 }
-            } // error means it's not set.
-            catch (CertificateException e) {
-            } catch (IOException e) {
+
+            }  catch (CertificateException | IOException e) {
+                // error means it's not set
             }
 
             // set extensions if any.
             try {
-                CertificateExtensions extensions = (CertificateExtensions)
-                        certInfo.get(X509CertInfo.EXTENSIONS);
+                CertificateExtensions extensions = (CertificateExtensions) certInfo.get(X509CertInfo.EXTENSIONS);
 
-                if (extensions != null)
+                if (extensions != null) {
                     authToken.set(AuthToken.TOKEN_CERT_EXTENSIONS, extensions);
-            } // error means it's not set.
-            catch (CertificateException e) {
-            } catch (IOException e) {
+                }
+
+            }  catch (CertificateException | IOException e) {
+                // error means it's not set
             }
 
         } finally {
@@ -525,6 +503,10 @@ public abstract class DirBasedAuthentication
         }
 
         return authToken;
+    }
+
+    @Override
+    public void populate(AuthToken token, Request request) throws EProfileException {
     }
 
     /**
@@ -536,16 +518,6 @@ public abstract class DirBasedAuthentication
     public abstract String[] getRequiredCreds();
 
     /**
-     * Returns a list of configuration parameter names.
-     * The list is passed to the configuration console so instances of
-     * this implementation can be configured through the console.
-     *
-     * @return String array of configuration parameter names.
-     */
-    @Override
-    public abstract String[] getConfigParams();
-
-    /**
      * disconnects the ldap connections
      */
     @Override
@@ -554,20 +526,10 @@ public abstract class DirBasedAuthentication
             if (mConnFactory != null) {
                 mConnFactory.reset();
             }
-        } catch (ELdapException e) {
+        } catch (DBException e) {
             // ignore
             logger.warn("DirBasedAuthentication: " + CMS.getLogMessage("CMS_AUTH_SHUTDOWN_ERROR", e.toString()), e);
         }
-    }
-
-    /**
-     * Gets the configuration substore used by this authentication manager
-     *
-     * @return configuration store
-     */
-    @Override
-    public AuthManagerConfig getConfigStore() {
-        return mConfig;
     }
 
     /**
@@ -606,11 +568,11 @@ public abstract class DirBasedAuthentication
 
                 String[] attrs = getLdapAttrs();
                 if (attrs == null) {
-                    logger.info("DirBasedAuthentication: - no attributes found");
+                    logger.debug("DirBasedAuthentication: - no attributes found");
                 } else {
-                    logger.info("DirBasedAuthentication: - attributes:");
+                    logger.debug("DirBasedAuthentication: - attributes:");
                     for (String attr : attrs) {
-                        logger.info("DirBasedAuthentication:   - " + attr);
+                        logger.debug("DirBasedAuthentication:   - " + attr);
                     }
                 }
 
@@ -630,7 +592,7 @@ public abstract class DirBasedAuthentication
 
                 // formulate the subject dn
                 dn = formSubjectName(entry);
-                logger.info("DirBasedAuthentication: DN: " + dn);
+                logger.debug("DirBasedAuthentication: - subject DN: " + dn);
 
                 // Put selected values from the entry into the token
                 setAuthTokenValues(entry, token);
@@ -656,7 +618,7 @@ public abstract class DirBasedAuthentication
             switch (e.getLDAPResultCode()) {
             case LDAPException.SERVER_DOWN:
                 logger.error("DirBasedAuthentication: " + CMS.getLogMessage("CMS_AUTH_NO_AUTH_ATTR_ERROR"));
-                throw new ELdapException(
+                throw new DBException(
                         CMS.getUserMessage("CMS_LDAP_SERVER_UNAVAILABLE", conn.getHost(), "" + conn.getPort()));
 
             case LDAPException.NO_SUCH_OBJECT:
@@ -666,7 +628,7 @@ public abstract class DirBasedAuthentication
                 // fall to below.
             default:
                 logger.error("DirBasedAuthentication: " + CMS.getLogMessage("LDAP_ERROR", e.toString()));
-                throw new ELdapException(
+                throw new DBException(
                         CMS.getUserMessage("CMS_LDAP_OTHER_LDAP_EXCEPTION",
                                 e.errorCodeToString()));
             }
@@ -687,10 +649,13 @@ public abstract class DirBasedAuthentication
      * a the ldapAttributes configuration parameter.
      */
     protected void setAuthTokenValues(LDAPEntry e, AuthToken tok) {
-        for (int i = 0; i < mLdapStringAttrs.length; i++)
+        for (int i = 0; i < mLdapStringAttrs.length; i++) {
             setAuthTokenStringValue(mLdapStringAttrs[i], e, tok);
-        for (int j = 0; j < mLdapByteAttrs.length; j++)
+        }
+
+        for (int j = 0; j < mLdapByteAttrs.length; j++) {
             setAuthTokenByteValue(mLdapByteAttrs[j], e, tok);
+        }
     }
 
     protected void setAuthTokenStringValue(

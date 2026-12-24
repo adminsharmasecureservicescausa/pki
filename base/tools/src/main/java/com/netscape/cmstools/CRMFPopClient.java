@@ -18,18 +18,15 @@
 package com.netscape.cmstools;
 
 import java.io.BufferedReader;
-import java.io.ByteArrayOutputStream;
 import java.io.FileWriter;
 import java.io.InputStreamReader;
-import java.io.PrintWriter;
-import java.io.StringWriter;
+import java.io.Reader;
 import java.net.URLEncoder;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.security.Key;
 import java.security.KeyPair;
 import java.security.MessageDigest;
-import java.security.PublicKey;
 
 import javax.crypto.Mac;
 
@@ -44,54 +41,32 @@ import org.apache.http.client.methods.HttpGet;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClientBuilder;
 import org.apache.http.util.EntityUtils;
-import org.dogtagpki.common.CAInfo;
+import org.dogtagpki.cli.CLIException;
 import org.dogtagpki.common.CAInfoClient;
-import org.dogtagpki.common.KRAInfoResource;
+import org.dogtagpki.nss.NSSDatabase;
+import org.dogtagpki.util.cert.CRMFUtil;
 import org.mozilla.jss.CryptoManager;
-import org.mozilla.jss.asn1.ASN1Util;
-import org.mozilla.jss.asn1.BIT_STRING;
-import org.mozilla.jss.asn1.BMPString;
-import org.mozilla.jss.asn1.INTEGER;
 import org.mozilla.jss.asn1.OBJECT_IDENTIFIER;
 import org.mozilla.jss.asn1.OCTET_STRING;
 import org.mozilla.jss.asn1.PrintableString;
 import org.mozilla.jss.asn1.SEQUENCE;
-import org.mozilla.jss.asn1.TeletexString;
-import org.mozilla.jss.asn1.UTF8String;
-import org.mozilla.jss.asn1.UniversalString;
 import org.mozilla.jss.crypto.CryptoToken;
-import org.mozilla.jss.crypto.EncryptionAlgorithm;
-import org.mozilla.jss.crypto.IVParameterSpec;
-import org.mozilla.jss.crypto.KeyGenAlgorithm;
-import org.mozilla.jss.crypto.KeyPairGeneratorSpi.Usage;
 import org.mozilla.jss.crypto.KeyWrapAlgorithm;
 import org.mozilla.jss.crypto.PrivateKey;
-import org.mozilla.jss.crypto.Signature;
 import org.mozilla.jss.crypto.SignatureAlgorithm;
-import org.mozilla.jss.crypto.SymmetricKey;
 import org.mozilla.jss.crypto.X509Certificate;
 import org.mozilla.jss.netscape.security.util.Cert;
-import org.mozilla.jss.netscape.security.util.Utils;
-import org.mozilla.jss.netscape.security.util.WrappingParams;
-import org.mozilla.jss.netscape.security.x509.KeyIdentifier;
-import org.mozilla.jss.netscape.security.x509.PKIXExtensions;
-import org.mozilla.jss.netscape.security.x509.X500Name;
-import org.mozilla.jss.pkix.crmf.CertReqMsg;
-import org.mozilla.jss.pkix.crmf.CertRequest;
-import org.mozilla.jss.pkix.crmf.CertTemplate;
-import org.mozilla.jss.pkix.crmf.PKIArchiveOptions;
-import org.mozilla.jss.pkix.crmf.POPOSigningKey;
-import org.mozilla.jss.pkix.crmf.ProofOfPossession;
+import org.mozilla.jss.netscape.security.x509.Extensions;
+import org.mozilla.jss.netscape.security.x509.SubjectKeyIdentifierExtension;
 import org.mozilla.jss.pkix.primitive.AVA;
-import org.mozilla.jss.pkix.primitive.AlgorithmIdentifier;
 import org.mozilla.jss.pkix.primitive.Name;
-import org.mozilla.jss.pkix.primitive.SubjectPublicKeyInfo;
 import org.mozilla.jss.util.Password;
 
-import com.netscape.certsrv.base.PKIException;
 import com.netscape.certsrv.client.ClientConfig;
 import com.netscape.certsrv.client.PKIClient;
+import com.netscape.certsrv.request.RequestId;
 import com.netscape.cmsutil.crypto.CryptoUtil;
+import com.netscape.cmsutil.password.PlainPasswordFile;
 
 /**
  * A command-line utility used to generate a Certificate Request Message
@@ -138,8 +113,8 @@ public class CRMFPopClient {
         option.setArgName("algorithm");
         options.addOption(option);
 
-        option = new Option("l", true, "Key length");
-        option.setArgName("length");
+        option = new Option("l", true, "Key strength");
+        option.setArgName("strength");
         options.addOption(option);
 
         option = new Option("c", true, "ECC curve name");
@@ -217,15 +192,19 @@ public class CRMFPopClient {
         System.out.println("                               - true: enabled");
         System.out.println("                               - false: disabled");
         System.out.println("  -y                           Add SubjectKeyIdentifier extension in case of CMC SharedSecret requests (default: false when not specified); To be used with 'request.useSharedSecret=true' when running CMCRequest.");
-        System.out.println("  -a <rsa|ec>                  Key algorithm (default: rsa)");
+        System.out.println("  -a <rsa|ec|mldsa|mlkem>      Key algorithm (default: rsa)");
         System.out.println("                               - rsa: RSA");
         System.out.println("                               - ec: ECC");
+        System.out.println("                               - mldsa: ML-DSA");
+        System.out.println("                               - mlkem: ML-KEM");
         System.out.println("  -f <profile>                 Certificate profile");
         System.out.println("                               - RSA default: caEncUserCert");
         System.out.println("                               - ECC default: caEncECUserCert");
-        System.out.println("  -q <POP option>              POP option (default: POP_SUCCESS)");
-        System.out.println("                               - POP_NONE: without POP");
-        System.out.println("                               - POP_SUCCESS: with valid POP");
+        System.out.println("                               - ML-DSA default: caMLDSAUserCert");
+        System.out.println("                               - ML-KEM default: caMLKEMUserCert");
+        System.out.println("  -q <POP option>              POP option");
+        System.out.println("                               - POP_NONE: without POP (default for ML-KEM)");
+        System.out.println("                               - POP_SUCCESS: with valid POP (default for other algorithms)");
         System.out.println("                               - POP_FAIL: with invalid POP (for testing)");
         System.out.println("  -w <keywrap algorithm>       Algorithm to use for key wrapping");
         System.out.println("                               - default: \"AES KeyWrap/Padding\"");
@@ -236,8 +215,11 @@ public class CRMFPopClient {
         System.out.println("  -v, --verbose                Run in verbose mode.");
         System.out.println("      --help                   Show help message.");
         System.out.println();
-        System.out.println("With RSA algorithm the following options can be specified:");
-        System.out.println("  -l <length>                  Key length (default: 2048)");
+        System.out.println("With RSA/ML-DSA/ML-KEM algorithm the following options can be specified:");
+        System.out.println("  -l <strength>                Key strength");
+        System.out.println("                               - RSA default: 2048");
+        System.out.println("                               - ML-DSA default: 65");
+        System.out.println("                               - ML-KEM default: 768");
         System.out.println(" -oaep                         Use OAEP key wrap algorithm");
         System.out.println();
         System.out.println("With ECC algorithm the following options can be specified:");
@@ -314,7 +296,7 @@ public class CRMFPopClient {
         String tokenName = cmd.getOptionValue("h");
 
         String algorithm = cmd.getOptionValue("a", "rsa");
-        int keySize = Integer.parseInt(cmd.getOptionValue("l", "2048"));
+        String keyStrength = cmd.getOptionValue("l");
 
         String profileID = cmd.getOptionValue("f");
         String subjectDN = cmd.getOptionValue("n");
@@ -323,11 +305,11 @@ public class CRMFPopClient {
         // if transportCertFilename is not specified then assume no key archival
         String transportCertFilename = cmd.getOptionValue("b");
 
-        String popOption = cmd.getOptionValue("q", "POP_SUCCESS");
+        String popOption = cmd.getOptionValue("q");
 
         String curve = cmd.getOptionValue("c", "nistp256");
         boolean sslECDH = Boolean.parseBoolean(cmd.getOptionValue("x", "false"));
-        boolean temporary = Boolean.parseBoolean(cmd.getOptionValue("t", (algorithm.equals("rsa"))? "false":"true"));
+        boolean temporary = Boolean.parseBoolean(cmd.getOptionValue("t", algorithm.equals("ec") ? "true" : "false"));
         int sensitive = Integer.parseInt(cmd.getOptionValue("s", "-1"));
         int extractable = Integer.parseInt(cmd.getOptionValue("e", "-1"));
 
@@ -371,7 +353,7 @@ public class CRMFPopClient {
             System.exit(1);
          }
 
-        if (algorithm.equals("rsa")) {
+        if (algorithm.equals("rsa") || algorithm.equals("mldsa") || algorithm.equals("mlkem")) {
             if (cmd.hasOption("c")) {
                 printError("Illegal parameter for RSA: -c");
                 System.exit(1);
@@ -413,20 +395,39 @@ public class CRMFPopClient {
             System.exit(1);
         }
 
-        if (!popOption.equals("POP_SUCCESS") &&
-                !popOption.equals("POP_FAIL") &&
-                !popOption.equals("POP_NONE")) {
+        Boolean withPop;
+
+        if (popOption == null) {
+            if (algorithm.equals("mlkem")) {
+                withPop = null; // by default ML-KEM uses POP_NONE
+            } else {
+                withPop = true; // by default other algs use POP_SUCCESS
+            }
+
+        } else if (popOption.equals("POP_SUCCESS")) {
+            withPop = true;
+
+        } else if (popOption.equals("POP_FAIL")) {
+            withPop = false;
+
+        } else if (popOption.equals("POP_NONE")) {
+            withPop = null;
+
+        } else {
             printError("Invalid POP option: "+ popOption);
             System.exit(1);
+            return;
         }
 
         if (profileID == null) {
             if (algorithm.equals("rsa")) {
                 profileID = "caEncUserCert";
-
             } else if (algorithm.equals("ec")) {
                 profileID = "caEncECUserCert";
-
+            } else if (algorithm.equals("mldsa")) {
+                profileID = "caMLDSAUserCert";
+            } else if (algorithm.equals("mlkem")) {
+                profileID = "caMLKEMUserCert";
             } else {
                 throw new Exception("Unknown algorithm: " + algorithm);
             }
@@ -438,11 +439,13 @@ public class CRMFPopClient {
 
             CryptoManager manager = CryptoManager.getInstance();
 
+            tokenName = tokenName == null ? CryptoUtil.INTERNAL_TOKEN_NAME : tokenName;
             CryptoToken token = CryptoUtil.getKeyStorageToken(tokenName);
-            tokenName = token.getName();
+
             manager.setThreadToken(token);
 
             Password password = new Password(tokenPassword.toCharArray());
+
             try {
                 token.login(password);
             } catch (Exception e) {
@@ -450,6 +453,12 @@ public class CRMFPopClient {
             } finally {
                 password.clear();
             }
+
+            PlainPasswordFile passwordStore = new PlainPasswordFile();
+            passwordStore.putPassword(tokenName, tokenPassword);
+
+            NSSDatabase nssdb = new NSSDatabase(databaseDir);
+            nssdb.setPasswordStore(passwordStore);
 
             CRMFPopClient client = new CRMFPopClient();
             client.setVerbose(verbose);
@@ -468,7 +477,7 @@ public class CRMFPopClient {
             }
 
             if (verbose) System.out.println("Parsing subject DN");
-            Name subject = client.createName(subjectDN, encodingEnabled);
+            Name subject = CryptoUtil.createName(subjectDN, encodingEnabled);
 
             if (subject == null) {
                 subject = new Name();
@@ -482,40 +491,47 @@ public class CRMFPopClient {
 
             if (algorithm.equals("rsa")) {
 
-                boolean sens = false;
-                boolean extract = true;
+                if (keyStrength == null) keyStrength = "2048";
 
-                Usage[] usages = CryptoUtil.RSA_KEYPAIR_USAGES;
-                Usage[] usagesMask = CryptoUtil.RSA_KEYPAIR_USAGES_MASK;
-
-                keyPair = CryptoUtil.generateRSAKeyPair(
+                keyPair = nssdb.createRSAKeyPair(
                         token,
-                        keySize,
+                        Integer.parseInt(keyStrength),
+                        true, // key wrap
                         temporary,
-                        sens,
-                        extract,
-                        usages,
-                        usagesMask);
+                        null, // sensitive
+                        true); // extractable
 
             } else if (algorithm.equals("ec")) {
 
-                // ECDH_USAGES_MASK: used with SSL server cert that does ECDH ECDSA;
-                // can only be used with POP_NONE
-
-                // ECDHE_USAGES_MASK: used for other certs including SSL server cert
-                // that does ECDHE ECDSA
-
-                Usage[] usages = null;
-                Usage[] usagesMask = sslECDH ? CryptoUtil.ECDH_USAGES_MASK : CryptoUtil.ECDHE_USAGES_MASK;
-
-                keyPair = CryptoUtil.generateECCKeyPair(
+                keyPair = nssdb.createECKeyPair(
                         token,
                         curve,
+                        sslECDH,
                         temporary,
-                        sensitive,
-                        extractable,
-                        usages,
-                        usagesMask);
+                        sensitive == -1 ? null : sensitive == 1,
+                        extractable == -1 ? null : extractable == 1);
+
+            } else if (algorithm.equals("mldsa")) {
+
+                if (keyStrength == null) keyStrength = "65";
+
+                keyPair = nssdb.createMLDSAKeyPair(
+                        token,
+                        Integer.parseInt(keyStrength),
+                        temporary,
+                        null, // sensitive
+                        true); // extractable
+
+            } else if (algorithm.equals("mlkem")) {
+
+                if (keyStrength == null) keyStrength = "768";
+
+                keyPair = nssdb.createMLKEMKeyPair(
+                        token,
+                        Integer.parseInt(keyStrength),
+                        temporary,
+                        null, // sensitive
+                        true); // extractable
 
             } else {
                 throw new Exception("Unknown algorithm: " + algorithm);
@@ -537,8 +553,10 @@ public class CRMFPopClient {
                 int port = Integer.parseInt(hostPort.substring(hostPort.indexOf(':')+1));
                 config.setServerURL("http", host, port);
 
-                PKIClient pkiclient = new PKIClient(config);
-                kwAlg = getKeyWrapAlgotihm(pkiclient);
+                try (PKIClient pkiclient = new PKIClient(config)) {
+                    CAInfoClient caInfoClient = new CAInfoClient(pkiclient, "ca");
+                    kwAlg = caInfoClient.getKeyWrapAlgotihm();
+                }
             }
 
             if (verbose && (transportCert != null)) System.out.println("Using key wrap algorithm: " + kwAlg);
@@ -546,53 +564,63 @@ public class CRMFPopClient {
                 keyWrapAlgorithm = KeyWrapAlgorithm.fromString(kwAlg);
             }
 
-            if (verbose) System.out.println("Creating certificate request");
-            CertRequest certRequest = client.createCertRequest(
-                    use_shared_secret,
-                    token, transportCert, algorithm, keyPair,
-                    subject, keyWrapAlgorithm);
+            SignatureAlgorithm signatureAlgorithm;
+            if (algorithm.equals("rsa")) {
+                signatureAlgorithm = SignatureAlgorithm.RSASignatureWithSHA256Digest;
 
-            ProofOfPossession pop = null;
+            } else if (algorithm.equals("ec")) {
+                signatureAlgorithm = SignatureAlgorithm.ECSignatureWithSHA256Digest;
 
-            if (!popOption.equals("POP_NONE")) {
-
-                if (verbose) System.out.println("Creating signer");
-                Signature signer = client.createSigner(token, algorithm, keyPair);
-
-                if (popOption.equals("POP_SUCCESS")) {
-
-                    ByteArrayOutputStream bo = new ByteArrayOutputStream();
-                    certRequest.encode(bo);
-                    signer.update(bo.toByteArray());
-
-                } else if (popOption.equals("POP_FAIL")) {
-
-                    byte[] data = { 0x1, 0x1, 0x1, 0x1, 0x1, 0x1, 0x1, 0x1 };
-
-                    signer.update(data);
+            } else if (algorithm.equals("mldsa")) {
+                if ("44".equals(keyStrength)) {
+                    signatureAlgorithm = SignatureAlgorithm.MLDSA44;
+                } else if ("65".equals(keyStrength)) {
+                    signatureAlgorithm = SignatureAlgorithm.MLDSA65;
+                } else if ("87".equals(keyStrength)) {
+                    signatureAlgorithm = SignatureAlgorithm.MLDSA87;
+                } else {
+                    throw new CLIException("Unsupported ML-DSA key strength: " + keyStrength);
                 }
 
-                byte[] signature = signer.sign();
+            } else if (algorithm.equals("mlkem")) {
+                if (withPop != null) {
+                    throw new CLIException("ML-KEM does not support signature-based POP");
+                }
 
-                if (verbose) System.out.println("Creating POP");
-                pop = client.createPop(algorithm, signature);
+                signatureAlgorithm = null;
+
+            } else {
+                throw new Exception("Unknown algorithm: " + algorithm);
+            }
+
+            Extensions extensions = new Extensions();
+
+            if (use_shared_secret) { // RFC 5272
+                System.out.println("Generating SubjectKeyIdentifier extension");
+                byte[] subjectKeyID = CryptoUtil.createKeyIdentifier(keyPair).getIdentifier();
+                SubjectKeyIdentifierExtension extension = new SubjectKeyIdentifierExtension(subjectKeyID);
+                extensions.add(extension);
             }
 
             if (verbose) System.out.println("Creating CRMF request");
-            String request = client.createCRMFRequest(certRequest, pop);
 
-            StringWriter sw = new StringWriter();
-            try (PrintWriter out = new PrintWriter(sw)) {
-                out.println(Cert.REQUEST_HEADER);
-                out.print(request);
-                out.println(Cert.REQUEST_FOOTER);
-            }
-            String csr = sw.toString();
+            SEQUENCE crmfMsgs = nssdb.createCRMFRequest(
+                    token,
+                    keyPair,
+                    subject,
+                    transportCert,
+                    signatureAlgorithm,
+                    withPop,
+                    keyWrapAlgorithm,
+                    useOAEP,
+                    extensions);
+
+            String csr = CRMFUtil.encodeCRMF(crmfMsgs);
 
             if (hostPort != null) {
                 System.out.println("Submitting CRMF request to " + hostPort);
                 client.submitRequest(
-                        request,
+                        csr,
                         hostPort,
                         username,
                         profileID,
@@ -620,36 +648,6 @@ public class CRMFPopClient {
         }
     }
 
-    public static String getKeyWrapAlgotihm(PKIClient pkiclient)
-            throws Exception {
-        String kwAlg = null;
-        CAInfoClient infoClient = new CAInfoClient(pkiclient, "ca");
-        String archivalMechanism = KRAInfoResource.KEYWRAP_MECHANISM;
-
-        try {
-            CAInfo info = infoClient.getInfo();
-            archivalMechanism = info.getArchivalMechanism();
-            kwAlg = info.getKeyWrapAlgorithm();
-        } catch (PKIException e) {
-            if (e.getCode() == 404) {
-                // assume this is an older server,
-                archivalMechanism = KRAInfoResource.KEYWRAP_MECHANISM;
-                kwAlg = KeyWrapAlgorithm.DES3_CBC_PAD.toString();
-            } else {
-                throw new Exception("Failed to retrieve archive wrapping information from the CA: " + e, e);
-            }
-        } catch (Exception e) {
-            throw new Exception("Failed to retrieve archive wrapping information from the CA: " + e, e);
-        }
-
-        if (!archivalMechanism.equals(KRAInfoResource.KEYWRAP_MECHANISM)) {
-            // new server with encryption set.  Use something we know will
-            // work.  AES-128-CBC
-            kwAlg = KeyWrapAlgorithm.AES_CBC_PAD.toString();
-        }
-        return kwAlg;
-    }
-
     public void setVerbose(boolean verbose) {
         this.verbose = verbose;
     }
@@ -664,113 +662,6 @@ public class CRMFPopClient {
 
     public boolean isVerbose() {
         return verbose;
-    }
-
-    public CertRequest createCertRequest(
-            CryptoToken token,
-            X509Certificate transportCert,
-            String algorithm,
-            KeyPair keyPair,
-            Name subject,
-            KeyWrapAlgorithm keyWrapAlgorithm) throws Exception {
-        return createCertRequest(false, token, transportCert, algorithm, keyPair,
-            subject, keyWrapAlgorithm);
-    }
-
-    public CertRequest createCertRequest(
-            boolean use_shared_secret,
-            CryptoToken token,
-            X509Certificate transportCert,
-            String algorithm,
-            KeyPair keyPair,
-            Name subject,
-            KeyWrapAlgorithm keyWrapAlgorithm) throws Exception {
-
-        CertTemplate certTemplate = createCertTemplate(subject, keyPair.getPublic());
-
-        SEQUENCE seq = new SEQUENCE();
-
-        if (transportCert != null) { // add key archive Option
-            byte[] iv = CryptoUtil.getNonceData(keyWrapAlgorithm.getBlockSize());
-            OBJECT_IDENTIFIER kwOID = CryptoUtil.getOID(keyWrapAlgorithm);
-
-            /* TODO(alee)
-             *
-             * HACK HACK!
-             * algorithms like AES KeyWrap do not require an IV, but we need to include one
-             * in the AlgorithmIdentifier above, or the creation and parsing of the
-             * PKIArchiveOptions options will fail.  So we include an IV in aid, but null it
-             * later to correctly encrypt the data
-             */
-            AlgorithmIdentifier aid = new AlgorithmIdentifier(kwOID, new OCTET_STRING(iv));
-
-            Class<?>[] iv_classes = keyWrapAlgorithm.getParameterClasses();
-            if (iv_classes == null || iv_classes.length == 0)
-                iv = null;
-
-            WrappingParams params = getWrappingParams(keyWrapAlgorithm, iv);
-
-            PKIArchiveOptions opts = CryptoUtil.createPKIArchiveOptions(
-                    token,
-                    transportCert.getPublicKey(),
-                    (PrivateKey) keyPair.getPrivate(),
-                    params,
-                    aid);
-
-            seq.addElement(new AVA(new OBJECT_IDENTIFIER("1.3.6.1.5.5.7.5.1.4"), opts));
-        } // key archival option
-
-        /*
-        OCTET_STRING ostr = createIDPOPLinkWitness();
-        seq.addElement(new AVA(OBJECT_IDENTIFIER.id_cmc_idPOPLinkWitness, ostr));
-        */
-
-        if (use_shared_secret) { // per rfc 5272
-            System.out.println("CRMFPopClient: use_shared_secret true. Generating SubjectKeyIdentifier extension.");
-            KeyIdentifier subjKeyId = CryptoUtil.createKeyIdentifier(keyPair);
-            OBJECT_IDENTIFIER oid = new OBJECT_IDENTIFIER(PKIXExtensions.SubjectKey_Id.toString());
-            SEQUENCE extns = new SEQUENCE();
-            extns.addElement(new AVA(oid, new OCTET_STRING(subjKeyId.getIdentifier())));
-            certTemplate.setExtensions(extns);
-        }
-
-        return new CertRequest(new INTEGER(1), certTemplate, seq);
-    }
-
-    private WrappingParams getWrappingParams(KeyWrapAlgorithm kwAlg, byte[] iv) throws Exception {
-        IVParameterSpec ivps = iv != null ? new IVParameterSpec(iv): null;
-
-        KeyWrapAlgorithm rsaKeyWrapAlg = KeyWrapAlgorithm.RSA;
-        if(useOAEP()) {
-            rsaKeyWrapAlg = KeyWrapAlgorithm.RSA_OAEP;
-        }
-        if (kwAlg == KeyWrapAlgorithm.AES_KEY_WRAP_PAD ||
-            kwAlg == KeyWrapAlgorithm.AES_CBC_PAD) {
-
-            return new WrappingParams(
-                SymmetricKey.AES, KeyGenAlgorithm.AES,128 ,
-                rsaKeyWrapAlg, EncryptionAlgorithm.AES_128_CBC_PAD,
-                kwAlg, ivps, ivps);
-        } else if (kwAlg == KeyWrapAlgorithm.AES_KEY_WRAP) {
-            return new WrappingParams(
-                SymmetricKey.AES, KeyGenAlgorithm.AES, 128,
-                rsaKeyWrapAlg, EncryptionAlgorithm.AES_128_CBC,
-                kwAlg, ivps, ivps);
-        } else if (kwAlg == KeyWrapAlgorithm.DES3_CBC_PAD) {
-            return new WrappingParams(
-                    SymmetricKey.DES3, KeyGenAlgorithm.DES3, 168,
-                    rsaKeyWrapAlg, EncryptionAlgorithm.DES3_CBC_PAD,
-                    KeyWrapAlgorithm.DES3_CBC_PAD,
-                    ivps, ivps);
-        } else  if (kwAlg == KeyWrapAlgorithm.AES_KEY_WRAP_PAD_KWP) {
-	    return new WrappingParams(
-                SymmetricKey.AES, KeyGenAlgorithm.AES, 128,
-                rsaKeyWrapAlg, EncryptionAlgorithm.AES_128_KEY_WRAP_KWP,
-                kwAlg, ivps, ivps);
-	} else
-	{
-            throw new Exception("Invalid encryption algorithm");
-        }
     }
 
     public OCTET_STRING createIDPOPLinkWitness() throws Exception {
@@ -798,68 +689,6 @@ public class CRMFPopClient {
         byte[] finalDigest = hmac.doFinal();
 
         return new OCTET_STRING(finalDigest);
-    }
-
-    public CertTemplate createCertTemplate(Name subject, PublicKey publicKey) throws Exception {
-
-        CertTemplate template = new CertTemplate();
-        template.setVersion(new INTEGER(2));
-        template.setSubject(subject);
-        template.setPublicKey(new SubjectPublicKeyInfo(publicKey));
-
-        return template;
-    }
-
-    public Signature createSigner(
-            CryptoToken token,
-            String algorithm,
-            KeyPair keyPair) throws Exception {
-
-        Signature signer;
-        if (algorithm.equals("rsa")) {
-            signer =  token.getSignatureContext(SignatureAlgorithm.RSASignatureWithSHA256Digest);
-
-        } else if (algorithm.equals("ec")) {
-            signer =  token.getSignatureContext(SignatureAlgorithm.ECSignatureWithSHA256Digest);
-
-        } else {
-            throw new Exception("Unknown algorithm: " + algorithm);
-        }
-
-        signer.initSign((org.mozilla.jss.crypto.PrivateKey) keyPair.getPrivate());
-
-        return signer;
-    }
-
-    public ProofOfPossession createPop(String algorithm, byte[] signature) throws Exception {
-
-        AlgorithmIdentifier algorithmID;
-        if (algorithm.equals("rsa")) {
-            algorithmID = new AlgorithmIdentifier(SignatureAlgorithm.RSASignatureWithSHA256Digest.toOID(), null);
-
-        } else if (algorithm.equals("ec")) {
-            algorithmID = new AlgorithmIdentifier(SignatureAlgorithm.ECSignatureWithSHA256Digest.toOID(), null);
-
-        } else {
-            throw new Exception("Unknown algorithm: " + algorithm);
-        }
-
-        POPOSigningKey popoKey = new POPOSigningKey(null, algorithmID, new BIT_STRING(signature, 0));
-        return ProofOfPossession.createSignature(popoKey);
-    }
-
-    public String createCRMFRequest(
-            CertRequest certRequest,
-            ProofOfPossession pop) throws Exception {
-
-        CertReqMsg crmfMessage = new CertReqMsg(certRequest, pop, null);
-        //crmfMessage.verify();
-
-        SEQUENCE seq = new SEQUENCE();
-        seq.addElement(crmfMessage);
-
-        byte[] encodedCrmfMessage = ASN1Util.encode(seq);
-        return Utils.base64encode(encodedCrmfMessage, true);
     }
 
     public void submitRequest(
@@ -905,52 +734,56 @@ public class CRMFPopClient {
 
         HttpEntity entity = response.getEntity();
 
-        BufferedReader reader = new BufferedReader(new InputStreamReader(entity.getContent()));
-
         if (verbose) System.out.println("--------------------");
         String line = null;
-        String requestID = null;
+        RequestId requestID = null;
         String status = null;
         String reason = null;
-        while ((line = reader.readLine()) != null) {
-            if (verbose) System.out.println(line);
 
-            if (line.startsWith("requestList.requestId=")) {
-                int i = line.indexOf("\"");
-                int j = line.indexOf("\";", i+1);
-                requestID = line.substring(i+1, j);
+        try (Reader r = new InputStreamReader(entity.getContent());
+                BufferedReader reader = new BufferedReader(r)) {
 
-            } else if (line.startsWith("errorCode=")) {
-                int i = line.indexOf("\"");
-                int j = line.indexOf("\";", i+1);
-                String errorCode = line.substring(i+1, j);
+            while ((line = reader.readLine()) != null) {
+                if (verbose) System.out.println(line);
 
-                if ("0".equals(errorCode)) {
-                    status = "completed";
+                if (line.startsWith("requestList.requestId=")) {
+                    int i = line.indexOf("\"");
+                    int j = line.indexOf("\";", i+1);
+                    requestID = new RequestId(line.substring(i+1, j));
 
-                } else if ("1".equals(errorCode)) {
-                    status = "failed";
+                } else if (line.startsWith("errorCode=")) {
+                    int i = line.indexOf("\"");
+                    int j = line.indexOf("\";", i+1);
+                    String errorCode = line.substring(i+1, j);
 
-                } else if ("2".equals(errorCode)) {
-                    status = "pending";
+                    if ("0".equals(errorCode)) {
+                        status = "completed";
 
-                } else if ("3".equals(errorCode)) {
-                    status = "rejected";
+                    } else if ("1".equals(errorCode)) {
+                        status = "failed";
 
-                } else {
-                    status = "unknown";
+                    } else if ("2".equals(errorCode)) {
+                        status = "pending";
+
+                    } else if ("3".equals(errorCode)) {
+                        status = "rejected";
+
+                    } else {
+                        status = "unknown";
+                    }
+
+                } else if (line.startsWith("errorReason=")) {
+                    int i = line.indexOf("\"");
+                    int j = line.indexOf("\";", i+1);
+                    reason = line.substring(i+1, j);
                 }
-
-            } else if (line.startsWith("errorReason=")) {
-                int i = line.indexOf("\"");
-                int j = line.indexOf("\";", i+1);
-                reason = line.substring(i+1, j);
             }
         }
+
         if (verbose) System.out.println("--------------------");
 
         if (requestID != null) {
-            System.out.println("Request ID: " + requestID);
+            System.out.println("Request ID: " + requestID.toHexString());
         }
 
         if (status != null) {
@@ -962,120 +795,5 @@ public class CRMFPopClient {
         }
 
         EntityUtils.consume(entity);
-    }
-
-    public boolean isEncoded(String elementValue) {
-
-        if (elementValue == null) return false;
-
-        return elementValue.startsWith("UTF8String:")
-                || elementValue.startsWith("PrintableString:")
-                || elementValue.startsWith("BMPString:")
-                || elementValue.startsWith("TeletexString:")
-                || elementValue.startsWith("UniversalString:");
-    }
-
-    public AVA createAVA(OBJECT_IDENTIFIER oid, int n, String elementValue) throws Exception {
-
-        String encodingType = n > 0 ? elementValue.substring(0, n) : null;
-        String nameValue = n > 0 ? elementValue.substring(n+1) : null;
-
-        if (encodingType != null && encodingType.length() > 0
-                && nameValue != null && nameValue.length() > 0) {
-
-            if (encodingType.equals("UTF8String")) {
-                return new AVA(oid, new UTF8String(nameValue));
-
-            } else if (encodingType.equals("PrintableString")) {
-                return new AVA(oid, new PrintableString(nameValue));
-
-            } else if (encodingType.equals("BMPString")) {
-                return new AVA(oid, new BMPString(nameValue));
-
-            } else if (encodingType.equals("TeletexString")) {
-                return new AVA(oid, new TeletexString(nameValue));
-
-            } else if (encodingType.equals("UniversalString")) {
-                return new AVA(oid, new UniversalString(nameValue));
-
-            } else {
-                throw new Exception("Unsupported encoding: " + encodingType);
-            }
-        }
-
-        return null;
-    }
-
-    public Name createName(String dn, boolean encodingEnabled) throws Exception {
-
-        X500Name x500Name = new X500Name(dn);
-        Name jssName = new Name();
-
-        for (org.mozilla.jss.netscape.security.x509.RDN rdn : x500Name.getNames()) {
-
-            String rdnStr = rdn.toString();
-            if (verbose) System.out.println("RDN: " + rdnStr);
-
-            String[] split = rdnStr.split("=");
-            if (split.length != 2) continue;
-
-            String attribute = split[0];
-            String value = split[1];
-
-            int n = value.indexOf(':');
-
-            if (attribute.equalsIgnoreCase("UID")) {
-                AVA ava;
-                if (encodingEnabled && isEncoded(value)) {
-                    ava = createAVA(new OBJECT_IDENTIFIER("0.9.2342.19200300.100.1.1"), n, value);
-                } else {
-                    ava = new AVA(new OBJECT_IDENTIFIER("0.9.2342.19200300.100.1.1"), new PrintableString(value));
-                }
-                jssName.addElement(ava);
-
-            } else if (attribute.equalsIgnoreCase("C")) {
-                jssName.addCountryName(value);
-
-            } else if (attribute.equalsIgnoreCase("CN")) {
-                if (encodingEnabled && isEncoded(value)) {
-                    jssName.addElement(createAVA(Name.commonName, n, value));
-                } else {
-                    jssName.addCommonName(value);
-                }
-
-            } else if (attribute.equalsIgnoreCase("L")) {
-                if (encodingEnabled && isEncoded(value)) {
-                    jssName.addElement(createAVA(Name.localityName, n, value));
-                } else {
-                    jssName.addLocalityName(value);
-                }
-
-            } else if (attribute.equalsIgnoreCase("O")) {
-                if (encodingEnabled && isEncoded(value)) {
-                    jssName.addElement(createAVA(Name.organizationName, n, value));
-                } else {
-                    jssName.addOrganizationName(value);
-                }
-
-            } else if (attribute.equalsIgnoreCase("ST")) {
-                if (encodingEnabled && isEncoded(value)) {
-                    jssName.addElement(createAVA(Name.stateOrProvinceName, n, value));
-                } else {
-                    jssName.addStateOrProvinceName(value);
-                }
-
-            } else if (attribute.equalsIgnoreCase("OU")) {
-                if (encodingEnabled && isEncoded(value)) {
-                    jssName.addElement(createAVA(Name.organizationalUnitName, n, value));
-                } else {
-                    jssName.addOrganizationalUnitName(value);
-                }
-
-            } else {
-                throw new Exception("Unsupported attribute: " + attribute);
-            }
-        }
-
-        return jssName;
     }
 }

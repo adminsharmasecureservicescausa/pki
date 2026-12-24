@@ -33,7 +33,7 @@ import org.mozilla.jss.netscape.security.x509.OIDMap;
 
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.EPropertyNotFound;
-import com.netscape.certsrv.base.ISubsystem;
+import com.netscape.certsrv.base.Subsystem;
 import com.netscape.cmscore.base.ConfigStore;
 
 /**
@@ -41,7 +41,7 @@ import com.netscape.cmscore.base.ConfigStore;
  * @author stevep
  * @version $Revision
  */
-public class OidLoaderSubsystem implements ISubsystem {
+public class OidLoaderSubsystem extends Subsystem {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(OidLoaderSubsystem.class);
 
@@ -51,12 +51,6 @@ public class OidLoaderSubsystem implements ISubsystem {
 
     private static final String PROP_OID = "oid";
     private static final String PROP_CLASS = "class";
-
-    /**
-     *
-     */
-    private OidLoaderSubsystem() {
-    }
 
     /**
      * Retrieves subsystem identifier.
@@ -69,14 +63,6 @@ public class OidLoaderSubsystem implements ISubsystem {
     @Override
     public void setId(String id) throws EBaseException {
         mId = id;
-    }
-
-    // singleton enforcement
-
-    private static OidLoaderSubsystem mInstance = new OidLoaderSubsystem();
-
-    public static OidLoaderSubsystem getInstance() {
-        return mInstance;
     }
 
     private static final int CertType_data[] = { 2, 16, 840, 1, 113730, 1, 1 };
@@ -121,18 +107,20 @@ public class OidLoaderSubsystem implements ISubsystem {
      * and it loads and initializes loadable
      * subsystem specified in the configuration
      * store.
-     * <P>
+     *
      * Note that individual subsystem should be initialized in a separated thread if it has dependency on the
      * initialization of other subsystems.
-     * <P>
-     * @param config configuration store
+     *
+     * @param config Subsystem configuration
+     * @exception Exception Unable to initialize subsystem
      */
     @Override
-    public synchronized void init(ConfigStore config) throws EBaseException {
+    public synchronized void init(ConfigStore config) throws Exception {
+
         logger.trace("OIDLoaderSubsystem started");
         mConfig = config;
 
-        Enumeration<String> names = mConfig.getSubStoreNames();
+        Enumeration<String> names = mConfig.getSubStoreNames().elements();
 
         // load static (build-in) extensions
 

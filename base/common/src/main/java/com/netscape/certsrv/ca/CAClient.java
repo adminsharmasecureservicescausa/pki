@@ -20,26 +20,21 @@ package com.netscape.certsrv.ca;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.URL;
+import java.util.ArrayList;
+import java.util.List;
 
-import javax.ws.rs.core.MultivaluedHashMap;
-import javax.ws.rs.core.MultivaluedMap;
-
+import org.apache.http.NameValuePair;
+import org.apache.http.message.BasicNameValuePair;
 import org.mozilla.jss.netscape.security.pkcs.PKCS7;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.netscape.certsrv.authentication.EAuthException;
-import com.netscape.certsrv.authority.AuthorityClient;
 import com.netscape.certsrv.client.ClientConfig;
 import com.netscape.certsrv.client.PKIClient;
 import com.netscape.certsrv.client.SubsystemClient;
-import com.netscape.certsrv.group.GroupClient;
-import com.netscape.certsrv.profile.ProfileClient;
-import com.netscape.certsrv.selftests.SelfTestClient;
-import com.netscape.certsrv.system.FeatureClient;
 import com.netscape.certsrv.system.KRAConnectorInfo;
-import com.netscape.certsrv.user.UserClient;
 import com.netscape.cmsutil.crypto.CryptoUtil;
 import com.netscape.cmsutil.json.JSONObject;
 
@@ -49,17 +44,6 @@ public class CAClient extends SubsystemClient {
 
     public CAClient(PKIClient client) throws Exception {
         super(client, "ca");
-        init();
-    }
-
-    public void init() throws Exception {
-        addClient(new AuthorityClient(client, name));
-        addClient(new CACertClient(client, name));
-        addClient(new FeatureClient(client, name));
-        addClient(new GroupClient(this));
-        addClient(new ProfileClient(client, name));
-        addClient(new SelfTestClient(client, name));
-        addClient(new UserClient(this));
     }
 
     public PKCS7 getCertChain() throws Exception {
@@ -91,17 +75,17 @@ public class CAClient extends SubsystemClient {
 
     public void addKRAConnector(KRAConnectorInfo info, String sessionID) throws Exception {
 
-        MultivaluedMap<String, String> content = new MultivaluedHashMap<>();
-        content.putSingle("ca.connector.KRA.enable", info.getEnable());
-        content.putSingle("ca.connector.KRA.local", info.getLocal());
-        content.putSingle("ca.connector.KRA.timeout", info.getTimeout());
-        content.putSingle("ca.connector.KRA.uri", info.getUri());
-        content.putSingle("ca.connector.KRA.host", info.getHost());
-        content.putSingle("ca.connector.KRA.port", info.getPort());
-        content.putSingle("ca.connector.KRA.subsystemCert", info.getSubsystemCert());
-        content.putSingle("ca.connector.KRA.transportCert", info.getTransportCert());
-        content.putSingle("ca.connector.KRA.transportCertNickname", info.getTransportCertNickname());
-        content.putSingle("sessionID", sessionID);
+        List<NameValuePair> content = new ArrayList<>();
+        content.add(new BasicNameValuePair("ca.connector.KRA.enable", info.getEnable()));
+        content.add(new BasicNameValuePair("ca.connector.KRA.local", info.getLocal()));
+        content.add(new BasicNameValuePair("ca.connector.KRA.timeout", info.getTimeout()));
+        content.add(new BasicNameValuePair("ca.connector.KRA.uri", info.getUri()));
+        content.add(new BasicNameValuePair("ca.connector.KRA.host", info.getHost()));
+        content.add(new BasicNameValuePair("ca.connector.KRA.port", info.getPort()));
+        content.add(new BasicNameValuePair("ca.connector.KRA.subsystemCert", info.getSubsystemCert()));
+        content.add(new BasicNameValuePair("ca.connector.KRA.transportCert", info.getTransportCert()));
+        content.add(new BasicNameValuePair("ca.connector.KRA.transportCertNickname", info.getTransportCertNickname()));
+        content.add(new BasicNameValuePair("sessionID", sessionID));
         logger.debug("CAClient: content: " + content);
 
         String response = client.post("ca/admin/ca/updateConnector", content, String.class);
@@ -111,6 +95,14 @@ public class CAClient extends SubsystemClient {
             logger.error("CAClient: Unable to update connector: No response");
             throw new IOException("Unable to update connector: No response");
         }
+
+        // JSON response:
+        // {
+        //   "Response" : {
+        //     "Status" : "1",
+        //     "Error" : "KRA connector already exists"
+        //   }
+        // }
 
         ByteArrayInputStream bis = new ByteArrayInputStream(response.getBytes());
         JSONObject jsonObj = new JSONObject(bis);
@@ -126,7 +118,7 @@ public class CAClient extends SubsystemClient {
             throw new EAuthException("Unable to update connector: Authentication failure");
 
         } else {
-            String error = jsonObj.getJsonNode().get("Error").asText();
+            String error = responseNode.get("Error").asText();
             logger.error("CAClient: Unable to update connector: " + error);
             throw new IOException("Unable to update connector: " + error);
         }
@@ -134,12 +126,12 @@ public class CAClient extends SubsystemClient {
 
     public void addOCSPPublisher(URL url, String subsystemCert, String sessionID) throws Exception {
 
-        MultivaluedMap<String, String> content = new MultivaluedHashMap<>();
-        content.putSingle("xmlOutput", "true");
-        content.putSingle("ocsp_host", url.getHost());
-        content.putSingle("ocsp_port", url.getPort() + "");
-        content.putSingle("subsystemCert", subsystemCert);
-        content.putSingle("sessionID", sessionID);
+        List<NameValuePair> content = new ArrayList<>();
+        content.add(new BasicNameValuePair("xmlOutput", "true"));
+        content.add(new BasicNameValuePair("ocsp_host", url.getHost()));
+        content.add(new BasicNameValuePair("ocsp_port", url.getPort() + ""));
+        content.add(new BasicNameValuePair("subsystemCert", subsystemCert));
+        content.add(new BasicNameValuePair("sessionID", sessionID));
         logger.debug("CAClient: content: " + content);
 
         String response = client.post("ca/ee/ca/updateOCSPConfig", content, String.class);

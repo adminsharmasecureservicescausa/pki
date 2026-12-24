@@ -18,6 +18,7 @@
 
 package com.netscape.certsrv.client;
 
+import java.io.IOException;
 import java.net.MalformedURLException;
 import java.net.URI;
 import java.net.URL;
@@ -26,10 +27,14 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.mozilla.jss.crypto.CryptoToken;
+
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonInclude.Include;
 import com.netscape.certsrv.util.JSONSerializer;
+import com.netscape.cmsutil.crypto.CryptoUtil;
 
 /**
  * @author Endi S. Dewata
@@ -53,6 +58,8 @@ public class ClientConfig implements JSONSerializer {
 
     String messageFormat;
 
+    boolean certRevocationVerify;
+
     public ClientConfig() {
     }
 
@@ -72,6 +79,9 @@ public class ClientConfig implements JSONSerializer {
         password = config.password;
 
         messageFormat = config.messageFormat;
+
+        certRevocationVerify = config.isCertRevocationVerify();
+
     }
 
     public void setServerURI(URI serverUri) {
@@ -172,6 +182,34 @@ public class ClientConfig implements JSONSerializer {
     }
 
     /**
+     * Returns the client certificate nickname qualified with the
+     * configured key-storage token name.
+     */
+    @JsonIgnore
+    public String getQualifiedCertNickname() throws IOException {
+        if (certNickname == null) {
+            return null;
+        }
+
+        if (certNickname.contains(":")) {
+            return certNickname;
+        }
+
+        try {
+            String keyTokenName = tokenName;
+            if (keyTokenName == null || keyTokenName.isEmpty()) {
+                keyTokenName = CryptoUtil.INTERNAL_TOKEN_NAME;
+            }
+
+            CryptoToken token = CryptoUtil.getKeyStorageToken(keyTokenName);
+            return token.getName() + ":" + certNickname;
+
+        } catch (Exception e) {
+            throw new IOException("Unable to resolve client certificate nickname: " + e.getMessage(), e);
+        }
+    }
+
+    /**
      * @deprecated Use getNSSPassword() instead.
      */
     @Deprecated
@@ -211,6 +249,15 @@ public class ClientConfig implements JSONSerializer {
         this.messageFormat = messageFormat;
     }
 
+
+    public boolean isCertRevocationVerify() {
+        return certRevocationVerify;
+    }
+
+    public void setCertRevocationVerify(boolean certRevocationVerify) {
+        this.certRevocationVerify = certRevocationVerify;
+    }
+
     @Override
     public int hashCode() {
         final int prime = 31;
@@ -224,6 +271,7 @@ public class ClientConfig implements JSONSerializer {
         result = prime * result + ((serverURL == null) ? 0 : serverURL.hashCode());
         result = prime * result + ((tokenName == null) ? 0 : tokenName.hashCode());
         result = prime * result + ((username == null) ? 0 : username.hashCode());
+        result = result + (certRevocationVerify ? 0 : 1);
         return result;
     }
 
@@ -280,6 +328,8 @@ public class ClientConfig implements JSONSerializer {
             if (other.username != null)
                 return false;
         } else if (!username.equals(other.username))
+            return false;
+        if (certRevocationVerify != other.certRevocationVerify)
             return false;
         return true;
     }

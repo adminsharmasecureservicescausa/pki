@@ -32,10 +32,8 @@ Some setup is required to run the tests here successfully.
 See drmtest.readme.txt.
 """
 
-from __future__ import absolute_import
-from __future__ import print_function
-
-import getopt
+import argparse
+import os
 import random
 import shutil
 import string
@@ -44,7 +42,11 @@ import tempfile
 import time
 from base64 import b64decode, b64encode
 
-from six.moves import range  # pylint: disable=W0622,F0401
+from cryptography.hazmat.backends import default_backend
+from cryptography.hazmat.primitives.asymmetric.padding import PKCS1v15
+from cryptography.hazmat.primitives.ciphers import algorithms, modes, Cipher
+from cryptography.hazmat.primitives.keywrap import aes_key_unwrap
+from cryptography.hazmat.primitives.padding import PKCS7
 
 import pki
 import pki.crypto
@@ -104,7 +106,7 @@ def run_test(protocol, hostname, port, client_cert, certdb_dir,
     print(transport_cert.encoded)
 
     # create kraclient
-    crypto = pki.crypto.CryptographyCryptoProvider(transport_nick, transport_cert)
+    crypto = pki.crypto.CryptographyCryptoProvider()
     kraclient = KRAClient(connection, crypto)
     keyclient = kraclient.keys
 
@@ -112,8 +114,30 @@ def run_test(protocol, hostname, port, client_cert, certdb_dir,
     # for NSS db, this must be done after importing the transport cert
     crypto.initialize()
 
-    # set transport cert into keyclient
-    keyclient.set_transport_cert(transport_nick)
+    server_keyset = keyclient.get_server_keyset()
+    client_keyset = keyclient.get_client_keyset()
+    crypto_keyset = 1  # default to AES_128_CBC
+
+    keyset_id = min([server_keyset, client_keyset, crypto_keyset])
+
+    if keyset_id == 0:
+        # Note that 3DES keys are actually 192 bits long,
+        # even though only 168 bits are used internally.
+        # See https://tools.ietf.org/html/rfc4949.
+        # Using 168 here will cause python-cryptography key verification
+        # checks to fail.
+        encrypt_alg = algorithms.TripleDES
+        encrypt_mode = modes.CBC
+        encrypt_size = 192
+
+    elif keyset_id == 1:
+        # AES_128_CBC
+        encrypt_alg = algorithms.AES
+        encrypt_mode = modes.CBC
+        encrypt_size = 128
+
+    else:
+        raise ValueError("Invalid keyset")
 
     # Test 2: Get key request info
     print("Now getting key request")
@@ -160,30 +184,30 @@ def run_test(protocol, hostname, port, client_cert, certdb_dir,
 
     # Test 6: Barbican_decode() - Retrieve while providing
     # trans_wrapped_session_key
-    session_key = crypto.generate_session_key()
-    wrapped_session_key = crypto.asymmetric_wrap(session_key,
-                                                 keyclient.transport_cert)
+    session_key = os.urandom(encrypt_size // 8)
+
+    wrapped_session_key = transport_cert.public_key().encrypt(
+        session_key,
+        PKCS1v15())
+
     print("My key id is " + str(key_id))
     key_data = keyclient.retrieve_key(
-        key_id, trans_wrapped_session_key=wrapped_session_key)
+        key_id,
+        trans_wrapped_session_key=wrapped_session_key)
     print_key_data(key_data)
-    unwrapped_key = crypto.symmetric_unwrap(key_data.encrypted_data,
-                                            session_key,
-                                            nonce_iv=key_data.nonce_data)
+
+    cipher = Cipher(
+        encrypt_alg(session_key),
+        encrypt_mode(key_data.nonce_data),
+        backend=default_backend())
+
+    decryptor = cipher.decryptor()
+    unwrapped = decryptor.update(key_data.encrypted_data) + decryptor.finalize()
+
+    unpadder = PKCS7(encrypt_alg.block_size).unpadder()
+    unwrapped_key = unpadder.update(unwrapped) + unpadder.finalize()
+
     key1 = b64encode(unwrapped_key)
-
-    # Test 7: Recover key without providing trans_wrapped_session_key
-    key_data = keyclient.retrieve_key(key_id)
-    print_key_data(key_data)
-    key2 = b64encode(key_data.data)
-
-    # Test 8 - Confirm that keys returned are the same
-    if key1 == key2:
-        print("Success: The keys returned match! Key = " + str(key1))
-    else:
-        print("Failure: The returned keys do not match!")
-        print("key1: " + key1)
-        print("key2: " + key2)
 
     # Test 10 = test BadRequestException on create()
     print("Trying to generate a new symkey with the same client ID")
@@ -207,7 +231,9 @@ def run_test(protocol, hostname, port, client_cert, certdb_dir,
     # Test 12 - Test exception on retrieve_key.
     print("Try to retrieve an invalid key")
     try:
-        keyclient.retrieve_key('2000003434')
+        keyclient.retrieve_key(
+            '2000003434',
+            trans_wrapped_session_key=wrapped_session_key)
     except pki.KeyNotFoundException as exc:
         print("KeyNotFoundException thrown - Code:" + str(exc.code) +
               " Message: " + exc.message)
@@ -254,20 +280,63 @@ def run_test(protocol, hostname, port, client_cert, certdb_dir,
     print("key to archive: " + key1)
     client_key_id = "Vek #4" + time.strftime('%c')
 
-    response = keyclient.archive_key(client_key_id,
-                                     keyclient.SYMMETRIC_KEY_TYPE,
-                                     b64decode(key1),
-                                     key_algorithm=keyclient.AES_ALGORITHM,
-                                     key_size=128)
+    nonce_iv = os.urandom(encrypt_alg.block_size // 8)
+
+    padder = PKCS7(encrypt_alg.block_size).padder()
+    padded_data = padder.update(b64decode(key1)) + padder.finalize()
+
+    cipher = Cipher(
+        encrypt_alg(session_key),
+        encrypt_mode(nonce_iv),
+        backend=default_backend())
+
+    encryptor = cipher.encryptor()
+    encrypted_data = encryptor.update(padded_data) + encryptor.finalize()
+
+    response = keyclient.archive_encrypted_data(
+        client_key_id,
+        keyclient.SYMMETRIC_KEY_TYPE,
+        encrypted_data,
+        wrapped_session_key,
+        algorithm_oid=keyclient.encrypt_alg_oid,
+        nonce_iv=nonce_iv,
+        key_algorithm=keyclient.AES_ALGORITHM,
+        key_size=128)
+
     print_key_request(response.request_info)
 
     # Test 20: Lets get it back
     key_info = keyclient.get_active_key_info(client_key_id)
     print_key_info(key_info)
 
-    key_data = keyclient.retrieve_key(key_info.get_key_id())
+    key_data = keyclient.retrieve_key(
+        key_info.get_key_id(),
+        trans_wrapped_session_key=wrapped_session_key)
     print_key_data(key_data)
-    key2 = b64encode(key_data.data)
+
+    if key_data.wrap_algorithm == pki.crypto.WRAP_AES_CBC_PAD \
+            or key_data.wrap_algorithm == pki.crypto.WRAP_DES3_CBC_PAD:
+        cipher = Cipher(
+            encrypt_alg(session_key),
+            encrypt_mode(key_data.nonce_data),
+            backend=default_backend())
+
+        decryptor = cipher.decryptor()
+        unwrapped = decryptor.update(key_data.encrypted_data) + decryptor.finalize()
+
+        unpadder = PKCS7(encrypt_alg.block_size).unpadder()
+        unwrapped_key = unpadder.update(unwrapped) + unpadder.finalize()
+
+    elif key_data.wrap_algorithm == pki.crypto.WRAP_AES_KEY_WRAP:
+        unwrapped_key = aes_key_unwrap(
+            session_key,
+            key_data.encrypted_data,
+            backend=default_backend())
+
+    else:
+        raise ValueError("Unsupported key wrap algorithm: " + key.wrap_algorithm)
+
+    key2 = b64encode(unwrapped_key)
 
     if key1 == key2:
         print("Success: archived and recovered keys match")
@@ -295,7 +364,7 @@ def run_test(protocol, hostname, port, client_cert, certdb_dir,
     print_key_info(key_info)
 
 
-def usage():
+def print_help():
     print('Usage: drmtest.py [OPTIONS]')
     print()
     print('  -P <protocol>                  KRA server protocol (default: https).')
@@ -307,40 +376,32 @@ def usage():
 
 
 def main(argv):
-    try:
-        opts, _ = getopt.getopt(argv[1:], 'h:P:p:n:d:c:', ['help'])
 
-    except getopt.GetoptError as e:
-        print('ERROR: ' + str(e))
-        usage()
-        sys.exit(1)
+    parser = argparse.ArgumentParser(
+        prog=name,
+        add_help=False)
+    parser.add_argument(
+        '-P',
+        default='https')
+    parser.add_argument(
+        '-h',
+        default='localhost')
+    parser.add_argument(
+        '-p',
+        default='8443')
+    parser.add_argument(
+        '-n',
+        default='kraagent.pem')
+    parser.add_argument(
+        '--help',
+        action='store_true')
 
-    protocol = 'https'
-    hostname = 'localhost'
-    port = '8443'
-    client_cert = 'kraagent.pem'
+    args = parser.parse_args(args=argv)
 
-    for o, a in opts:
-        if o == '-P':
-            protocol = a
-
-        elif o == '-h':
-            hostname = a
-
-        elif o == '-p':
-            port = a
-
-        elif o == '-n':
-            client_cert = a
-
-        elif o == '--help':
-            usage()
-            sys.exit()
-
-        else:
-            print('ERROR: unknown option ' + o)
-            usage()
-            sys.exit(1)
+    protocol = args.P
+    hostname = args.h
+    port = args.p
+    client_cert = args.n
 
     certdb_dir = tempfile.mkdtemp(prefix='pki-kra-test-')
     print("NSS database dir: %s" % certdb_dir)

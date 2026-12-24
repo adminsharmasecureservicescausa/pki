@@ -20,6 +20,7 @@
 
 from __future__ import absolute_import
 import logging
+import os
 
 import pki
 import pki.upgrade
@@ -40,7 +41,16 @@ class PKIServerUpgradeScriptlet(pki.upgrade.PKIUpgradeScriptlet):
         self.instance = None
 
     def get_backup_dir(self):
-        return self.instance.log_dir + '/backup/' + str(self.version) + '/' + str(self.index)
+        return self.instance.logs_dir + '/backup/' + str(self.version) + '/' + str(self.index)
+
+    def should_skip_profile(self, subsystem, profile_name):
+        skip = subsystem.config.get('pki.upgrade.skipProfiles', '')
+        skip_list = [p.strip() for p in skip.split(',') if p.strip()]
+        if '*' in skip_list or profile_name in skip_list:
+            logger.info('Skipping profile %s (excluded by pki.upgrade.skipProfiles)',
+                        profile_name)
+            return True
+        return False
 
     def upgrade_subsystem(self, instance, subsystem):
         # Callback method to upgrade a subsystem.
@@ -59,6 +69,7 @@ class PKIServerUpgrader(pki.upgrade.PKIUpgrader):
 
         self.instance = instance
         self.tracker = None
+        self.sysconfig_tracker = None
 
     def get_tracker(self):
 
@@ -69,9 +80,33 @@ class PKIServerUpgrader(pki.upgrade.PKIUpgrader):
             '%s instance' % self.instance,
             INSTANCE_TRACKER % self.instance.conf_dir,
             version_key='PKI_VERSION',
-            index_key='PKI_UPGRADE_INDEX')
+            index_key='PKI_UPGRADE_INDEX',
+            quote='"')
 
         return self.tracker
+
+    def get_sysconfig_tracker(self):
+
+        if self.sysconfig_tracker:
+            return self.sysconfig_tracker
+
+        self.sysconfig_tracker = pki.upgrade.PKIUpgradeTracker(
+            '%s sysconfig' % self.instance,
+            self.instance.service_conf,
+            version_key='PKI_VERSION',
+            quote='"')
+
+        return self.sysconfig_tracker
+
+    def set_tracker(self, version):
+        super().set_tracker(version)
+        if os.path.isfile(self.instance.service_conf):
+            self.get_sysconfig_tracker().set_version(version)
+
+    def update_tracker(self, scriptlet):
+        super().update_tracker(scriptlet)
+        if scriptlet.last and os.path.isfile(self.instance.service_conf):
+            self.get_sysconfig_tracker().set_version(scriptlet.version.next)
 
     def validate(self):
         if not self.is_complete():
@@ -87,7 +122,11 @@ class PKIServerUpgrader(pki.upgrade.PKIUpgrader):
         self.instance.copydirs(source, dest, force=force)
 
     def copyfile(self, source, dest, force=False):
-        self.instance.copyfile(source, dest, force=force)
+        self.instance.copyfile(
+            source,
+            dest,
+            exist_ok=True,
+            force=force)
 
     def init_scriptlet(self, scriptlet):
         scriptlet.instance = self.instance

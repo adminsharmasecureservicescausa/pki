@@ -48,7 +48,7 @@
 #include "secitem.h"
 #include "prerror.h"
 #include "base64.h"
-#include "key.h"
+#include "keyhi.h"
 #include "secpkcs7.h"
 #include "secasn1.h"
 #include "secder.h"
@@ -79,7 +79,7 @@ extern SECStatus SEC_AddPermCertificate(CERTCertDBHandle *handle,
 typedef int (*SECU_PPFunc)(PRFileDesc *out, SECItem *item, 
                            char *msg, int level);
 #else
-typedef int (*SECU_PPFunc)(FILE *out, SECItem *item, char *msg, int level);
+typedef int (*SECU_PPFunc)(FILE *out, SECItem *item, const char *msg, int level);
 #endif
 
 typedef struct {
@@ -120,7 +120,7 @@ extern PRBool SEC_BlindCheckPassword(char *password);
 ** First prompt with "msg" on "out", then read the password from "in".
 ** The password is then checked using "chkpw".
 */
-extern char *SEC_GetPassword(FILE *in, FILE *out, char *msg,
+extern char *SEC_GetPassword(FILE *in, FILE *out, const char *msg,
 				      PRBool (*chkpw)(char *));
 
 char *SECU_FilePasswd(PK11SlotInfo *slot, PRBool retry, void *arg);
@@ -168,10 +168,12 @@ SECU_GetClientAuthData(void *arg, PRFileDesc *fd,
 		       struct SECKEYPrivateKeyStr **pRetKey);
 
 /* print out an error message */
-extern void SECU_PrintError(char *progName, char *msg, ...);
+extern void SECU_PrintError(const char *progName, const char *msg, ...)
+    __attribute__((format(printf, 2, 3)));
 
 /* print out a system error message */
-extern void SECU_PrintSystemError(char *progName, char *msg, ...);
+extern void SECU_PrintSystemError(const char *progName, const char *msg, ...)
+    __attribute__((format(printf, 2, 3)));
 
 /* Return informative error string */
 extern const char * SECU_Strerror(PRErrorCode errNum);
@@ -194,13 +196,13 @@ SECU_ReadDERFromFile(SECItem *der, PRFileDesc *inFile, PRBool ascii);
 extern void SECU_Indent(FILE *out, int level);
 
 /* Print integer value and hex */
-extern void SECU_PrintInteger(FILE *out, SECItem *i, char *m, int level);
+extern void SECU_PrintInteger(FILE *out, SECItem *i, const char *m, int level);
 
 /* Print ObjectIdentifier symbolically */
-extern SECOidTag SECU_PrintObjectID(FILE *out, SECItem *oid, char *m, int level);
+extern SECOidTag SECU_PrintObjectID(FILE *out, SECItem *oid, const char *m, int level);
 
 /* Print AlgorithmIdentifier symbolically */
-extern void SECU_PrintAlgorithmID(FILE *out, SECAlgorithmID *a, char *m,
+extern void SECU_PrintAlgorithmID(FILE *out, SECAlgorithmID *a, const char *m,
 				  int level);
 
 /* Print SECItem as hex */
@@ -214,14 +216,14 @@ extern void SECU_PrintBuf(FILE *out, const char *msg, const void *vp, int len);
  * do indent formatting based on "level" and add a newline afterward;
  * otherwise just print the formatted time string only.
  */
-extern void SECU_PrintUTCTime(FILE *out, SECItem *t, char *m, int level);
+extern void SECU_PrintUTCTime(FILE *out, SECItem *t, const char *m, int level);
 
 /*
  * Format and print the Generalized Time "t".  If the tag message "m"
  * is not NULL, * do indent formatting based on "level" and add a newline
  * afterward; otherwise just print the formatted time string only.
  */
-extern void SECU_PrintGeneralizedTime(FILE *out, SECItem *t, char *m,
+extern void SECU_PrintGeneralizedTime(FILE *out, SECItem *t, const char *m,
 				      int level);
 
 /*
@@ -229,7 +231,7 @@ extern void SECU_PrintGeneralizedTime(FILE *out, SECItem *t, char *m,
  * "m" is not NULL, do indent formatting based on "level" and add a newline
  * afterward; otherwise just print the formatted time string only.
  */
-extern void SECU_PrintTimeChoice(FILE *out, SECItem *t, char *m, int level);
+extern void SECU_PrintTimeChoice(FILE *out, SECItem *t, const char *m, int level);
 
 /* callback for listing certs through pkcs11 */
 extern SECStatus SECU_PrintCertNickname(CERTCertListNode* cert, void *data);
@@ -247,7 +249,7 @@ extern int SECU_PrintCertificateRequest(FILE *out, SECItem *der, char *m,
 	int level);
 
 /* Dump contents of certificate */
-extern int SECU_PrintCertificate(FILE *out, SECItem *der, char *m, int level);
+extern int SECU_PrintCertificate(FILE *out, SECItem *der, const char *m, int level);
 
 /* print trust flags on a cert */
 extern void SECU_PrintTrustFlags(FILE *out, CERTCertTrust *trust, char *m, int level);
@@ -261,7 +263,7 @@ extern int SECU_PrintPrivateKey(FILE *out, SECItem *der, char *m, int level);
 #endif
 
 /* Print the MD5 and SHA1 fingerprints of a cert */
-extern int SECU_PrintFingerprints(FILE *out, SECItem *derCert, char *m,
+extern int SECU_PrintFingerprints(FILE *out, SECItem *derCert, const char *m,
                                   int level);
 
 /* Pretty-print any PKCS7 thing */
@@ -278,19 +280,19 @@ extern int SECU_PrintSignedData(FILE *out, SECItem *der, char *m, int level,
 extern int SECU_PrintCrl(FILE *out, SECItem *der, char *m, int level);
 
 extern void
-SECU_PrintCRLInfo(FILE *out, CERTCrl *crl, char *m, int level);
+SECU_PrintCRLInfo(FILE *out, CERTCrl *crl, const char *m, int level);
 
-extern void SECU_PrintString(FILE *out, SECItem *si, char *m, int level);
-extern void SECU_PrintAny(FILE *out, SECItem *i, char *m, int level);
+extern void SECU_PrintString(FILE *out, SECItem *si, const char *m, int level);
+extern void SECU_PrintAny(FILE *out, SECItem *i, const char *m, int level);
 
-extern void SECU_PrintPolicy(FILE *out, SECItem *value, char *msg, int level);
+extern void SECU_PrintPolicy(FILE *out, SECItem *value, const char *msg, int level);
 extern void SECU_PrintPrivKeyUsagePeriodExtension(FILE *out, SECItem *value,
                                  char *msg, int level);
 
 extern void SECU_PrintExtensions(FILE *out, CERTCertExtension **extensions,
-				 char *msg, int level);
+				 const char *msg, int level);
 
-extern void SECU_PrintName(FILE *out, CERTName *name, char *msg, int level);
+extern void SECU_PrintName(FILE *out, CERTName *name, const char *msg, int level);
 
 #ifdef SECU_GetPassword
 /* Convert a High public Key to a Low public Key */
@@ -307,6 +309,24 @@ extern char *SECU_SECModDBName(void);
 extern void SECU_PrintPRandOSError(char *progName);
 
 extern SECStatus SECU_RegisterDynamicOids(void);
+
+/* Additional function prototypes for pistool */
+extern char *SECU_GetString(int16 error_number);
+extern void SECU_PrintErrMsg(FILE *out, int level, const char *progName, const char *msg, ...)
+    __attribute__((format(printf, 4, 5)));
+extern char *secu_InitSlotPassword(PK11SlotInfo *slot, PRBool retry, void *arg);
+extern SECStatus secu_StdinToItem(SECItem *dst);
+extern SECStatus SECU_StripTagAndLength(SECItem *i);
+extern void SECU_PrintSet(FILE *out, SECItem *t, const char *m, int level);
+extern void SECU_PrintEncodedBoolean(FILE *out, SECItem *i, const char *m, int level);
+extern void SECU_PrintEncodedInteger(FILE *out, SECItem *i, const char *m, int level);
+extern void SECU_PrintEncodedObjectID(FILE *out, SECItem *i, const char *m, int level);
+extern SECStatus SECU_DecodeAndPrintExtensions(FILE *out, SECItem *any, const char *m, int level);
+extern SECStatus SECU_PrintSetOfExtensions(FILE *out, SECItem **any, const char *m, int level);
+extern SECStatus SECU_PrintSetOfAny(FILE *out, SECItem **any, const char *m, int level);
+extern SECStatus SECU_PrintCertAttribute(FILE *out, CERTAttribute *attr, const char *m, int level);
+extern SECStatus SECU_PrintCertAttributes(FILE *out, CERTAttribute **attrs, const char *m, int level);
+extern void printFlags(FILE *out, unsigned int flags, int level);
 
 /* Identifies hash algorithm tag by its string representation. */
 extern SECOidTag SECU_StringToSignatureAlgTag(const char *alg);

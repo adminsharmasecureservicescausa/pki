@@ -54,9 +54,12 @@ import org.apache.commons.cli.UnrecognizedOptionException;
 import org.dogtagpki.common.Info;
 import org.dogtagpki.common.InfoClient;
 import org.dogtagpki.util.logging.PKILogger;
-import org.dogtagpki.util.logging.PKILogger.Level;
+import org.dogtagpki.util.logging.PKILogger.LogLevel;
+import org.mozilla.jss.CryptoManager;
+import org.mozilla.jss.crypto.AlreadyInitializedException;
 
 import com.netscape.certsrv.client.ClientConfig;
+import com.netscape.certsrv.client.PKICertificateApprovalCallback;
 import com.netscape.certsrv.client.PKIClient;
 import com.netscape.management.client.Framework;
 import com.netscape.management.client.IPage;
@@ -71,6 +74,7 @@ import com.netscape.management.client.components.FontFactory;
 import com.netscape.management.client.console.ConsoleInfo;
 import com.netscape.management.client.console.LoginDialog;
 import com.netscape.management.client.console.VersionInfo;
+import com.netscape.management.client.preferences.FilePreferenceManager;
 import com.netscape.management.client.preferences.FilePreferences;
 import com.netscape.management.client.preferences.PreferenceManager;
 import com.netscape.management.client.preferences.Preferences;
@@ -1581,6 +1585,10 @@ public class Console implements CommClient {
         System.out.println();
         System.out.println(" -f <file>      Capture stderr and stdout to file.");
         System.out.println(" -D <options>   Debug options.");
+        String default_nssdb_path = FilePreferenceManager.getHomePath();
+        System.out.println(" -d <nssdb path>   path to nssdb (default: " +
+                default_nssdb_path + ")");
+	System.out.println(" -n <client_cert_nick> nickname of optional client auth cert");
         System.out.println(" -x <options>   Extra options (javalaf, nowinpos, nologo).");
         System.out.println(" -v,--verbose   Run in verbose mode.");
         System.out.println(" -h,--help      Show help message.");
@@ -1607,6 +1615,14 @@ public class Console implements CommClient {
         option.setArgName("options");
         options.addOption(option);
 
+        option = new Option("d", true, "path to nssdb.");
+        option.setArgName("options");
+        options.addOption(option);
+
+	option = new Option("n",true,"client cert nickname");
+	option.setArgName("options");
+	options.addOption(option);
+
         option = new Option("x", true, "Extra options (javalaf, nowinpos, nologo).");
         option.setArgName("options");
         options.addOption(option);
@@ -1621,10 +1637,10 @@ public class Console implements CommClient {
         String[] cmdArgs = cmd.getArgs();
 
         if (cmd.hasOption("debug")) {
-            PKILogger.setLevel(Level.DEBUG);
+            PKILogger.setLevel(LogLevel.DEBUG);
 
         } else if (cmd.hasOption("verbose")) {
-            PKILogger.setLevel(Level.INFO);
+            PKILogger.setLevel(LogLevel.INFO);
         }
 
         String outFile = cmd.getOptionValue("f");
@@ -1766,12 +1782,31 @@ public class Console implements CommClient {
         */
         }
 
+        CryptoManager manager = null;
+        String default_nssdb_path = FilePreferenceManager.getHomePath();
+	String nssdb_path = cmd.getOptionValue("d", default_nssdb_path);
+	String client_cert_nick = cmd.getOptionValue("n");
+	logger.info("NSS database: " + nssdb_path);
+        try {
+            CryptoManager.initialize(nssdb_path);
+        } catch (AlreadyInitializedException e) {
+            // it is ok if it is already initialized
+            System.out.println("  CryptoManager.initialize AlreadyInitializedException");
+        } catch (Exception e) {
+            System.err.println("  CryptoManager INITIALIZATION ERROR: " + e.toString());
+            System.exit(1);
+        }
         UtilConsoleGlobals.initJSS();
 
         ClientConfig config = new ClientConfig();
         config.setServerURL(protocol, hostName, portNumber);
+        if(client_cert_nick != null) {
+            config.setCertNickname(client_cert_nick);
+        }
 
-        PKIClient client = new PKIClient(config);
+        PKICertificateApprovalCallback callback = new PKICertificateApprovalCallback();
+
+        PKIClient client = new PKIClient(config, callback);
 
         InfoClient infoClient = new InfoClient(client);
         Info info = infoClient.getInfo();

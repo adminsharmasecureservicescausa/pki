@@ -17,14 +17,17 @@
 // --- END COPYRIGHT BLOCK ---
 package com.netscape.cmscore.ldapconn;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.ldap.ELdapException;
 import com.netscape.certsrv.ldap.ELdapServerDownException;
-import com.netscape.certsrv.ldap.ILdapConnFactory;
+import com.netscape.certsrv.ldap.LdapConnFactory;
 
 import netscape.ldap.LDAPConnection;
 import netscape.ldap.LDAPException;
-import netscape.ldap.LDAPSocketFactory;
 import netscape.ldap.LDAPv3;
 
 /**
@@ -32,33 +35,10 @@ import netscape.ldap.LDAPv3;
  * each connection is a seperate thread that can be bound to a different
  * authentication dn and password.
  */
-public class LdapAnonConnFactory implements ILdapConnFactory {
+public class LdapAnonConnFactory extends LdapConnFactory {
 
-    public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(LdapAnonConnFactory.class);
-
-    protected String id;
-
-    PKISocketConfig config;
-
-    protected int mMinConns = 5;
-    protected int mMaxConns = 1000;
-    protected int mMaxResults = 0;
-    protected LdapConnInfo mConnInfo = null;
-
-    public static final String PROP_MINCONNS = "minConns";
-    public static final String PROP_MAXCONNS = "maxConns";
-    public static final String PROP_MAXRESULTS = "maxResults";
-
-    public static final String PROP_ERROR_IF_DOWN = "errorIfDown";
-
-    private int mNumConns = 0; // number of available conns in array
-    private int mTotal = 0; // total num conns
-    private AnonConnection mConns[] = null;
-
-    private boolean mInited = false;
-
-    private boolean mErrorIfDown;
-    private boolean mDefErrorIfDown = false;
+    List<LdapAnonConnection> mConns;
+    boolean mInited;
 
     /**
      * Constructor for initializing from the config store.
@@ -128,36 +108,9 @@ public class LdapAnonConnFactory implements ILdapConnFactory {
         this.mConnInfo = connInfo;
     }
 
-
-    @Override
-    public int totalConn() {
-        return mTotal;
-    }
-
-    @Override
-    public int freeConn() {
-        return mNumConns;
-    }
-
-    @Override
-    public int maxConn() {
-        return mMaxConns;
-    }
-
-    public void init(PKISocketConfig config) throws ELdapException {
+    public void init(LDAPConfig dbConfig) throws EBaseException, ELdapException {
 
         logger.debug("LdapAnonConnFactory: initialization");
-
-        this.config = config;
-
-        init();
-    }
-
-    public void init(PKISocketConfig config, LDAPConfig dbConfig) throws EBaseException, ELdapException {
-
-        logger.debug("LdapAnonConnFactory: initialization");
-
-        this.config = config;
 
         this.mMinConns = dbConfig.getInteger(PROP_MINCONNS, mMinConns);
         this.mMaxConns = dbConfig.getInteger(PROP_MAXCONNS, mMaxConns);
@@ -173,11 +126,11 @@ public class LdapAnonConnFactory implements ILdapConnFactory {
     /**
      * initialize routine from parameters.
      */
-    protected void init() throws ELdapException {
+    public void init() throws ELdapException {
         if (mInited)
             return; // XXX should throw exception here ?
 
-        if (mMinConns <= 0)
+        if (mMinConns < 0)
             throw new ELdapException("Invalid minimum number of connections: " + mMinConns);
 
         if (mMaxConns <= 0)
@@ -192,7 +145,7 @@ public class LdapAnonConnFactory implements ILdapConnFactory {
         if (mConnInfo == null)
             throw new IllegalArgumentException("Missing connection info");
 
-        mConns = new AnonConnection[mMaxConns];
+        mConns = new ArrayList<>(Arrays.asList(new LdapAnonConnection[mMaxConns]));
 
         logger.debug("LdapAnonConnFactory: mininum: " + mMinConns);
         logger.debug("LdapAnonConnFactory: maximum: " + mMaxConns);
@@ -201,7 +154,9 @@ public class LdapAnonConnFactory implements ILdapConnFactory {
         logger.debug("LdapAnonConnFactory: secure: " + mConnInfo.getSecure());
 
         // initalize minimum number of connection handles available.
-        makeMinimum(mErrorIfDown);
+        if (mMinConns > 0) {
+            makeMinimum(mErrorIfDown);
+        }
         mInited = true;
     }
 
@@ -209,17 +164,14 @@ public class LdapAnonConnFactory implements ILdapConnFactory {
      * make the mininum configured connections
      */
     protected void makeMinimum(boolean errorIfDown) throws ELdapException {
-
+        int realMin = Math.max(mMinConns, 1);
         try {
-            if (mNumConns < mMinConns && mTotal < mMaxConns) {
-                int increment = Math.min(mMinConns - mNumConns, mMaxConns - mTotal);
+            if (mNumConns < realMin && mTotal < mMaxConns) {
+                int increment = Math.min(realMin - mNumConns, mMaxConns - mTotal);
                 logger.debug("LdapAnonConnFactory: increasing minimum connections by " + increment);
 
-                PKISocketFactory socketFactory = new PKISocketFactory(mConnInfo.getSecure());
-                socketFactory.init(config);
-
                 for (int i = increment - 1; i >= 0; i--) {
-                    mConns[i] = new AnonConnection(socketFactory, mConnInfo);
+                    mConns.set(i, new LdapAnonConnection(socketFactory, mConnInfo));
                 }
 
                 mTotal += increment;
@@ -302,60 +254,53 @@ public class LdapAnonConnFactory implements ILdapConnFactory {
      */
     public synchronized LDAPConnection getConn(boolean waitForConn)
             throws ELdapException {
-        boolean waited = false;
+        LdapAnonConnection conn = null;
+        String method = "LdapAnonConnFactory (" + id + ").getConn: ";
+        logger.debug(method + "initial values. Total: " + mTotal + ", pool: " + mNumConns);
 
         logger.debug("LdapAnonConnFactory: getting a connection");
-
-        if (mNumConns == 0)
-            makeMinimum(true);
-
         if (mNumConns == 0) {
-            if (!waitForConn)
-                return null;
-            try {
+            makeMinimum(true);
+        }
+
+        while (mNumConns == 0) {
+            logger.warn("LdapAnonConnFactory: waiting connections for " + mConnInfo.getHost() + ":" + mConnInfo.getPort());
+            if (!waitForConn) {
                 logger.warn("LdapAnonConnFactory: out of LDAP connections");
-                waited = true;
-                while (mNumConns == 0) {
-                    wait();
-                }
+                return null;
+            }
+            try {
+                wait();
             } catch (InterruptedException e) {
+                logger.warn("LdapAnonConnFactory: connection wait interrupted");
+                return null;
+            }
+            if (mMinConns == 0) {
+                makeMinimum(true);
             }
         }
 
         mNumConns--;
-        AnonConnection conn = mConns[mNumConns];
+        conn = mConns.get(mNumConns);
 
-        mConns[mNumConns] = null;
-        if (waited) {
-            logger.warn("LdapAnonConnFactory: connections are available for " + mConnInfo.getHost() + ":" + mConnInfo.getPort());
-        }
+        mConns.set(mNumConns, null);
         logger.debug("LdapAnonConnFactory: number of connections: " + mNumConns);
 
-        //Beginning of fix for Bugzilla #630176
-        boolean isConnected = false;
-        if (conn != null) {
-            isConnected = conn.isConnected();
-        }
 
-        if (!isConnected) {
+        if (conn == null || !conn.isConnected()) {
             logger.debug("LdapAnonConnFactory: reestablishing connection");
 
             conn = null;
             try {
-                PKISocketFactory socketFactory = new PKISocketFactory(mConnInfo.getSecure());
-                socketFactory.init(config);
-
-                conn = new AnonConnection(socketFactory, mConnInfo);
+                conn = new LdapAnonConnection(socketFactory, mConnInfo);
 
             } catch (LDAPException e) {
+                mTotal--;
                 String message = "Unable to reestablish LDAP connection: " + e.getMessage();
                 logger.error("LdapAnonConnFactory: " + message, e);
-
                 throw new ELdapException(message, e);
             }
         }
-        //This is the end of the fix for Bugzilla #630176
-
         try {
             // Before returning the connection, set the SIZELIMIT option; this
             // ensures that if the connection is recycled and the previous owner
@@ -365,7 +310,7 @@ public class LdapAnonConnFactory implements ILdapConnFactory {
         } catch (LDAPException e) {
             throw new ELdapException("Unable to set LDAP size limit: " + e.getMessage(), e);
         }
-
+        logger.debug(method + " final values. Total: " + mTotal + ", pool: " + mNumConns);
         return conn;
     }
 
@@ -390,58 +335,55 @@ public class LdapAnonConnFactory implements ILdapConnFactory {
      */
     @Override
     public synchronized void returnConn(LDAPConnection conn) {
+        String method = "LdapAnonConnFactory (" + id + ").returnConn: ";
+        logger.debug(method + "initial values. Total: " + mTotal + ", pool: " + mNumConns);
+
         if (conn == null) {
             return;
         }
-        AnonConnection anon = null;
+        LdapAnonConnection anon = null;
 
         // check if conn is valid and from this factory.
-        if (conn instanceof AnonConnection) {
-            anon = (AnonConnection) conn;
+        if (conn instanceof LdapAnonConnection) {
+            anon = (LdapAnonConnection) conn;
         } else {
             logger.warn("LdapAnonConnFactory: Unable to return connection: not an anonymous connection");
             return;
         }
 
-        if (anon.getFacId() != mConns) {
-            logger.warn("LdapAnonConnFactory: Unknown connection");
+        if (mConns.contains(anon)) {
+            logger.warn("LdapAnonConnFactory: Connection already returned");
+            --mTotal;
+            notifyAll();
+            return;
         }
 
-        for (int i = 0; i < mNumConns; i++) {
-            if (mConns[i] == anon) {
-                logger.warn("LdapAnonConnFactory: Connection already returned");
+        if(mNumConns < mMinConns) {
+            // this returned connection might authenticate as someone other than
+            // anonymonus. Reset it to anonymous first before it returns
+            // to the pool.  Do this by calling connect() again on this connection
+            // to avoid doing an explicit anonymous bind
+            try {
+                anon.connect(mConnInfo.getHost(), mConnInfo.getPort());
+            } catch (LDAPException e) {
+                logger.warn("LdapAnonConnFactory: Unable to reauthenticate as anonymous");
             }
-        }
 
-        // this returned connection might authenticate as someone other than
-        // anonymonus. Reset it to anonymous first before it returns
-        // to the pool.  Do this by calling connect() again on this connection
-        // to avoid doing an explicit anonymous bind
-        try {
-            anon.connect(mConnInfo.getHost(), mConnInfo.getPort());
-        } catch (LDAPException e) {
-            logger.warn("LdapAnonConnFactory: Unable to reauthenticate as anonymous");
+            // return the connection even if can't reauthentication anon.
+            // most likely server was down.
+            mConns.set(mNumConns++, anon);
+        } else {
+            try {
+                anon.disconnect();
+            } catch (LDAPException e) {
+                logger.warn("LdapAnonConnFactory: Unable to disconnect: " + e.getMessage(), e);
+            }
+            --mTotal;
         }
-
-        // return the connection even if can't reauthentication anon.
-        // most likely server was down.
-        mConns[mNumConns++] = anon;
         logger.debug("LdapAnonConnFactory: number of connections: " + mNumConns);
 
-        notify();
-    }
-
-    @Override
-    protected void finalize()
-            throws Exception {
-        reset();
-    }
-
-    /**
-     * returns connection info.
-     */
-    public LdapConnInfo getConnInfo() {
-        return mConnInfo;
+        notifyAll();
+        logger.debug(method + " final values. Total: " + mTotal + ", pool: " + mNumConns);
     }
 
     /**
@@ -458,57 +400,19 @@ public class LdapAnonConnFactory implements ILdapConnFactory {
         if (mNumConns == mTotal) {
             for (int i = 0; i < mNumConns; i++) {
                 try {
-                    mConns[i].disconnect();
+                    mConns.get(i).disconnect();
                 } catch (LDAPException e) {
                     logger.warn("LdapAnonConnFactory: Unable to disconnect: " + e.getMessage(), e);
                 }
-                mConns[i] = null;
+                mConns.set(i, null);
             }
             mTotal = 0;
             mNumConns = 0;
+            mConns = new ArrayList<>(Arrays.asList(new LdapAnonConnection[mMaxConns]));
         } else {
             String message = "Unable to reset LDAP connection factory due to outstanding connections";
             logger.error("LdapAnonConnFactory: " + message);
             throw new ELdapException(message);
-        }
-    }
-
-    /**
-     * used to keep track of connections from this factory.
-     */
-    public class AnonConnection extends LdapAnonConnection {
-        /**
-         *
-         */
-        private static final long serialVersionUID = 4813780131074412404L;
-
-        public AnonConnection(
-                LDAPSocketFactory socketFactory,
-                LdapConnInfo connInfo)
-                throws LDAPException {
-            super(socketFactory, connInfo);
-        }
-
-        public AnonConnection(String host, int port, int version,
-                LDAPSocketFactory fac)
-                throws LDAPException {
-            super(host, port, version, fac);
-        }
-
-        /**
-         * instantiates a non-secure connection to a ldap server
-         */
-        public AnonConnection(String host, int port, int version)
-                throws LDAPException {
-            super(host, port, version);
-        }
-
-        /**
-         * used only to identify the factory from which this came.
-         * mConns to identify factory.
-         */
-        public AnonConnection[] getFacId() {
-            return mConns;
         }
     }
 }

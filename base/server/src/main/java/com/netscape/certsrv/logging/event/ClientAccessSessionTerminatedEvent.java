@@ -22,8 +22,6 @@ import com.netscape.certsrv.logging.SignedAuditEvent;
 
 public class ClientAccessSessionTerminatedEvent extends SignedAuditEvent {
 
-    private static final long serialVersionUID = 1L;
-
     public final static String CLIENT_ACCESS_SESSION_TERMINATED =
             "LOGGING_SIGNED_AUDIT_CLIENT_ACCESS_SESSION_TERMINATED";
 
@@ -36,6 +34,8 @@ public class ClientAccessSessionTerminatedEvent extends SignedAuditEvent {
             String serverHost,
             String serverPort,
             String subjectID,
+            String certID,
+            String issuerID,
             String info) {
 
         ClientAccessSessionTerminatedEvent event = new ClientAccessSessionTerminatedEvent(
@@ -45,6 +45,12 @@ public class ClientAccessSessionTerminatedEvent extends SignedAuditEvent {
         event.setAttribute("ServerHost", serverHost);
         event.setAttribute("ServerPort", serverPort);
         event.setAttribute("SubjectID", subjectID);
+        if (certID != null) {
+            event.setAttribute("CertSerialNum", certID);
+        }
+        if (issuerID != null) {
+            event.setAttribute("IssuerDN", issuerID);
+        }
         event.setAttribute("Outcome", ILogger.SUCCESS);
         event.setAttribute("Info", info);
 

@@ -39,7 +39,6 @@ import org.mozilla.jss.asn1.SET;
 import org.mozilla.jss.crypto.DigestAlgorithm;
 import org.mozilla.jss.netscape.security.extensions.CertInfo;
 import org.mozilla.jss.netscape.security.pkcs.PKCS10;
-import org.mozilla.jss.netscape.security.util.Utils;
 import org.mozilla.jss.netscape.security.x509.CertificateX509Key;
 import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 import org.mozilla.jss.netscape.security.x509.X509CertInfo;
@@ -62,11 +61,11 @@ import org.mozilla.jss.pkix.primitive.AlgorithmIdentifier;
 import org.mozilla.jss.pkix.primitive.Name;
 
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
 import com.netscape.cms.servlet.base.CMSServlet;
 import com.netscape.cms.servlet.common.CMSRequest;
 import com.netscape.cms.servlet.common.ECMSGWException;
 import com.netscape.cmscore.apps.CMS;
+import com.netscape.cmscore.base.ArgBlock;
 import com.netscape.cmscore.request.Request;
 
 /**
@@ -100,22 +99,22 @@ public class CMCProcessor extends PKIProcessor {
     @Override
     public void fillCertInfo(
             String protocolString, X509CertInfo certInfo,
-            AuthToken authToken, IArgBlock httpParams)
+            AuthToken authToken, ArgBlock httpParams)
             throws EBaseException {
     }
 
     @Override
     public X509CertInfo[] fillCertInfoArray(
-            String protocolString, AuthToken authToken, IArgBlock httpParams, Request req)
+            byte[] bytes,
+            AuthToken authToken,
+            ArgBlock httpParams,
+            Request req)
             throws EBaseException {
 
         logger.debug("CMCProcessor: In CMCProcessor.fillCertInfoArray!");
-        String cmc = protocolString;
 
         try {
-            byte[] cmcBlob = Utils.base64decode(cmc);
-            ByteArrayInputStream cmcBlobIn =
-                    new ByteArrayInputStream(cmcBlob);
+            ByteArrayInputStream cmcBlobIn = new ByteArrayInputStream(bytes);
 
             org.mozilla.jss.pkix.cms.ContentInfo cmcReq = (org.mozilla.jss.pkix.cms.ContentInfo)
                     org.mozilla.jss.pkix.cms.ContentInfo.getTemplate().decode(cmcBlobIn);
@@ -167,6 +166,7 @@ public class CMCProcessor extends PKIProcessor {
                     p10.encode(ostream);
 
                     PKCS10Processor pkcs10Processor = new PKCS10Processor(mRequest, mServlet);
+                    pkcs10Processor.setCMSEngine(engine);
 
                     try {
                         PKCS10 pkcs10 = new PKCS10(ostream.toByteArray());
@@ -184,9 +184,11 @@ public class CMCProcessor extends PKIProcessor {
                         throw new ECMSGWException(
                                 CMS.getUserMessage("CMS_GW_PKCS10_ERROR", e.toString()));
                     }
+
                 } else if (type.equals(TaggedRequest.CRMF)) {
 
                     CRMFProcessor crmfProc = new CRMFProcessor(mRequest, mServlet, enforcePop);
+                    crmfProc.setCMSEngine(engine);
 
                     CertReqMsg crm = taggedRequest.getCrm();
                     CertRequest certReq = crm.getCertReq();
@@ -312,10 +314,9 @@ public class CMCProcessor extends PKIProcessor {
                     if (signKey == null) {
                         throw new ECMSGWException(CMS.getUserMessage("CMS_GW_CMC_ERROR",
                                 "SubjectKeyIdentifier in SignerInfo does not match any publicKey in the request."));
-                    } else {
-                        PK11PubKey pubK = PK11PubKey.fromSPKI(((X509Key) signKey).getKey());
-                        si.verify(digest, id, pubK);
                     }
+                    PK11PubKey pubK = PK11PubKey.fromSPKI(((X509Key) signKey).getKey());
+                    si.verify(digest, id, pubK);
                 }
             }
             // end verify signerInfo

@@ -26,8 +26,7 @@ import org.mozilla.jss.netscape.security.util.ObjectIdentifier;
 import org.mozilla.jss.netscape.security.x509.X500Name;
 import org.mozilla.jss.netscape.security.x509.X509CRLImpl;
 
-import com.netscape.certsrv.ldap.ELdapException;
-import com.netscape.certsrv.publish.ILdapMapper;
+import com.netscape.certsrv.dbs.DBException;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.request.Request;
 
@@ -43,11 +42,8 @@ import netscape.ldap.LDAPConnection;
  * If the baseDN is null and none of the DN comps matched, it is an error.
  * If none of the DN comps and filter comps matched, it is an error.
  * If just the filter comps is null, a base search is performed.
- *
- * @version $Revision$, $Date$
  */
-public class LdapCertCompsMap
-        extends LdapDNCompsMap implements ILdapMapper {
+public class LdapCertCompsMap extends LdapDNCompsMap {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(LdapCertCompsMap.class);
 
@@ -129,7 +125,7 @@ public class LdapCertCompsMap
     @Override
     public String
             map(LDAPConnection conn, Object obj)
-                    throws ELdapException {
+                    throws DBException {
         if (conn == null)
             return null;
         try {
@@ -146,7 +142,7 @@ public class LdapCertCompsMap
             return result;
         } catch (CertificateEncodingException e) {
             logger.error(CMS.getLogMessage("PUBLISH_CANT_DECODE_CERT", e.toString()), e);
-            throw new ELdapException(CMS.getUserMessage("CMS_LDAP_GET_DER_ENCODED_CERT_FAILED", e.toString()), e);
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_GET_DER_ENCODED_CERT_FAILED", e.toString()), e);
         } catch (ClassCastException e) {
             try {
                 X509CRLImpl crl = (X509CRLImpl) obj;
@@ -161,7 +157,7 @@ public class LdapCertCompsMap
                 return result;
             } catch (CRLException ex) {
                 logger.error(CMS.getLogMessage("PUBLISH_CANT_DECODE_CRL", ex.toString()), ex);
-                throw new ELdapException(CMS.getUserMessage("CMS_LDAP_GET_DER_ENCODED_CRL_FAILED", ex.toString()), ex);
+                throw new DBException(CMS.getUserMessage("CMS_LDAP_GET_DER_ENCODED_CRL_FAILED", ex.toString()), ex);
             } catch (ClassCastException ex) {
                 logger.warn(CMS.getLogMessage("PUBLISH_NOT_SUPPORTED_OBJECT"), ex);
                 return null;
@@ -171,7 +167,7 @@ public class LdapCertCompsMap
 
     @Override
     public String map(LDAPConnection conn, Request req, Object obj)
-            throws ELdapException {
+            throws DBException {
         return map(conn, obj);
     }
 }

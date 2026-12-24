@@ -27,6 +27,8 @@ import java.util.Vector;
 
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
@@ -45,13 +47,12 @@ import com.netscape.ca.CRLIssuingPoint;
 import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.authorization.EAuthzAccessDenied;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
 import com.netscape.certsrv.logging.AuditFormat;
 import com.netscape.certsrv.logging.ILogger;
 import com.netscape.certsrv.logging.event.CertStatusChangeRequestEvent;
 import com.netscape.certsrv.logging.event.CertStatusChangeRequestProcessedEvent;
 import com.netscape.certsrv.request.RequestStatus;
-import com.netscape.cms.servlet.base.CMSServlet;
+import com.netscape.cms.servlet.common.CAServlet;
 import com.netscape.cms.servlet.common.CMSRequest;
 import com.netscape.cms.servlet.common.CMSTemplate;
 import com.netscape.cms.servlet.common.CMSTemplateParams;
@@ -62,16 +63,29 @@ import com.netscape.cmscore.base.ArgBlock;
 import com.netscape.cmscore.dbs.CertRecord;
 import com.netscape.cmscore.dbs.CertificateRepository;
 import com.netscape.cmscore.ldap.CAPublisherProcessor;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.request.CertRequestRepository;
 import com.netscape.cmscore.request.Request;
 import com.netscape.cmscore.request.RequestQueue;
 
 /**
  * Revoke a Certificate
- *
- * @version $Revision$, $Date$
  */
-public class DoRevokeTPS extends CMSServlet {
+@WebServlet(
+        name = "caDoRevoke1",
+        urlPatterns = "/ee/subsystem/ca/doRevoke",
+        initParams = {
+                @WebInitParam(name="GetClientCert", value="true"),
+                @WebInitParam(name="AuthzMgr",      value="BasicAclAuthz"),
+                @WebInitParam(name="authority",     value="ca"),
+                @WebInitParam(name="interface",     value="ee"),
+                @WebInitParam(name="templatePath",  value="/ee/ca/revocationResult.template"),
+                @WebInitParam(name="ID",            value="caDoRevoke1"),
+                @WebInitParam(name="AuthMgr",       value="certUserDBAuthMgr"),
+                @WebInitParam(name="resourceID",    value="certServer.ca.certificates")
+        }
+)
+public class DoRevokeTPS extends CAServlet {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(DoRevokeTPS.class);
 
@@ -106,11 +120,9 @@ public class DoRevokeTPS extends CMSServlet {
 
         CAEngine engine = CAEngine.getInstance();
 
-        mFormPath = "/" + mAuthority.getId() + "/" + TPL_FILE;
+        mFormPath = "/ca/" + TPL_FILE;
 
-        if (mAuthority instanceof CertificateAuthority) {
-            mCertDB = engine.getCertificateRepository();
-        }
+        mCertDB = engine.getCertificateRepository();
         mPublisherProcessor = engine.getPublisherProcessor();
         mQueue = engine.getRequestQueue();
 
@@ -309,7 +321,7 @@ public class DoRevokeTPS extends CMSServlet {
      * @param locale the system locale
      * @exception EBaseException an error has occurred
      */
-    private void process(CMSTemplateParams argSet, IArgBlock header,
+    private void process(CMSTemplateParams argSet, ArgBlock header,
             int reason, Date invalidityDate,
             String initiative,
             HttpServletRequest req,
@@ -322,6 +334,7 @@ public class DoRevokeTPS extends CMSServlet {
 
         CAEngine engine = CAEngine.getInstance();
 
+        Auditor auditor = engine.getAuditor();
         String auditSubjectID = auditSubjectID();
         String auditSerialNumber = auditSerialNumber(null);
         String auditRequestType = auditRequestType(reason);
@@ -458,7 +471,7 @@ public class DoRevokeTPS extends CMSServlet {
                 if (alreadyRevokedCertFound == true && badCertsRequested == false) {
                     logger.debug(method + "Only have previously revoked certs in the list.");
 
-                    audit(new CertStatusChangeRequestEvent(
+                    auditor.log(new CertStatusChangeRequestEvent(
                             auditSubjectID,
                             ILogger.SUCCESS,
                             revReq,
@@ -472,7 +485,7 @@ public class DoRevokeTPS extends CMSServlet {
                 o_status = "status=2";
                 logger.error(CMS.getLogMessage("CMSGW_REV_CERTS_ZERO"));
 
-                audit(new CertStatusChangeRequestEvent(
+                auditor.log(new CertStatusChangeRequestEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             revReq,
@@ -493,7 +506,7 @@ public class DoRevokeTPS extends CMSServlet {
             CertRequestRepository requestRepository = engine.getCertRequestRepository();
             revReq = requestRepository.createRequest(Request.REVOCATION_REQUEST);
 
-            audit(new CertStatusChangeRequestEvent(
+            auditor.log(new CertStatusChangeRequestEvent(
                         auditSubjectID,
                         ILogger.SUCCESS,
                         revReq,
@@ -518,7 +531,7 @@ public class DoRevokeTPS extends CMSServlet {
 
             logger.error("DoRevokeTPS: " + e.getMessage(), e);
 
-            audit(new CertStatusChangeRequestEvent(
+            auditor.log(new CertStatusChangeRequestEvent(
                         auditSubjectID,
                         ILogger.FAILURE,
                         revReq,
@@ -530,7 +543,7 @@ public class DoRevokeTPS extends CMSServlet {
 
             logger.error(CMS.getLogMessage("CMSGW_ERROR_MARKING_CERT_REVOKED_1", e.toString()), e);
 
-            audit(new CertStatusChangeRequestEvent(
+            auditor.log(new CertStatusChangeRequestEvent(
                         auditSubjectID,
                         ILogger.FAILURE,
                         revReq,
@@ -597,7 +610,7 @@ public class DoRevokeTPS extends CMSServlet {
                             auditApprovalStatus == RequestStatus.REJECTED ||
                             auditApprovalStatus == RequestStatus.CANCELED) {
 
-                        audit(new CertStatusChangeRequestProcessedEvent(
+                        auditor.log(new CertStatusChangeRequestProcessedEvent(
                                     auditSubjectID,
                                     ILogger.FAILURE,
                                     revReq,
@@ -661,47 +674,45 @@ public class DoRevokeTPS extends CMSServlet {
                     }
                 }
 
-                if (mAuthority instanceof CertificateAuthority) {
-                    // let known update and publish status of all crls.
-                    for (CRLIssuingPoint crl : engine.getCRLIssuingPoints()) {
-                        String crlId = crl.getId();
+                // let known update and publish status of all crls.
+                for (CRLIssuingPoint crl : engine.getCRLIssuingPoints()) {
+                    String crlId = crl.getId();
 
-                        if (crlId.equals(CertificateAuthority.PROP_MASTER_CRL))
-                            continue;
-                        String updateStatusStr = crl.getCrlUpdateStatusStr();
-                        Integer updateResult = revReq.getExtDataInInteger(updateStatusStr);
+                    if (crlId.equals(CertificateAuthority.PROP_MASTER_CRL))
+                        continue;
+                    String updateStatusStr = crl.getCrlUpdateStatusStr();
+                    Integer updateResult = revReq.getExtDataInInteger(updateStatusStr);
 
-                        if (updateResult != null) {
-                            if (!updateResult.equals(Request.RES_SUCCESS)) {
-                                String updateErrorStr = crl.getCrlUpdateErrorStr();
+                    if (updateResult != null) {
+                        if (!updateResult.equals(Request.RES_SUCCESS)) {
+                            String updateErrorStr = crl.getCrlUpdateErrorStr();
 
-                                logger.debug("DoRevoke: " + CMS.getLogMessage("ADMIN_SRVLT_ADDING_HEADER_NO",
-                                        updateStatusStr));
-                                String error =
-                                        revReq.getExtDataInString(updateErrorStr);
+                            logger.debug("DoRevoke: " + CMS.getLogMessage("ADMIN_SRVLT_ADDING_HEADER_NO",
+                                    updateStatusStr));
+                            String error =
+                                    revReq.getExtDataInString(updateErrorStr);
 
-                                o_status = "status=3";
-                                if (error != null) {
-                                    errorString = "error=" + error;
-                                }
+                            o_status = "status=3";
+                            if (error != null) {
+                                errorString = "error=" + error;
                             }
-                            String publishStatusStr = crl.getCrlPublishStatusStr();
-                            Integer publishResult =
-                                    revReq.getExtDataInInteger(publishStatusStr);
+                        }
+                        String publishStatusStr = crl.getCrlPublishStatusStr();
+                        Integer publishResult =
+                                revReq.getExtDataInInteger(publishStatusStr);
 
-                            if (publishResult == null)
-                                continue;
-                            if (!publishResult.equals(Request.RES_SUCCESS)) {
-                                String publishErrorStr =
-                                        crl.getCrlPublishErrorStr();
+                        if (publishResult == null)
+                            continue;
+                        if (!publishResult.equals(Request.RES_SUCCESS)) {
+                            String publishErrorStr =
+                                    crl.getCrlPublishErrorStr();
 
-                                String error =
-                                        revReq.getExtDataInString(publishErrorStr);
+                            String error =
+                                    revReq.getExtDataInString(publishErrorStr);
 
-                                o_status = "status=3";
-                                if (error != null) {
-                                    errorString = "error=Publish CRL Status Error.";
-                                }
+                            o_status = "status=3";
+                            if (error != null) {
+                                errorString = "error=Publish CRL Status Error.";
                             }
                         }
                     }
@@ -774,7 +785,7 @@ public class DoRevokeTPS extends CMSServlet {
                     auditApprovalStatus == RequestStatus.REJECTED ||
                     auditApprovalStatus == RequestStatus.CANCELED) {
 
-                audit(new CertStatusChangeRequestProcessedEvent(
+                auditor.log(new CertStatusChangeRequestProcessedEvent(
                             auditSubjectID,
                             ILogger.SUCCESS,
                             revReq,
@@ -796,7 +807,7 @@ public class DoRevokeTPS extends CMSServlet {
                     auditApprovalStatus == RequestStatus.REJECTED ||
                     auditApprovalStatus == RequestStatus.CANCELED) {
 
-                audit(new CertStatusChangeRequestProcessedEvent(
+                auditor.log(new CertStatusChangeRequestProcessedEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             revReq,
@@ -820,7 +831,7 @@ public class DoRevokeTPS extends CMSServlet {
                     auditApprovalStatus == RequestStatus.REJECTED ||
                     auditApprovalStatus == RequestStatus.CANCELED) {
 
-                audit(new CertStatusChangeRequestProcessedEvent(
+                auditor.log(new CertStatusChangeRequestProcessedEvent(
                             auditSubjectID,
                             ILogger.FAILURE,
                             revReq,

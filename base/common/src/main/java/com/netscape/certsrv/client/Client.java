@@ -17,9 +17,11 @@
 // --- END COPYRIGHT BLOCK ---
 package com.netscape.certsrv.client;
 
-import java.util.LinkedHashMap;
+import java.util.Collection;
+import java.util.Map;
 
-import javax.ws.rs.core.Response;
+import org.apache.http.HttpEntity;
+import org.apache.http.client.utils.URIBuilder;
 
 /**
  * @author Endi S. Dewata
@@ -38,10 +40,8 @@ public class Client {
     // client name
     public String name;
 
-    public LinkedHashMap<String, Client> clients = new LinkedHashMap<>();
-
     public Client(PKIClient client, String subsystem, String name) {
-        this(client, subsystem, "rest", name);
+        this(client, subsystem, client.getAPIVersion(), name);
     }
 
     public Client(PKIClient client, String subsystem, String prefix, String name) {
@@ -59,114 +59,85 @@ public class Client {
         return name;
     }
 
-    public void addClient(Client client) {
-        clients.put(client.getName(), client);
-    }
+    public String getTargetPath(String suffix) {
 
-    public Client getClient(String name) {
-        return clients.get(name);
-    }
-
-    public void removeClient(String name) {
-        clients.remove(name);
-    }
-
-    public <T> T createProxy(Class<T> clazz) throws Exception {
-
-        String path = subsystem;
+        StringBuilder sb = new StringBuilder(subsystem);
 
         if (prefix != null) {
-            path += "/" + prefix;
+            sb.append("/").append(prefix);
         }
 
-        return client.createProxy(path, clazz);
+        if (name != null) {
+            sb.append("/").append(name);
+        }
+
+        if (suffix != null) {
+            sb.append("/").append(suffix);
+        }
+
+        return sb.toString();
     }
 
-    public Response get() throws Exception {
-        return get((String) null);
+    public URIBuilder target(String suffix, Map<String, Object> params) {
+        String path = getTargetPath(suffix);
+        return client.target(path, params);
     }
 
     public <T> T get(Class<T> responseType) throws Exception {
         return get((String) null, responseType);
     }
 
-    public Response get(String suffix) throws Exception {
-        String path = subsystem;
-
-        if (prefix != null) {
-            path += "/" + prefix;
-        }
-
-        if (name != null) {
-            path += "/" + name;
-        }
-
-        if (suffix != null) {
-            path += "/" + suffix;
-        }
-
-        return client.get(path);
-    }
-
     public <T> T get(String suffix, Class<T> responseType) throws Exception {
-        String path = subsystem;
-
-        if (prefix != null) {
-            path += "/" + prefix;
-        }
-
-        if (name != null) {
-            path += "/" + name;
-        }
-
-        if (suffix != null) {
-            path += "/" + suffix;
-        }
-
-        return client.get(path, responseType);
+        return get(suffix, null, responseType);
     }
 
-    public Response post() throws Exception {
-        return post((String) null);
+    public <T> T get(String suffix, Map<String, Object> params, Class<T> responseType) throws Exception {
+        String path = getTargetPath(suffix);
+        return client.get(path, params, responseType);
+    }
+
+    public <T> Collection<T> getCollection(String suffix, Map<String, Object> params, Class<T> responseType) throws Exception {
+        String path = getTargetPath(suffix);
+        Collection<?> coll = client.getCollection(path, params, responseType);
+        return coll.stream().
+                filter(responseType::isInstance).
+                map(responseType::cast).toList();
     }
 
     public <T> T post(Class<T> responseType) throws Exception {
         return post((String) null, responseType);
     }
 
-    public Response post(String suffix) throws Exception {
-        String path = subsystem;
-
-        if (prefix != null) {
-            path += "/" + prefix;
-        }
-
-        if (name != null) {
-            path += "/" + name;
-        }
-
-        if (suffix != null) {
-            path += "/" + suffix;
-        }
-
-        return client.post(path);
+    public <T> T post(String suffix, Class<T> responseType) throws Exception {
+        return post(suffix, null, responseType);
     }
 
-    public <T> T post(String suffix, Class<T> responseType) throws Exception {
-        String path = subsystem;
+    public <T> T post(String suffix, Map<String, Object> params, Class<T> responseType) throws Exception {
+        return post(suffix, params, null, responseType);
+    }
 
-        if (prefix != null) {
-            path += "/" + prefix;
-        }
+    public <T> T post(String suffix, Map<String, Object> params, HttpEntity entity, Class<T> responseType) throws Exception {
+        String path = getTargetPath(suffix);
+        return client.post(path, params, entity, responseType);
+    }
 
-        if (name != null) {
-            path += "/" + name;
-        }
+    public <T> T put(String suffix, Map<String, Object> params, HttpEntity entity, Class<T> responseType) throws Exception {
+        String path = getTargetPath(suffix);
+        return client.put(path, params, entity, responseType);
+    }
 
-        if (suffix != null) {
-            path += "/" + suffix;
-        }
+    public <T> T patch(String suffix, Map<String, Object> params, HttpEntity entity, Class<T> responseType) throws Exception {
+        String path = getTargetPath(suffix);
+        return client.patch(path, params, entity, responseType);
+    }
 
-        return client.post(path, responseType);
+    public <T> T delete(String suffix, Class<T> responseType) throws Exception {
+        String path = getTargetPath(suffix);
+        return client.delete(path, responseType);
+    }
+
+    public <T> T delete(String suffix, Map<String, Object> params, Class<T> responseType) throws Exception {
+        String path = getTargetPath(suffix);
+        return client.delete(path, params, responseType);
     }
 }

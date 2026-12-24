@@ -27,18 +27,22 @@ import java.net.URLEncoder;
 import java.security.cert.CRLException;
 import java.security.cert.X509CRL;
 import java.util.Date;
+import java.util.Set;
 import java.util.StringTokenizer;
 import java.util.Vector;
 
-import org.dogtagpki.server.PKIClientSocketListener;
 import org.dogtagpki.server.ca.CAEngine;
 import org.dogtagpki.server.ca.CAEngineConfig;
+import org.dogtagpki.util.cert.CertUtil;
 import org.mozilla.jss.netscape.security.util.Utils;
+import org.mozilla.jss.netscape.security.x509.RevokedCertificate;
+import org.mozilla.jss.netscape.security.x509.X509CRLImpl;
 
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.IExtendedPluginInfo;
-import com.netscape.certsrv.ldap.ELdapException;
-import com.netscape.certsrv.publish.ILdapPublisher;
+import com.netscape.certsrv.dbs.DBException;
+import com.netscape.certsrv.dbs.certdb.CertId;
+import com.netscape.certsrv.publish.Publisher;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmsutil.crypto.CryptoUtil;
@@ -50,10 +54,10 @@ import netscape.ldap.LDAPConnection;
 /**
  * This publisher writes certificate and CRL into
  * a directory.
- *
- * @version $Revision$, $Date$
  */
-public class OCSPPublisher implements ILdapPublisher, IExtendedPluginInfo {
+public class OCSPPublisher
+        extends Publisher
+        implements IExtendedPluginInfo {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(OCSPPublisher.class);
 
@@ -228,7 +232,7 @@ public class OCSPPublisher implements ILdapPublisher, IExtendedPluginInfo {
      */
     @Override
     public synchronized void publish(LDAPConnection conn, String dn, Object object)
-            throws ELdapException {
+            throws DBException {
         try {
             if (!(object instanceof X509CRL)) {
                 return;
@@ -248,23 +252,37 @@ public class OCSPPublisher implements ILdapPublisher, IExtendedPluginInfo {
             String url = "https://" + host + ":" + port + path;
             logger.info("OCSPPublisher: Publishing CRL to " + url);
 
-            StringBuffer query = new StringBuffer();
+            if (object instanceof X509CRLImpl crlImpl) {
+                logger.info("OCSPPublisher: Revoked certs:");
+                Set<RevokedCertificate> certs = crlImpl.getRevokedCertificates();
+                if (certs != null) {
+                    for (RevokedCertificate cert : certs) {
+                        CertId certID = new CertId(cert.getSerialNumber());
+                        logger.info("OCSPPublisher: - " + certID.toHexString());
+                    }
+                }
+            }
+
+            String pemCRL = CertUtil.CRL_HEADER + "\n" +
+                    Utils.base64encode(crl.getEncoded(), true) +
+                    CertUtil.CRL_FOOTER;
+            logger.debug("OCSPPublisher: CRL:\n" + pemCRL);
+
+            StringBuilder query = new StringBuilder();
             query.append("crl=");
-            query.append(URLEncoder.encode("-----BEGIN CERTIFICATE REVOCATION LIST-----\n", "UTF-8"));
-            query.append(URLEncoder.encode(Utils.base64encode(crl.getEncoded(), true), "UTF-8"));
-            query.append(URLEncoder.encode("\n-----END CERTIFICATE REVOCATION LIST-----", "UTF-8"));
+            query.append(URLEncoder.encode(pemCRL, "UTF-8"));
             query.append("&noui=true");
 
             Socket socket = null;
             JssSSLSocketFactory factory;
-            PKIClientSocketListener sockListener = new PKIClientSocketListener();
+            CAEngine engine = CAEngine.getInstance();
 
             if (mClientAuthEnabled) {
                 factory = new JssSSLSocketFactory(mNickname);
             } else {
                 factory = new JssSSLSocketFactory();
             }
-            factory.addSocketListener(sockListener);
+            factory.addSocketListener(engine.getClientSocketListener());
 
             if (mHost != null && mHost.indexOf(' ') != -1) {
                 // support failover hosts configuration
@@ -283,7 +301,7 @@ public class OCSPPublisher implements ILdapPublisher, IExtendedPluginInfo {
 
             if (socket == null) {
                 logger.error("OCSPPublisher: Unable to connect to " + url);
-                throw new ELdapException("Unable to connect to " + url);
+                throw new DBException("Unable to connect to " + url);
             }
 
             // use HttpRequest and POST
@@ -363,7 +381,7 @@ public class OCSPPublisher implements ILdapPublisher, IExtendedPluginInfo {
      */
     @Override
     public void unpublish(LDAPConnection conn, String dn, Object object)
-            throws ELdapException {
+            throws DBException {
         // NOT USED
     }
 }

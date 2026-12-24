@@ -25,6 +25,8 @@ import java.util.Locale;
 
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
@@ -65,8 +67,20 @@ import com.netscape.cmsutil.xml.XMLObject;
  * This servlet submits end-user request into the profile framework.
  *
  * @author Christina Fu (renewal support; Server-Side Keygen enrollment support)
- * @version $Revision$, $Date$
  */
+@WebServlet(
+        name = "caProfileSubmit",
+        urlPatterns = "/ee/ca/profileSubmit",
+        initParams = {
+                @WebInitParam(name="GetClientCert", value="false"),
+                @WebInitParam(name="AuthzMgr",      value="BasicAclAuthz"),
+                @WebInitParam(name="authorityId",   value="ca"),
+                @WebInitParam(name="interface",     value="ee"),
+                @WebInitParam(name="ID",            value="caProfileSubmit"),
+                @WebInitParam(name="templatePath",  value="/ee/ca/ProfileSubmit.template"),
+                @WebInitParam(name="resourceID",    value="certServer.ee.profile")
+        }
+)
 public class ProfileSubmitServlet extends ProfileServlet {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(ProfileSubmitServlet.class);
@@ -245,7 +259,10 @@ public class ProfileSubmitServlet extends ProfileServlet {
         Locale locale = getLocale(request);
 
         CAEngine engine = CAEngine.getInstance();
+
         EnrollmentProcessor processor = new EnrollmentProcessor("caProfileSubmit", locale);
+        processor.setCMSEngine(engine);
+        processor.init();
 
         String profileId = processor.getProfileID() == null ? request.getParameter("profileId") : processor.getProfileID();
         logger.debug("ProfileSubmitServlet: profile: " + profileId);
@@ -283,7 +300,11 @@ public class ProfileSubmitServlet extends ProfileServlet {
         HttpServletRequest request = cmsReq.getHttpReq();
         Locale locale = getLocale(request);
 
+        CAEngine engine = (CAEngine) getCMSEngine();
+
         RenewalProcessor processor = new RenewalProcessor("caProfileSubmit", locale);
+        processor.setCMSEngine(engine);
+        processor.init();
 
         String profileId = processor.getProfileID() == null ? request.getParameter("profileId") : processor.getProfileID();
         logger.debug("ProfileSubmitServlet: profile: " + profileId);

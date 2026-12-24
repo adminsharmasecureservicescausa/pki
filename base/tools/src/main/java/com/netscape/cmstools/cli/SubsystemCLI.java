@@ -20,8 +20,7 @@ package com.netscape.cmstools.cli;
 
 import org.dogtagpki.cli.CLI;
 
-import com.netscape.certsrv.client.Client;
-import com.netscape.certsrv.client.ClientConfig;
+import com.netscape.certsrv.client.PKIClient;
 import com.netscape.certsrv.client.SubsystemClient;
 
 
@@ -44,43 +43,7 @@ public class SubsystemCLI extends CLI {
         return name;
     }
 
-    public SubsystemClient getSubsystemClient() throws Exception {
+    public SubsystemClient getSubsystemClient(PKIClient client) throws Exception {
         return null;
-    }
-
-    public void login() throws Exception {
-        SubsystemClient subsystemClient = getSubsystemClient();
-        subsystemClient.login();
-    }
-
-    public void logout() throws Exception {
-        SubsystemClient subsystemClient = getSubsystemClient();
-        subsystemClient.logout();
-    }
-
-    @Override
-    public Client getClient(String name) throws Exception {
-        SubsystemClient subsystemClient = getSubsystemClient();
-        return subsystemClient.getClient(name);
-    }
-
-    @Override
-    public void execute(String[] args) throws Exception {
-
-        MainCLI mainCLI = (MainCLI) getRoot();
-        mainCLI.init();
-
-        // login if username or nickname is specified
-        ClientConfig config = getConfig();
-        if (config.getUsername() != null || config.getCertNickname() != null) {
-            login();
-        }
-
-        super.execute(args);
-
-        // logout if there is no failures
-        if (config.getUsername() != null || config.getCertNickname() != null) {
-            logout();
-        }
     }
 }

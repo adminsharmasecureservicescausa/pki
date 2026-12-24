@@ -24,12 +24,16 @@ import java.util.ResourceBundle;
 import java.util.Set;
 import java.util.TimeZone;
 
+import org.dogtagpki.server.ca.CAEngine;
+import org.mozilla.jss.netscape.security.util.CrlPrettyPrint;
+import org.mozilla.jss.netscape.security.util.ExtPrettyPrint;
+import org.mozilla.jss.netscape.security.util.PrettyPrintFormat;
 import org.mozilla.jss.netscape.security.x509.CRLExtensions;
 import org.mozilla.jss.netscape.security.x509.Extension;
 import org.mozilla.jss.netscape.security.x509.RevokedCertificate;
 
 import com.netscape.ca.CRLIssuingPoint;
-import com.netscape.certsrv.base.ICRLPrettyPrint;
+import com.netscape.ca.CertificateAuthority;
 
 /**
  * This class will display the certificate content in predefined
@@ -38,7 +42,7 @@ import com.netscape.certsrv.base.ICRLPrettyPrint;
  * @author Andrew Wnuk
  * @version $Revision$, $Date$
  */
-public class CrlCachePrettyPrint implements ICRLPrettyPrint {
+public class CrlCachePrettyPrint extends CrlPrettyPrint {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CrlCachePrettyPrint.class);
 
@@ -58,6 +62,7 @@ public class CrlCachePrettyPrint implements ICRLPrettyPrint {
      *==========================================================*/
 
     public CrlCachePrettyPrint(CRLIssuingPoint ip) {
+        super(null);
         mIP = ip;
         pp = new PrettyPrintFormat(":");
     }
@@ -82,6 +87,9 @@ public class CrlCachePrettyPrint implements ICRLPrettyPrint {
     @Override
     public String toString(Locale clientLocale, long crlSize, long pageStart, long pageSize) {
 
+        CAEngine engine = CAEngine.getInstance();
+        CertificateAuthority ca = engine.getCA();
+
         //get I18N resources
         ResourceBundle resource = ResourceBundle.getBundle(
                 PrettyPrintResources.class.getName());
@@ -105,10 +113,9 @@ public class CrlCachePrettyPrint implements ICRLPrettyPrint {
                           PrettyPrintResources.TOKEN_SIGALG) +
                           signingAlgorithm + "\n");
             }
-            sb.append(pp.indent(12) + resource.getString(
-                      PrettyPrintResources.TOKEN_ISSUER) +
-                      mIP.getCertificateAuthority()
-                              .getCRLX500Name().toString() + "\n");
+            sb.append(
+                    pp.indent(12) + resource.getString(PrettyPrintResources.TOKEN_ISSUER) +
+                    ca.getCRLX500Name().toString() + "\n");
             // Format thisUpdate
             String thisUpdate = dateFormater.format(mIP.getLastUpdate());
 

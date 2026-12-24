@@ -35,10 +35,11 @@ import com.netscape.certsrv.common.Constants;
 import com.netscape.certsrv.common.NameValuePairs;
 import com.netscape.certsrv.logging.AuditEvent;
 import com.netscape.certsrv.logging.ELogException;
-import com.netscape.certsrv.logging.ILogEvent;
 import com.netscape.certsrv.logging.ILogger;
+import com.netscape.certsrv.logging.LogEvent;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.base.ConfigStore;
+import com.netscape.cmscore.logging.Auditor;
+import com.netscape.cmscore.logging.LoggerConfig;
 
 /**
  * A rotating log file for Certificate log events. This class loosely follows
@@ -50,7 +51,6 @@ import com.netscape.cmscore.base.ConfigStore;
 public class RollingLogFile extends LogFile {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(RollingLogFile.class);
-    private static Logger signedAuditLogger = SignedAuditLogger.getLogger();
 
     /**
      * The default max file size in bytes
@@ -109,7 +109,7 @@ public class RollingLogFile extends LogFile {
      * @param config The property config store to find values in
      */
     @Override
-    public void init(ConfigStore config) throws IOException, EBaseException {
+    public void init(LoggerConfig config) throws IOException, EBaseException {
         super.init(config);
 
         rl_init(config.getInteger(Constants.PR_LOG_MAXFILESIZE, MAX_FILE_SIZE),
@@ -326,6 +326,8 @@ public class RollingLogFile extends LogFile {
                     dirName, ff.toString()));
         }
 
+        Auditor auditor = engine.getAuditor();
+
         // Walk through the list of files which match this log file name
         // and delete the old ones.
         for (int i = 0; i < filelist.length; i++) {
@@ -360,7 +362,7 @@ public class RollingLogFile extends LogFile {
                                 fullname);
                 }
 
-                signedAuditLogger.log(auditMessage);
+                auditor.log(auditMessage);
             } else if (fileTime < oldestFile) {
                 oldestFile = fileTime;
             }
@@ -492,7 +494,7 @@ public class RollingLogFile extends LogFile {
      * @param ev The event to be logged.
      **/
     @Override
-    public synchronized void log(ILogEvent ev) throws ELogException {
+    public synchronized void log(LogEvent ev) throws ELogException {
         //xxx, Shall we log first without checking if it exceed the maximum?
         super.log(ev); // Will increment mBytesWritten
 

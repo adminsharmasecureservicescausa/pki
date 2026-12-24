@@ -21,12 +21,12 @@ import java.security.KeyFactory;
 import java.security.NoSuchAlgorithmException;
 import java.security.PublicKey;
 import java.security.spec.X509EncodedKeySpec;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
-import javax.ws.rs.core.Response;
-
+import org.apache.http.HttpEntity;
 import org.dogtagpki.common.Info;
-import org.dogtagpki.common.KRAInfoResource;
 import org.dogtagpki.common.Version;
 import org.mozilla.jss.crypto.EncryptionAlgorithm;
 import org.mozilla.jss.crypto.KeyWrapAlgorithm;
@@ -50,20 +50,18 @@ public class KeyClient extends Client {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(KeyClient.class);
 
-    public KeyResource keyClient;
-    public KeyRequestResource keyRequestClient;
-    public KRAInfoResource kraInfoClient;
+    public KeyRequestClient keyRequestClient;
 
     private CryptoProvider crypto;
     private X509Certificate transportCert;
     private EncryptionAlgorithm encryptAlgorithm;
     private KeyWrapAlgorithm wrapAlgorithm;
     private int wrapIVLength;
+    private boolean useOAEP = false;
 
     public KeyClient(PKIClient client, String subsystem) throws Exception {
-        super(client, subsystem, "key");
+        super(client, subsystem, "agent/keys");
         init();
-        crypto = client.getCrypto();
 
         Version serverVersion = getServerVersion();
         if (serverVersion.isNewerThanOrEquals(new Version("10.4"))) {
@@ -94,9 +92,7 @@ public class KeyClient extends Client {
     }
 
     public void init() throws Exception {
-        keyClient = createProxy(KeyResource.class);
-        keyRequestClient = createProxy(KeyRequestResource.class);
-        kraInfoClient = createProxy(KRAInfoResource.class);
+        keyRequestClient = new KeyRequestClient(client);
     }
 
     public CryptoProvider getCrypto() {
@@ -111,29 +107,67 @@ public class KeyClient extends Client {
         this.transportCert = transportCert;
     }
 
+    public void setUseOAEP(boolean useOAEP) {
+        this.useOAEP = useOAEP;
+    }
+
+    public boolean getUseOAEP() {
+        return this.useOAEP;
+    }
+
     /**
      * List/Search archived secrets in the DRM.
      *
      * @param clientKeyID -- Client Key Identifier
      * @param status -- Status of the keys to be listed
-     * @param maxSize -- Maximum number of keys to be fetched
+     * @param maxResults -- Maximum number of keys to be fetched
      * @param maxTime -- Maximum time for the operation to take
      * @param start -- Start index of list
      * @param size -- Size of the list to be returned.
      * @param realm - authz realm
      * @return a KeyInfoCollection object.
      */
-    public KeyInfoCollection listKeys(String clientKeyID, String status, Integer maxSize, Integer maxTime,
-            Integer start, Integer size, String realm) throws Exception {
-        Response response = keyClient.listKeys(clientKeyID, status, maxSize, maxTime, start, size, realm);
-        return client.getEntity(response, KeyInfoCollection.class);
+    public KeyInfoCollection listKeys(
+            String clientKeyID,
+            String status,
+            Integer maxResults,
+            Integer maxTime,
+            Integer start,
+            Integer size,
+            String realm,
+            String ownerName) throws Exception {
+        Map<String, Object> params = new HashMap<>();
+        if (clientKeyID != null) params.put("clientKeyID", clientKeyID);
+        if (status != null) params.put("status", status);
+        if (maxResults != null) params.put("maxResults", maxResults);
+        if (maxTime != null) params.put("maxTime", maxTime);
+        if (start != null) params.put("start", start);
+        if (size != null) params.put("size", size);
+        if (realm != null) params.put("realm", realm);
+        if (ownerName != null) params.put("owner", ownerName);
+        return get(null, params, KeyInfoCollection.class);
     }
 
     /* for backward compatibility */
-    public KeyInfoCollection listKeys(String clientKeyID, String status, Integer maxSize, Integer maxTime,
-            Integer start, Integer size) throws Exception {
-        Response response = keyClient.listKeys(clientKeyID, status, maxSize, maxTime, start, size, null);
-        return client.getEntity(response, KeyInfoCollection.class);
+    @Deprecated(since="11.5.0", forRemoval=true)
+    public KeyInfoCollection listKeys(
+            String clientKeyID,
+            String status,
+            Integer maxResults,
+            Integer maxTime,
+            Integer start,
+            Integer size,
+            String ownerName) throws Exception {
+        Map<String, Object> params = new HashMap<>();
+        if (clientKeyID != null) params.put("clientKeyID", clientKeyID);
+        if (status != null) params.put("status", status);
+        if (maxResults != null) params.put("maxResults", maxResults);
+        if (maxTime != null) params.put("maxTime", maxTime);
+        if (start != null) params.put("start", start);
+        if (size != null) params.put("size", size);
+        // send ownerName as realm
+        if (ownerName != null) params.put("realm", ownerName);
+        return get(null, params, KeyInfoCollection.class);
     }
 
     /**
@@ -191,7 +225,7 @@ public class KeyClient extends Client {
             Integer maxResults,
             Integer maxTime,
             String realm) throws Exception {
-        Response response = keyRequestClient.listRequests(
+        return keyRequestClient.listRequests(
                 requestState,
                 requestType,
                 clientKeyID,
@@ -200,7 +234,6 @@ public class KeyClient extends Client {
                 maxResults,
                 maxTime,
                 realm);
-        return client.getEntity(response, KeyRequestInfoCollection.class);
     }
 
     /**
@@ -210,11 +243,7 @@ public class KeyClient extends Client {
      * @return the KeyRequestInfo object for a specific request.
      */
     public KeyRequestInfo getRequestInfo(RequestId id) throws Exception {
-        if (id == null) {
-            throw new IllegalArgumentException("Request Id must be specified.");
-        }
-        Response response = keyRequestClient.getRequestInfo(id);
-        return client.getEntity(response, KeyRequestInfo.class);
+        return keyRequestClient.getRequestInfo(id);
     }
 
     /**
@@ -227,8 +256,7 @@ public class KeyClient extends Client {
         if (id == null) {
             throw new IllegalArgumentException("Key Id must be specified.");
         }
-        Response response = keyClient.getKeyInfo(id);
-        return client.getEntity(response, KeyInfo.class);
+        return get(id.toHexString(), KeyInfo.class);
     }
 
     /**
@@ -240,8 +268,7 @@ public class KeyClient extends Client {
         if (clientKeyID == null) {
             throw new IllegalArgumentException("Client Key Id must be specified.");
         }
-        Response response = keyClient.getActiveKeyInfo(clientKeyID);
-        return client.getEntity(response, KeyInfo.class);
+        return get("active/" + clientKeyID, KeyInfo.class);
     }
 
     /**
@@ -254,12 +281,13 @@ public class KeyClient extends Client {
         if (id == null || status == null) {
             throw new IllegalArgumentException("Key Id and status must be specified.");
         }
-        if (!status.equalsIgnoreCase(KeyResource.KEY_STATUS_ACTIVE)
-                && !status.equalsIgnoreCase(KeyResource.KEY_STATUS_INACTIVE)) {
+        if (!status.equalsIgnoreCase(KeyParameters.KEY_STATUS_ACTIVE)
+                && !status.equalsIgnoreCase(KeyParameters.KEY_STATUS_INACTIVE)) {
             throw new IllegalArgumentException("Invalid status value.");
         }
-        Response response = keyClient.modifyKeyStatus(id, status);
-        client.getEntity(response, Void.class);
+        Map<String, Object> params = new HashMap<>();
+        if (status != null) params.put("status", status);
+        post(id.toHexString(), params, null, Void.class);
     }
 
     /**
@@ -268,11 +296,7 @@ public class KeyClient extends Client {
      * @param id -- Id of the request
      */
     public void approveRequest(RequestId id) throws Exception {
-        if (id == null) {
-            throw new IllegalArgumentException("Request Id must be specified.");
-        }
-        Response response = keyRequestClient.approveRequest(id);
-        client.getEntity(response, Void.class);
+        keyRequestClient.approveRequest(id);
     }
 
     /**
@@ -281,11 +305,7 @@ public class KeyClient extends Client {
      * @param id -- Id of the request
      */
     public void rejectRequest(RequestId id) throws Exception {
-        if (id == null) {
-            throw new IllegalArgumentException("Request Id must be specified.");
-        }
-        Response response = keyRequestClient.rejectRequest(id);
-        client.getEntity(response, Void.class);
+        keyRequestClient.rejectRequest(id);
     }
 
     /**
@@ -294,11 +314,7 @@ public class KeyClient extends Client {
      * @param id -- Id of the request
      */
     public void cancelRequest(RequestId id) throws Exception {
-        if (id == null) {
-            throw new IllegalArgumentException("Request Id must be specified.");
-        }
-        Response response = keyRequestClient.cancelRequest(id);
-        client.getEntity(response, Void.class);
+        keyRequestClient.cancelRequest(id);
     }
 
     /**
@@ -309,15 +325,7 @@ public class KeyClient extends Client {
      * @return A KeyRequestResponse object
      */
     private KeyRequestResponse submitRequest(RESTMessage request) throws Exception {
-
-        if (request == null) {
-            throw new IllegalArgumentException("A Request object must be specified.");
-        }
-
-        logger.info("Submitting " + request.getClassName() + " to KRA");
-
-        Response response = keyRequestClient.submitRequest(request);
-        return client.getEntity(response, KeyRequestResponse.class);
+        return keyRequestClient.submitRequest(request);
     }
 
     /**
@@ -378,8 +386,8 @@ public class KeyClient extends Client {
 
         logger.info("Submitting key retrieval request to KRA");
 
-        Response response = keyClient.retrieveKey(data);
-        return client.getEntity(response, KeyData.class);
+        HttpEntity entity = client.entity(data);
+        return post("retrieve", null, entity, KeyData.class);
     }
 
     public SymmetricKey generateSessionKey() throws Exception {
@@ -414,7 +422,13 @@ public class KeyClient extends Client {
 
         logger.info("Wrapping session key with transport certificate");
 
-        byte[] transWrappedSessionKey = crypto.wrapSymmetricKey(sessionKey, transportCert.getPublicKey());
+	KeyWrapAlgorithm alg = KeyWrapAlgorithm.RSA;
+
+        if(this.useOAEP == true) {
+            alg = KeyWrapAlgorithm.RSA_OAEP;
+        }
+
+        byte[] transWrappedSessionKey = crypto.wrapSymmetricKey(sessionKey, transportCert.getPublicKey(),alg);
 
         return retrieveKey(keyId, transWrappedSessionKey);
     }
@@ -433,7 +447,7 @@ public class KeyClient extends Client {
         // data was key-wrapped and is a private or symmetric key
         byte[] bytes = null;
 
-        if (data.getType().equalsIgnoreCase(KeyRequestResource.SYMMETRIC_KEY_TYPE)) {
+        if (data.getType().equalsIgnoreCase(KeyParameters.SYMMETRIC_KEY_TYPE)) {
             bytes = crypto.unwrapSymmetricKeyWithSessionKey(
                     data.getEncryptedData(),
                     sessionKey,
@@ -468,7 +482,13 @@ public class KeyClient extends Client {
             throw new IllegalArgumentException("RequestId must be specified.");
         }
 
-        byte[] transWrappedSessionKey = crypto.wrapSymmetricKey(sessionKey, transportCert.getPublicKey());
+        KeyWrapAlgorithm alg = KeyWrapAlgorithm.RSA;
+
+        if(this.useOAEP == true) {
+            alg = KeyWrapAlgorithm.RSA_OAEP;
+        }
+
+        byte[] transWrappedSessionKey = crypto.wrapSymmetricKey(sessionKey, transportCert.getPublicKey(),alg);
 
         KeyRecoveryRequest recoveryRequest = new KeyRecoveryRequest();
         recoveryRequest.setRequestId(requestId);
@@ -545,10 +565,31 @@ public class KeyClient extends Client {
         if (passphrase == null) {
             throw new IllegalArgumentException("Passphrase must be specified.");
         }
-        SymmetricKey sessionKey = generateSessionKey();
-        byte[] transWrappedSessionKey = crypto.wrapSymmetricKey(sessionKey, transportCert.getPublicKey());
-        byte[] nonceData = CryptoUtil.getNonceData(encryptAlgorithm.getIVLength());
 
+        SymmetricKey sessionKey;
+        byte[] transWrappedSessionKey;
+
+        // Check if transport key is ML-KEM
+        if (CryptoUtil.isAlgorithmMLKEM(transportCert.getPublicKey().getAlgorithm())) {
+            // ML-KEM: Encapsulate to get shared secret + ciphertext
+            CryptoUtil.KEMEncapsulation kemResult = crypto.encapsulateMLKEM(
+                transportCert.getPublicKey(),
+                encryptAlgorithm
+            );
+            sessionKey = kemResult.sharedSecret;
+            transWrappedSessionKey = kemResult.ciphertext;
+        } else {
+            // RSA/EC: Generate session key and wrap it
+            KeyWrapAlgorithm alg = KeyWrapAlgorithm.RSA;
+            if (this.useOAEP == true) {
+                alg = KeyWrapAlgorithm.RSA_OAEP;
+            }
+            sessionKey = generateSessionKey();
+            transWrappedSessionKey = crypto.wrapSymmetricKey(sessionKey, transportCert.getPublicKey(), alg);
+        }
+
+        // Encrypt passphrase with session key (works for both ML-KEM and RSA/EC)
+        byte[] nonceData = CryptoUtil.getNonceData(encryptAlgorithm.getIVLength());
         byte[] secret = passphrase.getBytes("UTF-8");
         byte[] sessionWrappedPassphrase = crypto.encryptSecret(secret, nonceData, sessionKey,
                 encryptAlgorithm);
@@ -564,10 +605,30 @@ public class KeyClient extends Client {
             throw new IllegalArgumentException("Passphrase must be specified.");
         }
 
-        SymmetricKey sessionKey = generateSessionKey();
-        byte[] transWrappedSessionKey = crypto.wrapSymmetricKey(sessionKey, transportCert.getPublicKey());
-        byte[] nonceData = CryptoUtil.getNonceData(encryptAlgorithm.getIVLength());
+        SymmetricKey sessionKey;
+        byte[] transWrappedSessionKey;
 
+        // Check if transport key is ML-KEM
+        if (CryptoUtil.isAlgorithmMLKEM(transportCert.getPublicKey().getAlgorithm())) {
+            // ML-KEM: Encapsulate to get shared secret + ciphertext
+            CryptoUtil.KEMEncapsulation kemResult = crypto.encapsulateMLKEM(
+                transportCert.getPublicKey(),
+                encryptAlgorithm
+            );
+            sessionKey = kemResult.sharedSecret;
+            transWrappedSessionKey = kemResult.ciphertext;
+        } else {
+            // RSA/EC: Generate session key and wrap it
+            KeyWrapAlgorithm alg = KeyWrapAlgorithm.RSA;
+            if (this.useOAEP == true) {
+                alg = KeyWrapAlgorithm.RSA_OAEP;
+            }
+            sessionKey = generateSessionKey();
+            transWrappedSessionKey = crypto.wrapSymmetricKey(sessionKey, transportCert.getPublicKey(), alg);
+        }
+
+        // Encrypt passphrase with session key (works for both ML-KEM and RSA/EC)
+        byte[] nonceData = CryptoUtil.getNonceData(encryptAlgorithm.getIVLength());
         byte[] secret = passphrase.getBytes("UTF-8");
         byte[] sessionWrappedPassphrase = crypto.encryptSecret(secret, nonceData, sessionKey,
                 encryptAlgorithm);
@@ -618,7 +679,7 @@ public class KeyClient extends Client {
         }
 
         // Need to pass the sessionWrappedPassphrase and transWrappedSessionKey when the
-        // both request and recovery are done at the same time. So the KeyRequestResounse itself
+        // both request and recovery are done at the same time. So the  KeyRequestResponse itself
         // contains the KeyData
         RequestId requestId = recoverKey(keyId, null, null, null, null).getRequestId();
         approveRequest(requestId);
@@ -693,7 +754,12 @@ public class KeyClient extends Client {
 
         byte[] nonceData = CryptoUtil.getNonceData(encryptAlgorithm.getIVLength());
         SymmetricKey sessionKey = generateSessionKey();
-        byte[] transWrappedSessionKey = crypto.wrapSymmetricKey(sessionKey, transportCert.getPublicKey());
+	KeyWrapAlgorithm alg = KeyWrapAlgorithm.RSA;
+
+	if(this.useOAEP == true) {
+            alg = KeyWrapAlgorithm.RSA_OAEP;
+        }
+        byte[] transWrappedSessionKey = crypto.wrapSymmetricKey(sessionKey, transportCert.getPublicKey(),alg);
 
         byte[] encryptedData = crypto.encryptSecret(
                 secret,
@@ -701,7 +767,7 @@ public class KeyClient extends Client {
                 sessionKey,
                 encryptAlgorithm);
 
-        return archiveEncryptedData(clientKeyId, KeyRequestResource.PASS_PHRASE_TYPE, null, null, algorithmOID,
+        return archiveEncryptedData(clientKeyId, KeyParameters.PASS_PHRASE_TYPE, null, null, algorithmOID,
                 nonceData, encryptedData, transWrappedSessionKey, realm);
     }
 
@@ -751,11 +817,17 @@ public class KeyClient extends Client {
             nonceData = CryptoUtil.getNonceData(wrapIVLength);
         }
 
+        KeyWrapAlgorithm alg = KeyWrapAlgorithm.RSA;
+
+        if(this.useOAEP == true) {
+            alg = KeyWrapAlgorithm.RSA_OAEP;
+        }
+
         SymmetricKey sessionKey = generateSessionKey();
         byte[] encryptedData = crypto.wrapWithSessionKey(secret, sessionKey, nonceData, wrapAlgorithm);
-        byte[] transWrappedSessionKey = crypto.wrapSymmetricKey(sessionKey, transportCert.getPublicKey());
+        byte[] transWrappedSessionKey = crypto.wrapSymmetricKey(sessionKey, transportCert.getPublicKey(),alg);
 
-        return archiveEncryptedData(clientKeyId, KeyRequestResource.SYMMETRIC_KEY_TYPE, keyAlgorithm, keySize,
+        return archiveEncryptedData(clientKeyId, KeyParameters.SYMMETRIC_KEY_TYPE, keyAlgorithm, keySize,
                 algorithmOID, nonceData, encryptedData, transWrappedSessionKey, realm);
     }
 
@@ -802,7 +874,7 @@ public class KeyClient extends Client {
             throw new IllegalArgumentException("Client key id and data type must be specified.");
         }
 
-        if (dataType == KeyRequestResource.SYMMETRIC_KEY_TYPE) {
+        if (dataType.equals(KeyParameters.SYMMETRIC_KEY_TYPE)) {
             if (keyAlgorithm == null || keySize < 0) {
                 throw new IllegalArgumentException(
                         "Key algorithm and key size must be specified for a symmetric key type request.");
@@ -856,7 +928,7 @@ public class KeyClient extends Client {
         if (clientKeyId == null || dataType == null) {
             throw new IllegalArgumentException("Client key id and data type must be specified.");
         }
-        if (dataType == KeyRequestResource.SYMMETRIC_KEY_TYPE) {
+        if (dataType.equals(KeyParameters.SYMMETRIC_KEY_TYPE)) {
             if (keyAlgorithm == null || keySize < 0) {
                 throw new IllegalArgumentException(
                         "Key algorithm and key size must be specified for a symmetric key type request.");
@@ -960,8 +1032,9 @@ public class KeyClient extends Client {
                 }
             }
         }
-        if (!(keyAlgorithm.equals(KeyRequestResource.RSA_ALGORITHM) || keyAlgorithm
-                .equals(KeyRequestResource.DSA_ALGORITHM))) {
+        if (keyAlgorithm == null || 
+                !(keyAlgorithm.equals(KeyParameters.RSA_ALGORITHM) ||
+                keyAlgorithm.equals(KeyParameters.DSA_ALGORITHM))) {
             throw new IllegalArgumentException("Unsupported algorithm specified.");
         }
 
@@ -971,7 +1044,7 @@ public class KeyClient extends Client {
          *
          * For DSA, JSS accepts key sizes 512, 768, 1024 only, when there are no p,q,g params specified.
          */
-        if (keyAlgorithm.equals(KeyRequestResource.RSA_ALGORITHM)) {
+        if (keyAlgorithm.equals(KeyParameters.RSA_ALGORITHM)) {
             if (keySize >= 256) {
                 if ((keySize - 256) % 16 != 0) {
                     throw new IllegalArgumentException("Invalid key size specified.");
@@ -979,7 +1052,7 @@ public class KeyClient extends Client {
             } else {
                 throw new IllegalArgumentException("Invalid key size specified.");
             }
-        } else if (keyAlgorithm.equals(KeyRequestResource.DSA_ALGORITHM)) {
+        } else if (keyAlgorithm.equals(KeyParameters.DSA_ALGORITHM)) {
             if (keySize != 512 && keySize != 768 && keySize != 1024) {
                 throw new IllegalArgumentException("Invalid key size specified.");
             }

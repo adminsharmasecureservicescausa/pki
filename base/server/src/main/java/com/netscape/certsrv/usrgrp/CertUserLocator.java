@@ -17,18 +17,26 @@
 // --- END COPYRIGHT BLOCK ---
 package com.netscape.certsrv.usrgrp;
 
-import com.netscape.certsrv.ldap.ELdapException;
+import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.usrgrp.User;
 
 import netscape.ldap.LDAPException;
 
 /**
- * This interface defines a certificate mapping strategy to locate
+ * This class defines a certificate mapping strategy to locate
  * a user
- *
- * @version $Revision$, $Date$
  */
-public interface CertUserLocator {
+public abstract class CertUserLocator {
+
+    protected CMSEngine engine;
+
+    public CMSEngine getCMSEngine() {
+        return engine;
+    }
+
+    public void setCMSEngine(CMSEngine engine) {
+        this.engine = engine;
+    }
 
     /**
      * Returns a user whose certificates match with the given certificates
@@ -36,15 +44,14 @@ public interface CertUserLocator {
      * @return an user interface
      * @exception EUsrGrpException thrown when failed to build user
      * @exception LDAPException thrown when LDAP internal database is not available
-     * @exception ELdapException thrown when the LDAP search failed
      */
-    public User locateUser(Certificates certs) throws
-            EUsrGrpException, LDAPException, ELdapException;
+    public abstract User locateUser(Certificates certs) throws
+            EUsrGrpException, LDAPException;
 
     /**
      * Retrieves description.
      *
      * @return description
      */
-    public String getDescription();
+    public abstract String getDescription();
 }

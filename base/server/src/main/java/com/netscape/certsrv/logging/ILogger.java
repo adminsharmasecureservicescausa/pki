@@ -17,13 +17,11 @@
 // --- END COPYRIGHT BLOCK ---
 package com.netscape.certsrv.logging;
 
-import com.netscape.cms.logging.LogQueue;
-
 /**
  * An interface represents a logger for certificate server. This object is used to
  * issue log messages for the various types of logging event types. A log message results
  * in a ILogEvent being created. This event is then placed on a ILogQueue to be ultimately
- * written to the destination log file. This object also maintains a collection of ILogFactory objects
+ * written to the destination log file. This object also maintains a collection of LogEventFactory objects
  * which are used to create the supported types of ILogEvents. CMS comes out of the box with three event
  * types: "signedAudit", "system", and "audit".
  *
@@ -353,12 +351,6 @@ public interface ILogger {
      * @param multiline True if the message has more than one line, otherwise false.
      * @return ILogEvent, a log event.
      */
-    public ILogEvent create(LogCategory evtClass, LogSource source, int level,
+    public LogEvent create(LogCategory evtClass, LogSource source, int level,
             String msg, Object params[], boolean multiline);
-
-    /**
-     * Retrieves the associated log queue. The log queue is where issued log events
-     * are collected for later processing.
-     */
-    public LogQueue getLogQueue();
 }

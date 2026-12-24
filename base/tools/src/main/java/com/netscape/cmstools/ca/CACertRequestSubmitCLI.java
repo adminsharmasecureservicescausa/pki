@@ -16,7 +16,10 @@ import java.util.Vector;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
-import org.dogtagpki.cli.CommandCLI;
+import org.dogtagpki.util.cert.CRMFUtil;
+import org.dogtagpki.util.cert.CertUtil;
+import org.mozilla.jss.asn1.SEQUENCE;
+import org.mozilla.jss.netscape.security.pkcs.PKCS10;
 import org.mozilla.jss.netscape.security.util.Cert;
 import org.mozilla.jss.netscape.security.util.Utils;
 import org.mozilla.jss.netscape.security.x509.X500Name;
@@ -26,15 +29,17 @@ import com.netscape.certsrv.ca.AuthorityID;
 import com.netscape.certsrv.ca.CACertClient;
 import com.netscape.certsrv.cert.CertEnrollmentRequest;
 import com.netscape.certsrv.cert.CertRequestInfos;
+import com.netscape.certsrv.client.PKIClient;
 import com.netscape.certsrv.dbs.certdb.CertId;
 import com.netscape.certsrv.profile.ProfileAttribute;
 import com.netscape.certsrv.profile.ProfileInput;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
 import netscape.ldap.util.DN;
 import netscape.ldap.util.RDN;
 
-public class CACertRequestSubmitCLI extends CommandCLI {
+public class CACertRequestSubmitCLI extends SubsystemCommandCLI {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CACertRequestSubmitCLI.class);
 
@@ -48,6 +53,8 @@ public class CACertRequestSubmitCLI extends CommandCLI {
     @Override
     public void createOptions() {
 
+        super.createOptions();
+
         Option option = new Option(null, "issuer-id", true, "Authority ID (host authority if omitted)");
         option.setArgName("ID");
         options.addOption(option);
@@ -56,19 +63,28 @@ public class CACertRequestSubmitCLI extends CommandCLI {
         option.setArgName("DN");
         options.addOption(option);
 
-        option = new Option(null, "username", true, "Username for request authentication");
-        option.setArgName("username");
+        option = new Option(null, "password-file", true, "File containing enrollment password");
         options.addOption(option);
 
-        option = new Option(null, "password", false, "Prompt password for request authentication");
+        option = new Option(null, "password", false, "Prompt for enrollment password");
+        options.addOption(option);
+
+        option = new Option(null, "pin-file", true, "File containing enrollment PIN");
+        options.addOption(option);
+
+        option = new Option(null, "pin", false, "Prompt for enrollment PIN");
         options.addOption(option);
 
         option = new Option(null, "profile", true, "Certificate profile");
         option.setArgName("profile");
         options.addOption(option);
 
-        option = new Option(null, "request-type", true, "Request type (default: pkcs10)");
+        option = new Option(null, "request-type", true, "Request type: pkcs10 (default), crmf");
         option.setArgName("type");
+        options.addOption(option);
+
+        option = new Option(null, "request-format", true, "Request type: PEM (default), DER");
+        option.setArgName("format");
         options.addOption(option);
 
         option = new Option(null, "renewal", false, "Submit renewal request");
@@ -90,15 +106,19 @@ public class CACertRequestSubmitCLI extends CommandCLI {
         option.setArgName("names");
         options.addOption(option);
 
+        option = new Option(null, "username", true, "Username for enrollment");
+        option.setArgName("username");
+        options.addOption(option);
+
         option = new Option(null, "requestor", true, "Requestor");
         option.setArgName("requestor");
         options.addOption(option);
 
-        option = new Option(null, "session", true, "Session ID");
+        option = new Option(null, "session", true, "DEPRECATED: Session ID");
         option.setArgName("ID");
         options.addOption(option);
 
-        option = new Option(null, "install-token", true, "Install token");
+        option = new Option(null, "install-token", true, "DEPRECATED: Install token");
         option.setArgName("path");
         options.addOption(option);
 
@@ -156,6 +176,12 @@ public class CACertRequestSubmitCLI extends CommandCLI {
             throw new Exception("--issuer-id and --issuer-dn options are mutually exclusive");
         }
 
+        MainCLI mainCLI = (MainCLI) getRoot();
+        mainCLI.init();
+
+        PKIClient client = getPKIClient();
+        CACertClient certClient = certRequestCLI.getCertClient(client);
+
         String requestType = cmd.getOptionValue("request-type");
 
         CertEnrollmentRequest request;
@@ -163,7 +189,6 @@ public class CACertRequestSubmitCLI extends CommandCLI {
 
             logger.info("Retrieving " + profileID + " profile");
 
-            CACertClient certClient = certRequestCLI.getCertClient();
             request = certClient.getEnrollmentTemplate(profileID);
 
             // set default request type for new request
@@ -189,14 +214,41 @@ public class CACertRequestSubmitCLI extends CommandCLI {
             }
         }
 
-        request.setRenewal(cmd.hasOption("renewal"));
+        boolean renewal = cmd.hasOption("renewal");
+        request.setRenewal(renewal);
 
         String csrFilename = cmd.getOptionValue("csr-file");
         String csr = null;
 
+        PKCS10 pkcs10 = null;
+        SEQUENCE crmfMsgs = null;
+
         if (csrFilename != null) {
 
-            csr = loadFile(csrFilename);
+            byte[] bytes = Files.readAllBytes(Paths.get(csrFilename));
+
+            String requestFormat = cmd.getOptionValue("request-format");
+            if (requestFormat == null || "PEM".equalsIgnoreCase(requestFormat)) {
+                bytes = CertUtil.parseCSR(new String(bytes));
+
+            } else if ("DER".equalsIgnoreCase(requestFormat)) {
+                // nothing to do
+
+            } else {
+                throw new Exception("Unsupported request format: " + requestFormat);
+            }
+
+            if ("pkcs10".equals(requestType)) {
+                pkcs10 = new PKCS10(bytes);
+                csr = CertUtil.toPEM(pkcs10);
+
+            } else if ("crmf".equals(requestType)) {
+                crmfMsgs = CRMFUtil.parseCRMFMsgs(bytes);
+                csr = CRMFUtil.encodeCRMF(crmfMsgs);
+
+            } else {
+                throw new Exception("Unsupported request type: " + requestType);
+            }
 
             logger.debug("CSR:\n" + csr);
 
@@ -225,6 +277,14 @@ public class CACertRequestSubmitCLI extends CommandCLI {
         }
 
         String subjectDN = cmd.getOptionValue("subject");
+
+        if (subjectDN == null) {
+            // if no subject DN provided, get from CSR
+            if (pkcs10 != null) {
+                subjectDN = pkcs10.getSubjectName().toLdapDNString();
+            }
+        }
+
         if (subjectDN != null) {
             DN dn = new DN(subjectDN);
             Vector<?> rdns = dn.getRDNs();
@@ -267,15 +327,31 @@ public class CACertRequestSubmitCLI extends CommandCLI {
             }
         }
 
-        String certRequestUsername = cmd.getOptionValue("username");
-        if (certRequestUsername != null) {
-            request.setAttribute("uid", certRequestUsername);
+        String enrollmentUsername = cmd.getOptionValue("username");
+        if (enrollmentUsername != null) {
+            request.setAttribute("uid", enrollmentUsername);
         }
 
-        if (cmd.hasOption("password")) {
+        String passwordFile = cmd.getOptionValue("password-file");
+        if (passwordFile != null) {
+            String enrollmentPassword = Files.readString(Paths.get(passwordFile)).trim();
+            request.setAttribute("pwd", enrollmentPassword);
+
+        } else if (cmd.hasOption("password")) {
             Console console = System.console();
-            String certRequestPassword = new String(console.readPassword("Password: "));
-            request.setAttribute("pwd", certRequestPassword);
+            String enrollmentPassword = new String(console.readPassword("Password: "));
+            request.setAttribute("pwd", enrollmentPassword);
+        }
+
+        String pinFile = cmd.getOptionValue("pin-file");
+        if (pinFile != null) {
+            String enrollmentPIN = Files.readString(Paths.get(pinFile)).trim();
+            request.setAttribute("pin", enrollmentPIN);
+
+        } else if (cmd.hasOption("pin")) {
+            Console console = System.console();
+            String enrollmentPIN = new String(console.readPassword("PIN: "));
+            request.setAttribute("pin", enrollmentPIN);
         }
 
         logger.info("Request:\n" + request);
@@ -291,18 +367,15 @@ public class CACertRequestSubmitCLI extends CommandCLI {
         String requestor = cmd.getOptionValue("requestor");
         logger.info("Requestor: " + requestor);
 
-        MainCLI mainCLI = (MainCLI) getRoot();
-        mainCLI.init();
-
-        CACertClient certClient = certRequestCLI.getCertClient();
-
         String installToken = cmd.getOptionValue("install-token");
-        String sessionID;
+        String sessionID = cmd.getOptionValue("session");
 
-        if (installToken != null) {
+        if (sessionID != null) {
+            logger.warn("The --session option has been deprecated. Use pki ca-cert-issue instead.");
+
+        } else if (installToken != null) {
+            logger.warn("The --install-token option has been deprecated. Use pki ca-cert-issue instead.");
             sessionID = new String(Files.readAllBytes(Paths.get(installToken)));
-        } else {
-            sessionID = cmd.getOptionValue("session");
         }
 
         if (sessionID == null) {
@@ -315,9 +388,11 @@ public class CACertRequestSubmitCLI extends CommandCLI {
         X509CertImpl cert = certClient.submitRequest(
                 requestType,
                 csr,
+                renewal,
                 profileID,
                 subjectDN,
                 dnsNames,
+                enrollmentUsername,
                 requestor,
                 sessionID);
         byte[] bytes = cert.getEncoded();

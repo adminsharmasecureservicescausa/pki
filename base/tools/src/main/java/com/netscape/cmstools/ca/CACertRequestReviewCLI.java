@@ -12,16 +12,17 @@ import java.util.List;
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
 import org.apache.commons.lang3.StringUtils;
-import org.dogtagpki.cli.CommandCLI;
 
 import com.netscape.certsrv.ca.CACertClient;
 import com.netscape.certsrv.cert.CertRequestInfo;
 import com.netscape.certsrv.cert.CertReviewResponse;
+import com.netscape.certsrv.client.PKIClient;
 import com.netscape.certsrv.request.RequestId;
 import com.netscape.certsrv.util.JSONSerializer;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
-public class CACertRequestReviewCLI extends CommandCLI {
+public class CACertRequestReviewCLI extends SubsystemCommandCLI {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CACertRequestReviewCLI.class);
 
@@ -43,6 +44,9 @@ public class CACertRequestReviewCLI extends CommandCLI {
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
+
         Option option = new Option(null, "action", true, "DEPRECATED: Action: " + StringUtils.join(actions, ", "));
         option.setArgName("action");
         options.addOption(option);
@@ -95,14 +99,16 @@ public class CACertRequestReviewCLI extends CommandCLI {
         MainCLI mainCLI = (MainCLI) getRoot();
         mainCLI.init();
 
-        logger.info("Retrieving certificate request " + requestId);
-        CACertClient certClient = certRequestCLI.getCertClient();
+        PKIClient client = getPKIClient();
+        CACertClient certClient = certRequestCLI.getCertClient(client);
+
+        logger.info("Retrieving certificate request " + requestId.toHexString());
         CertReviewResponse reviewInfo = certClient.reviewRequest(requestId);
         logger.info("Nonce: " + reviewInfo.getNonce());
 
         if (action == null) {
 
-            MainCLI.printMessage("Retrieved certificate request " + requestId);
+            MainCLI.printMessage("Retrieved certificate request " + requestId.toHexString());
             CACertRequestCLI.printCertReviewResponse(reviewInfo);
 
             System.out.println();
@@ -120,7 +126,7 @@ public class CACertRequestReviewCLI extends CommandCLI {
             System.out.println("Please review the certificate request in " + filename + ".");
             System.out.println("Update the file if necessary, then execute:");
             System.out.println();
-            System.out.println("  $ pki ... ca-cert-request-<action> " + requestId + " --input-file " + filename);
+            System.out.println("  $ pki ... ca-cert-request-<action> " + requestId.toHexString() + " --input-file " + filename);
             System.out.println();
             System.out.println("Available actions: " + StringUtils.join(actions, ", "));
 
@@ -177,31 +183,31 @@ public class CACertRequestReviewCLI extends CommandCLI {
 
         if (action.equalsIgnoreCase("approve")) {
             certClient.approveRequest(requestId, reviewInfo);
-            MainCLI.printMessage("Approved certificate request " + requestId);
+            MainCLI.printMessage("Approved certificate request " + requestId.toHexString());
 
         } else if (action.equalsIgnoreCase("reject")) {
             certClient.rejectRequest(requestId, reviewInfo);
-            MainCLI.printMessage("Rejected certificate request " + requestId);
+            MainCLI.printMessage("Rejected certificate request " + requestId.toHexString());
 
         } else if (action.equalsIgnoreCase("cancel")) {
             certClient.cancelRequest(requestId, reviewInfo);
-            MainCLI.printMessage("Canceled certificate request " + requestId);
+            MainCLI.printMessage("Canceled certificate request " + requestId.toHexString());
 
         } else if (action.equalsIgnoreCase("update")) {
             certClient.updateRequest(requestId, reviewInfo);
-            MainCLI.printMessage("Updated certificate request " + requestId);
+            MainCLI.printMessage("Updated certificate request " + requestId.toHexString());
 
         } else if (action.equalsIgnoreCase("validate")) {
             certClient.validateRequest(requestId, reviewInfo);
-            MainCLI.printMessage("Validated certificate request " + requestId);
+            MainCLI.printMessage("Validated certificate request " + requestId.toHexString());
 
         } else if (action.equalsIgnoreCase("assign")) {
             certClient.assignRequest(requestId, reviewInfo);
-            MainCLI.printMessage("Assigned certificate request " + requestId);
+            MainCLI.printMessage("Assigned certificate request " + requestId.toHexString());
 
         } else if (action.equalsIgnoreCase("unassign")) {
             certClient.unassignRequest(requestId, reviewInfo);
-            MainCLI.printMessage("Unassigned certificate request " + requestId);
+            MainCLI.printMessage("Unassigned certificate request " + requestId.toHexString());
 
         } else {
             throw new Exception("Invalid action: " + action);

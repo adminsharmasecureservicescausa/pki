@@ -20,7 +20,7 @@ package com.netscape.cmscore.ldapconn;
 import java.util.Hashtable;
 
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.cmsutil.password.IPasswordStore;
+import com.netscape.cmsutil.password.PasswordStore;
 
 import netscape.ldap.LDAPConnection;
 import netscape.ldap.LDAPException;
@@ -30,21 +30,21 @@ import netscape.ldap.LDAPException;
  */
 public class LdapAuthInfo {
 
-    public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(LdapAuthInfo.class);
+    public static final org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(LdapAuthInfo.class);
 
-    public final static String PROP_LDAPAUTHTYPE = "authtype";
-    public final static String PROP_CLIENTCERTNICKNAME = "clientCertNickname";
-    public final static String PROP_BINDDN = "bindDN";
-    public final static String PROP_BINDPW = "bindPassword";
-    public final static String PROP_BINDPW_PROMPT = "bindPWPrompt";
-    public final static String PROP_BINDDN_DEFAULT = "cn=Directory Manager";
+    public static final String PROP_LDAPAUTHTYPE = "authtype";
+    public static final String PROP_CLIENTCERTNICKNAME = "clientCertNickname";
+    public static final String PROP_BINDDN = "bindDN";
+    public static final String PROP_BINDPW = "bindPassword";
+    public static final String PROP_BINDPW_PROMPT = "bindPWPrompt";
+    public static final String PROP_BINDDN_DEFAULT = "cn=Directory Manager";
 
-    public final static String LDAP_BASICAUTH_STR = "BasicAuth";
-    public final static String LDAP_SSLCLIENTAUTH_STR = "SslClientAuth";
+    public static final String LDAP_BASICAUTH_STR = "BasicAuth";
+    public static final String LDAP_SSLCLIENTAUTH_STR = "SslClientAuth";
 
-    public final static int LDAP_AUTHTYPE_NONE = 0; // illegal
-    public final static int LDAP_AUTHTYPE_BASICAUTH = 1;
-    public final static int LDAP_AUTHTYPE_SSLCLIENTAUTH = 2;
+    public static final int LDAP_AUTHTYPE_NONE = 0; // illegal
+    public static final int LDAP_AUTHTYPE_BASICAUTH = 1;
+    public static final int LDAP_AUTHTYPE_SSLCLIENTAUTH = 2;
 
     LDAPAuthenticationConfig config;
     String host;
@@ -57,7 +57,7 @@ public class LdapAuthInfo {
 
     private boolean mInited = false;
 
-    IPasswordStore passwordStore;
+    PasswordStore passwordStore;
     private static Hashtable<String, String> passwords = new Hashtable<>();
 
     /**
@@ -66,7 +66,7 @@ public class LdapAuthInfo {
     public LdapAuthInfo() {
     }
 
-    public String getPasswordFromStore(String prompt) throws EBaseException {
+    public String getPasswordFromStore(String prompt) {
         String pwd = null;
         logger.debug("LdapAuthInfo: getPasswordFromStore: try to get it from password store");
 
@@ -74,8 +74,8 @@ public class LdapAuthInfo {
         // but the problem is, other parts of the system just go directly to the file
         // so calling CMS.getPasswordStore() will give you an outdated one
         /*
-                        ConfigStore mainConfig = CMS.getConfigStore();
-                        String pwdFile = mainConfig.getString("passwordFile");
+                        EngineConfig mainConfig = engine.getConfig();
+                        String pwdFile = mainConfig.getPasswordFile();
                         FileConfigStorage pstore = new FileConfigStorage(pwdFile);
         */
         logger.debug("LdapAuthInfo: getPasswordFromStore: about to get from passwored store: " + prompt);
@@ -134,7 +134,7 @@ public class LdapAuthInfo {
         this.port = port;
         this.secure = secure;
 
-        String authTypeStr = config.getString(PROP_LDAPAUTHTYPE);
+        String authTypeStr = config.getAuthType();
 
         if (authTypeStr.equals(LDAP_BASICAUTH_STR)) {
             mType = LDAP_AUTHTYPE_BASICAUTH;
@@ -153,7 +153,7 @@ public class LdapAuthInfo {
     public String getBindDN() throws EBaseException {
 
         if (bindDN == null) {
-            bindDN = config.getString(PROP_BINDDN);
+            bindDN = config.getBindDN();
         }
 
         return bindDN;
@@ -166,10 +166,10 @@ public class LdapAuthInfo {
 
         // Passwords should only be written to the file for testing,
         // never in production
-        String bindPassword = config.getString(PROP_BINDPW, null);
+        String bindPassword = config.getBindPassword();
 
         // Next, see if this password has been requested before
-        String prompt = config.getString(PROP_BINDPW_PROMPT, null);
+        String prompt = config.getBindPasswordPrompt();
 
         if (prompt == null) {
             prompt = "LDAP Authentication";
@@ -207,7 +207,7 @@ public class LdapAuthInfo {
                 logger.debug("LdapAuthInfo: password not found");
             } else {
                 logger.debug("LdapAuthInfo: password does not work");
-                /* what do you know?  Our IPasswordStore does not have a remove function.
+                /* what do you know?  Our PasswordStore does not have a remove function.
                                 pstore.remove("internaldb");
                 */
                 if (inMem) {
@@ -228,7 +228,7 @@ public class LdapAuthInfo {
     public String getClientCertNickname() throws EBaseException {
 
         if (nickname == null) {
-            nickname = config.getString(PROP_CLIENTCERTNICKNAME);
+            nickname = config.getClientCertNickname();
         }
 
         return nickname;
@@ -259,7 +259,8 @@ public class LdapAuthInfo {
         if (secure)
             return true;
 
-        boolean connected = false, authenticated = false;
+        boolean connected = false;
+        boolean authenticated = false;
 
         try {
             conn.connect(host, port);
@@ -282,11 +283,7 @@ public class LdapAuthInfo {
          * }
          **/
 
-        if (connected && !authenticated) {
-            return false;
-        } else {
-            return true;
-        }
+        return !connected || authenticated;
     }
 
     /**
@@ -300,11 +297,11 @@ public class LdapAuthInfo {
         return mType;
     }
 
-    public IPasswordStore getPasswordStore() {
+    public PasswordStore getPasswordStore() {
         return passwordStore;
     }
 
-    public void setPasswordStore(IPasswordStore passwordStore) {
+    public void setPasswordStore(PasswordStore passwordStore) {
         this.passwordStore = passwordStore;
     }
 

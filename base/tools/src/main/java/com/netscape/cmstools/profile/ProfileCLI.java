@@ -13,9 +13,7 @@ import org.dogtagpki.cli.CLI;
 
 import com.netscape.certsrv.base.PKIException;
 import com.netscape.certsrv.cert.CertEnrollmentRequest;
-import com.netscape.certsrv.client.PKIClient;
 import com.netscape.certsrv.profile.ProfileAttribute;
-import com.netscape.certsrv.profile.ProfileClient;
 import com.netscape.certsrv.profile.ProfileData;
 import com.netscape.certsrv.profile.ProfileDataInfo;
 import com.netscape.certsrv.profile.ProfileInput;
@@ -28,7 +26,6 @@ public class ProfileCLI extends CLI {
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(ProfileCLI.class);
 
     public CACLI caCLI;
-    public ProfileClient profileClient;
 
     public ProfileCLI(CACLI caCLI) {
         super("profile", "Profile management commands", caCLI);
@@ -55,22 +52,6 @@ public class ProfileCLI extends CLI {
         return "pki-ca-profile";
     }
 
-    public ProfileClient getProfileClient() throws Exception {
-
-        if (profileClient != null) return profileClient;
-
-        PKIClient client = getClient();
-
-        // determine the subsystem
-        String subsystem = client.getSubsystem();
-        if (subsystem == null) subsystem = "ca";
-
-        // create new profile client
-        profileClient = new ProfileClient(client, subsystem);
-
-        return profileClient;
-    }
-
     public static void printProfileDataInfo(ProfileDataInfo info) {
         System.out.println("  Profile ID: " + info.getProfileId());
         logger.info("URL: " + info.getProfileURL());
@@ -87,8 +68,8 @@ public class ProfileCLI extends CLI {
 
         for (ProfileInput input: data.getInputs()) {
             System.out.println();
-            System.out.println("  Name: " + input.getName());
-            System.out.println("  Class: " + input.getClassId());
+            System.out.println("  Input Name: " + input.getName());
+            System.out.println("  Input Class: " + input.getClassId());
             for (ProfileAttribute attr : input.getAttributes()) {
                 System.out.println();
                 System.out.println("    Attribute Name: " + attr.getName());
@@ -101,8 +82,8 @@ public class ProfileCLI extends CLI {
 
         for (ProfileOutput output: data.getOutputs()) {
             System.out.println();
-            System.out.println("  Name: " + output.getName());
-            System.out.println("  Class: " + output.getClassId());
+            System.out.println("  Output Name: " + output.getName());
+            System.out.println("  Output Class: " + output.getClassId());
             for (ProfileAttribute attr: output.getAttrs()) {
                 System.out.println();
                 System.out.println("    Attribute Name: " + attr.getName());

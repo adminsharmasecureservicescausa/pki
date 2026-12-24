@@ -15,15 +15,13 @@ import com.netscape.cmsutil.crypto.CryptoUtil;
 import com.netscape.cmsutil.util.Keyring;
 import com.netscape.cmsutil.util.NuxwdogUtil;
 
-public class NuxwdogPasswordStore implements IPasswordStore {
+public class NuxwdogPasswordStore extends PasswordStore {
 
     // Note: pwCache is a temporary construct needed because nuxwdog currently
     // does not expose a putPassword() method.  When this is added, pwCache will
     // no longer be needed.
     private Hashtable<String, String> pwCache = null;
     private ArrayList<String> tags = null;
-
-    private String id;
 
     @Override
     public void init(String confFile) throws IOException {
@@ -50,8 +48,9 @@ public class NuxwdogPasswordStore implements IPasswordStore {
      */
     private void populateTokenTags(String confFile) throws IOException {
         Properties props = new Properties();
-        InputStream in = new FileInputStream(confFile);
-        props.load(in);
+        try (InputStream in = new FileInputStream(confFile)) {
+            props.load(in);
+        }
 
         tags.add(CryptoUtil.INTERNAL_TOKEN_NAME);
 
@@ -107,10 +106,4 @@ public class NuxwdogPasswordStore implements IPasswordStore {
     public void commit() throws IOException, ClassCastException, NullPointerException {
         // Nothing required here
     }
-
-    @Override
-    public void setId(String id) {
-        this.id = id;
-    }
-
 }

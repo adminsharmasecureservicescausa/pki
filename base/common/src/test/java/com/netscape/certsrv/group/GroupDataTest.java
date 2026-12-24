@@ -1,18 +1,22 @@
 package com.netscape.certsrv.group;
 
-import static org.junit.Assert.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.netscape.certsrv.util.JSONSerializer;
 
 public class GroupDataTest {
 
+    public static Logger logger = LoggerFactory.getLogger(GroupDataTest.class);
+
     private static GroupData before = new GroupData();
 
-    @Before
-    public void setUpBefore() {
+    @BeforeAll
+    public static void setUpBefore() {
         before.setDescription("Test GroupData");
         before.setID("foo");
         before.setGroupID("bar");
@@ -22,10 +26,10 @@ public class GroupDataTest {
     public void testJSON() throws Exception {
         // Act
         String json = before.toJSON();
-        System.out.println("JSON (before): " + json);
+        logger.debug("JSON (before): " + json);
 
         GroupData afterJSON = JSONSerializer.fromJSON(json, GroupData.class);
-        System.out.println("JSON (after): " + afterJSON.toJSON());
+        logger.debug("JSON (after): " + afterJSON.toJSON());
 
         // Assert
         assertEquals(before, afterJSON);

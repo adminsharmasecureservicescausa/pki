@@ -25,7 +25,6 @@ import random
 import string
 
 import pki.server
-import pki.server.instance
 import pki.util
 
 # PKI Deployment Imports
@@ -40,16 +39,11 @@ class PkiScriptlet(pkiscriptlet.AbstractBasePkiScriptlet):
 
     def spawn(self, deployer):
 
-        external = deployer.configuration_file.external
-        standalone = deployer.configuration_file.standalone
-        subordinate = deployer.configuration_file.subordinate
-        clone = deployer.configuration_file.clone
-
         if config.str2bool(deployer.mdict['pki_skip_installation']):
             logger.info('Skipping subsystem creation')
             return
 
-        logger.info('Creating %s subsystem', deployer.mdict['pki_subsystem'])
+        logger.info('Creating %s subsystem', deployer.subsystem_type)
 
         # If pki_one_time_pin is not specified, generate a new one
         if 'pki_one_time_pin' not in deployer.mdict:
@@ -59,274 +53,281 @@ class PkiScriptlet(pkiscriptlet.AbstractBasePkiScriptlet):
 
         instance = self.instance
 
-        subsystem_name = deployer.mdict['pki_subsystem'].lower()
+        subsystem_name = deployer.subsystem_type.lower()
         subsystem = pki.server.subsystem.PKISubsystemFactory.create(instance, subsystem_name)
+        instance.add_subsystem(subsystem)
 
-        subsystem.create(force=True)
-        subsystem.create_conf(force=True)
-        subsystem.create_logs(force=True)
+        subsystem.create(exist_ok=True)
+        subsystem.create_conf(exist_ok=True)
+        subsystem.create_logs(exist_ok=True)
 
-        # Copy /usr/share/pki/server/etc/default.cfg
-        # to /etc/sysconfig/pki/tomcat/<instance>/<subsystem>/default.cfg
-        deployer.file.copy(
-            deployer.mdict['pki_default_deployment_cfg'],
-            deployer.mdict['pki_default_deployment_cfg_replica'])
+        # Link /var/lib/pki/<instance>/<subsystem>/alias
+        # to /var/lib/pki/<instance>/alias
 
-        # Create /etc/sysconfig/pki/tomcat/<instance>/<subsystem>/deployment.cfg
-        deployer.file.create(deployer.mdict['pki_user_deployment_cfg_replica'])
+        nssdb_link = os.path.join(subsystem.base_dir, 'alias')
 
-        with open(deployer.mdict['pki_user_deployment_cfg_replica'], 'w', encoding='utf-8') as f:
-            deployer.user_config.write(f)
+        instance.symlink(
+            instance.nssdb_link,
+            nssdb_link,
+            exist_ok=True)
 
-        # Copy /usr/share/pki/<subsystem>/conf/CS.cfg
-        # to /etc/pki/<instance>/<subsystem>/CS.cfg
-        instance.copyfile(
-            deployer.mdict['pki_source_cs_cfg'],
-            deployer.mdict['pki_target_cs_cfg'],
-            slots=deployer.slots,
-            params=deployer.mdict)
+        if config.str2bool(deployer.mdict['pki_registry_enable']):
+            subsystem.create_registry(exist_ok=True)
 
-        # Copy /usr/share/pki/<subsystem>/conf/registry.cfg
-        # to /etc/pki/<instance>/<subsystem>/registry.cfg
-        instance.copy(
-            deployer.mdict['pki_source_registry_cfg'],
-            deployer.mdict['pki_target_registry_cfg'])
+        deployer.create_cs_cfg(subsystem)
 
-        if deployer.mdict['pki_subsystem'] == "CA":
+        if deployer.subsystem_type == "CA":
 
             # Copy /usr/share/pki/ca/emails
-            # to /etc/pki/<instance>/ca/emails
+            # to /var/lib/pki/<instance>/conf/ca/emails
+
+            pki_source_emails = os.path.join(
+                pki.server.PKIServer.SHARE_DIR,
+                subsystem_name,
+                'emails')
+
+            pki_dest_emails = os.path.join(subsystem.conf_dir, 'emails')
+
             instance.copy(
-                deployer.mdict['pki_source_emails'],
-                deployer.mdict['pki_subsystem_emails_path'])
+                pki_source_emails,
+                pki_dest_emails,
+                exist_ok=True)
 
             # Link /var/lib/pki/<instance>/ca/emails
-            # to /etc/pki/<instance>/ca/emails
+            # to /var/lib/pki/<instance>/conf/ca/emails
+
             emails_path = os.path.join(instance.conf_dir, 'ca', 'emails')
             emails_link = os.path.join(instance.base_dir, 'ca', 'emails')
-            instance.symlink(emails_path, emails_link)
+            instance.symlink(emails_path, emails_link, exist_ok=True)
 
             # Copy /usr/share/pki/ca/profiles
-            # to /etc/pki/<instance>/ca/profiles
+            # to /var/lib/pki/<instance>/conf/ca/profiles
+
+            pki_source_profiles = os.path.join(
+                pki.server.PKIServer.SHARE_DIR,
+                subsystem_name,
+                'profiles')
+
+            pki_dest_profiles = os.path.join(subsystem.conf_dir, 'profiles')
+
             instance.copy(
-                deployer.mdict['pki_source_profiles'],
-                deployer.mdict['pki_subsystem_profiles_path'])
+                pki_source_profiles,
+                pki_dest_profiles,
+                exist_ok=True)
 
             # Link /var/lib/pki/<instance>/ca/profiles
-            # to /etc/pki/<instance>/ca/profiles
+            # to /var/lib/pki/<instance>/conf/ca/profiles
+
             profiles_path = os.path.join(instance.conf_dir, 'ca', 'profiles')
             profiles_link = os.path.join(instance.base_dir, 'ca', 'profiles')
-            instance.symlink(profiles_path, profiles_link)
+            instance.symlink(profiles_path, profiles_link, exist_ok=True)
 
             # Copy /usr/share/pki/<subsystem>/conf/flatfile.txt
-            # to /etc/pki/<instance>/<subsystem>/flatfile.txt
+            # to /var/lib/pki/<instance>/conf/<subsystem>/flatfile.txt
+
+            pki_source_flatfile_txt = os.path.join(
+                pki.server.PKIServer.SHARE_DIR,
+                subsystem_name,
+                'conf',
+                'flatfile.txt')
+
+            pki_target_flatfile_txt = os.path.join(
+                subsystem.conf_dir,
+                'flatfile.txt')
+
             instance.copy(
-                deployer.mdict['pki_source_flatfile_txt'],
-                deployer.mdict['pki_target_flatfile_txt'])
+                pki_source_flatfile_txt,
+                pki_target_flatfile_txt,
+                exist_ok=True)
 
             # Copy /usr/share/pki/<subsystem>/conf/<type>AdminCert.profile
-            # to /etc/pki/<instance>/<subsystem>/adminCert.profile
+            # to /var/lib/pki/<instance>/conf/<subsystem>/adminCert.profile
+
+            admin_key_type = deployer.mdict['pki_admin_key_type']
+
+            pki_source_admincert_profile = os.path.join(
+                pki.server.PKIServer.SHARE_DIR,
+                subsystem_name,
+                'conf',
+                admin_key_type + 'AdminCert.profile')
+
+            pki_target_admincert_profile = os.path.join(
+                subsystem.conf_dir,
+                'adminCert.profile')
+
             instance.copy(
-                deployer.mdict['pki_source_admincert_profile'],
-                deployer.mdict['pki_target_admincert_profile'])
+                pki_source_admincert_profile,
+                pki_target_admincert_profile,
+                exist_ok=True)
 
             # Copy /usr/share/pki/<subsystem>/conf/caAuditSigningCert.profile
-            # to /etc/pki/<instance>/<subsystem>/caAuditSigningCert.profile
+            # to /var/lib/pki/<instance>/conf/<subsystem>/caAuditSigningCert.profile
+
+            pki_source_caauditsigningcert_profile = os.path.join(
+                pki.server.PKIServer.SHARE_DIR,
+                subsystem_name,
+                'conf',
+                'caAuditSigningCert.profile')
+
+            pki_target_caauditsigningcert_profile = os.path.join(
+                subsystem.conf_dir,
+                'caAuditSigningCert.profile')
+
             instance.copy(
-                deployer.mdict['pki_source_caauditsigningcert_profile'],
-                deployer.mdict['pki_target_caauditsigningcert_profile'])
+                pki_source_caauditsigningcert_profile,
+                pki_target_caauditsigningcert_profile,
+                exist_ok=True)
 
             # Copy /usr/share/pki/<subsystem>/conf/caCert.profile
-            # to /etc/pki/<instance>/<subsystem>/caCert.profile
+            # to /var/lib/pki/<instance>/conf/<subsystem>/caCert.profile
+
+            pki_source_cacert_profile = os.path.join(
+                pki.server.PKIServer.SHARE_DIR,
+                subsystem_name,
+                'conf',
+                'caCert.profile')
+
+            pki_target_cacert_profile = os.path.join(
+                subsystem.conf_dir,
+                'caCert.profile')
+
             instance.copy(
-                deployer.mdict['pki_source_cacert_profile'],
-                deployer.mdict['pki_target_cacert_profile'])
+                pki_source_cacert_profile,
+                pki_target_cacert_profile,
+                exist_ok=True)
 
             # Copy /usr/share/pki/<subsystem>/conf/caOCSPCert.profile
-            # to /etc/pki/<instance>/<subsystem>/caOCSPCert.profile
+            # to /var/lib/pki/<instance>/conf/<subsystem>/caOCSPCert.profile
+
+            pki_source_caocspcert_profile = os.path.join(
+                pki.server.PKIServer.SHARE_DIR,
+                subsystem_name,
+                'conf',
+                'caOCSPCert.profile')
+
+            pki_target_caocspcert_profile = os.path.join(
+                subsystem.conf_dir,
+                'caOCSPCert.profile')
+
             instance.copy(
-                deployer.mdict['pki_source_caocspcert_profile'],
-                deployer.mdict['pki_target_caocspcert_profile'])
+                pki_source_caocspcert_profile,
+                pki_target_caocspcert_profile,
+                exist_ok=True)
 
             # Copy /usr/share/pki/<subsystem>/conf/<type>ServerCert.profile
-            # to /etc/pki/<instance>/<subsystem>/serverCert.profile
+            # to /var/lib/pki/<instance>/conf/<subsystem>/serverCert.profile
+
+            sslserver_key_type = deployer.mdict['pki_sslserver_key_type']
+
+            pki_source_servercert_profile = os.path.join(
+                pki.server.PKIServer.SHARE_DIR,
+                subsystem_name,
+                'conf',
+                sslserver_key_type + 'ServerCert.profile')
+
+            pki_target_servercert_profile = os.path.join(
+                subsystem.conf_dir,
+                'serverCert.profile')
+
             instance.copy(
-                deployer.mdict['pki_source_servercert_profile'],
-                deployer.mdict['pki_target_servercert_profile'])
+                pki_source_servercert_profile,
+                pki_target_servercert_profile,
+                exist_ok=True)
 
             # Copy /usr/share/pki/<subsystem>/conf/<type>SubsystemCert.profile
-            # to /etc/pki/<instance>/<subsystem>/subsystemCert.profile
+            # to /var/lib/pki/<instance>/conf/<subsystem>/subsystemCert.profile
+
+            subsystem_key_type = deployer.mdict['pki_subsystem_key_type']
+
+            pki_source_subsystemcert_profile = os.path.join(
+                pki.server.PKIServer.SHARE_DIR,
+                subsystem_name,
+                'conf',
+                subsystem_key_type + 'SubsystemCert.profile')
+
+            pki_target_subsystemcert_profile = os.path.join(
+                subsystem.conf_dir,
+                'subsystemCert.profile')
+
             instance.copy(
-                deployer.mdict['pki_source_subsystemcert_profile'],
-                deployer.mdict['pki_target_subsystemcert_profile'])
+                pki_source_subsystemcert_profile,
+                pki_target_subsystemcert_profile,
+                exist_ok=True)
 
             # Copy /usr/share/pki/<subsystem>/conf/proxy.conf
-            # to /etc/pki/<instance>/<subsystem>/proxy.conf
+            # to /var/lib/pki/<instance>/conf/<subsystem>/proxy.conf
+
+            pki_source_proxy_conf = os.path.join(
+                pki.server.PKIServer.SHARE_DIR,
+                subsystem_name,
+                'conf',
+                'proxy.conf')
+
+            pki_target_proxy_conf = os.path.join(
+                subsystem.conf_dir,
+                'proxy.conf')
+
             instance.copyfile(
-                deployer.mdict['pki_source_proxy_conf'],
-                deployer.mdict['pki_target_proxy_conf'],
-                slots=deployer.slots,
-                params=deployer.mdict)
+                pki_source_proxy_conf,
+                pki_target_proxy_conf,
+                params=deployer.mdict,
+                exist_ok=True)
 
-        elif deployer.mdict['pki_subsystem'] == "TPS":
-
-            # Copy /usr/share/pki/<subsystem>/conf/registry.cfg
-            # to /etc/pki/<instance>/<subsystem>/registry.cfg
-            instance.copy(
-                deployer.mdict['pki_source_registry_cfg'],
-                deployer.mdict['pki_target_registry_cfg'])
+        elif deployer.subsystem_type == "TPS":
 
             # Copy /usr/share/pki/<subsystem>/conf/phoneHome.xml
-            # to /etc/pki/<instance>/<subsystem>/phoneHome.xml
+            # to /var/lib/pki/<instance>/conf/<subsystem>/phoneHome.xml
+
+            pki_target_phone_home_xml = os.path.join(
+                subsystem.conf_dir,
+                'phoneHome.xml')
+
             instance.copyfile(
                 deployer.mdict['pki_source_phone_home_xml'],
-                deployer.mdict['pki_target_phone_home_xml'],
-                slots=deployer.slots,
-                params=deployer.mdict)
+                pki_target_phone_home_xml,
+                params=deployer.mdict,
+                exist_ok=True)
 
-        # Link /var/lib/pki/<instance>/<subsystem>/conf
-        # to /etc/pki/<instance>/<subsystem>
-        instance.symlink(
-            deployer.mdict['pki_subsystem_configuration_path'],
-            deployer.mdict['pki_subsystem_conf_link'])
-
-        # Link /var/lib/pki/<instance>/<subsystem>/logs
-        # to /var/log/pki/<instance>/<subsystem>
-        instance.symlink(
-            deployer.mdict['pki_subsystem_log_path'],
-            deployer.mdict['pki_subsystem_logs_link'])
-
-        # Link /var/lib/pki/<instance>/<subsystem>/registry
-        # to /etc/sysconfig/pki/tomcat/<instance>
-        instance.symlink(
-            deployer.mdict['pki_instance_registry_path'],
-            deployer.mdict['pki_subsystem_registry_link'])
+        elif deployer.subsystem_type == "EST":
+            subsystem.add_est_config(exist_ok=True, force=True)
+            deployer.configure_est_backend(subsystem)
+            deployer.configure_est_authorizer(subsystem)
+            deployer.configure_est_realm(subsystem)
 
         instance.load()
 
         subsystem = instance.get_subsystem(subsystem_name)
 
-        subsystem.config['preop.subsystem.name'] = deployer.mdict['pki_subsystem_name']
+        deployer.init_subsystem(subsystem)
 
-        certs = subsystem.find_system_certs()
-        for cert in certs:
+        if config.str2bool(deployer.mdict['pki_use_pss_rsa_signing_algorithm']):
+            deployer.update_rsa_pss_algorithms(subsystem)
 
-            # get CS.cfg tag and pkispawn tag
-            config_tag = cert['id']
-            deploy_tag = config_tag
-
-            if config_tag == 'signing':  # for CA and OCSP
-                deploy_tag = subsystem.name + '_signing'
-
-            key_type = deployer.mdict['pki_%s_key_type' % deploy_tag].upper()
-
-            if key_type == 'ECC':
-                key_type = 'EC'
-
-            if key_type not in ['RSA', 'EC']:
-                raise Exception('Unsupported key type: %s' % key_type)
-
-            subsystem.config['preop.cert.%s.keytype' % config_tag] = key_type
-
-        # configure SSL server cert
-        if subsystem.type == 'CA' and clone or subsystem.type != 'CA':
-
-            subsystem.config['preop.cert.sslserver.type'] = 'remote'
-            key_type = subsystem.config['preop.cert.sslserver.keytype']
-
-            if key_type == 'RSA':
-                subsystem.config['preop.cert.sslserver.profile'] = 'caInternalAuthServerCert'
-
-            elif key_type == 'EC':
-                subsystem.config['preop.cert.sslserver.profile'] = 'caECInternalAuthServerCert'
-
-        # configure subsystem cert
-        if deployer.mdict['pki_security_domain_type'] == 'new':
-
-            subsystem.config['preop.cert.subsystem.type'] = 'local'
-            subsystem.config['preop.cert.subsystem.profile'] = 'subsystemCert.profile'
-
-        else:  # deployer.mdict['pki_security_domain_type'] == 'existing':
-
-            subsystem.config['preop.cert.subsystem.type'] = 'remote'
-            key_type = subsystem.config['preop.cert.subsystem.keytype']
-
-            if key_type == 'RSA':
-                subsystem.config['preop.cert.subsystem.profile'] = 'caInternalAuthSubsystemCert'
-
-            elif key_type == 'EC':
-                subsystem.config['preop.cert.subsystem.profile'] = 'caECInternalAuthSubsystemCert'
-
-        if external or standalone:
-
-            # This is needed by IPA to detect step 1 completion.
-            # See is_step_one_done() in ipaserver/install/cainstance.py.
-
-            subsystem.config['preop.ca.type'] = 'otherca'
-
-        elif subsystem.type != 'CA' or subordinate:
-
-            subsystem.config['preop.ca.type'] = 'sdca'
-
-        # configure cloning
-        if config.str2bool(deployer.mdict['pki_clone']):
-            subsystem.config['subsystem.select'] = 'Clone'
-        else:
-            subsystem.config['subsystem.select'] = 'New'
-
-        # configure CA
-        if subsystem.type == 'CA':
-
-            if external or subordinate:
-                subsystem.config['hierarchy.select'] = 'Subordinate'
-            else:
-                subsystem.config['hierarchy.select'] = 'Root'
-
-            if subordinate:
-                subsystem.config['preop.cert.signing.type'] = 'remote'
-                subsystem.config['preop.cert.signing.profile'] = 'caInstallCACert'
-
-        # configure OCSP
-        if subsystem.type == 'OCSP':
-            if clone:
-                subsystem.config['ocsp.store.defStore.refreshInSec'] = '14400'
-
-        # configure TPS
-        if subsystem.type == 'TPS':
-            subsystem.config['auths.instance.ldap1.ldap.basedn'] = \
-                deployer.mdict['pki_authdb_basedn']
-            subsystem.config['auths.instance.ldap1.ldap.ldapconn.host'] = \
-                deployer.mdict['pki_authdb_hostname']
-            subsystem.config['auths.instance.ldap1.ldap.ldapconn.port'] = \
-                deployer.mdict['pki_authdb_port']
-            subsystem.config['auths.instance.ldap1.ldap.ldapconn.secureConn'] = \
-                deployer.mdict['pki_authdb_secure_conn']
+        deployer.init_system_cert_params(subsystem)
 
         subsystem.save()
 
     def destroy(self, deployer):
 
-        logger.info('Removing %s subsystem', deployer.mdict['pki_subsystem'])
-
         instance = self.instance
+        subsystem_name = deployer.subsystem_type.lower()
 
-        subsystem = instance.get_subsystem(deployer.mdict['pki_subsystem'].lower())
+        logger.info('Undeploying /%s web application', subsystem_name)
 
-        if deployer.mdict['pki_subsystem'] == "CA":
+        subsystem = instance.get_subsystem(subsystem_name)
+        subsystem.disable(force=deployer.force)
 
-            logger.info('Removing %s', deployer.mdict['pki_subsystem_emails_path'])
-            pki.util.rmtree(
-                path=deployer.mdict['pki_subsystem_emails_path'],
-                force=deployer.force)
+        logger.info('Removing %s subsystem', deployer.subsystem_type)
 
-            logger.info('Removing %s', deployer.mdict['pki_subsystem_profiles_path'])
-            pki.util.rmtree(
-                path=deployer.mdict['pki_subsystem_profiles_path'],
-                force=deployer.force)
+        instance.remove_subsystem(subsystem_name)
+
+        if config.str2bool(deployer.mdict['pki_registry_enable']):
+            subsystem.remove_registry(force=deployer.force)
 
         if deployer.remove_logs:
             subsystem.remove_logs(force=deployer.force)
 
-        subsystem.remove_conf(force=deployer.force)
+        if deployer.remove_conf:
+            subsystem.remove_conf(force=deployer.force)
 
         subsystem.remove(force=deployer.force)

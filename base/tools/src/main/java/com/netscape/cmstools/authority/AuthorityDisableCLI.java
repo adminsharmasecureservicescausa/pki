@@ -1,13 +1,15 @@
 package com.netscape.cmstools.authority;
 
 import org.apache.commons.cli.CommandLine;
-import org.dogtagpki.cli.CommandCLI;
 
 import com.netscape.certsrv.authority.AuthorityClient;
 import com.netscape.certsrv.authority.AuthorityData;
+import com.netscape.certsrv.client.PKIClient;
+import com.netscape.certsrv.client.SubsystemClient;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
-public class AuthorityDisableCLI extends CommandCLI {
+public class AuthorityDisableCLI extends SubsystemCommandCLI {
 
     public AuthorityCLI authorityCLI;
 
@@ -36,7 +38,9 @@ public class AuthorityDisableCLI extends CommandCLI {
         AuthorityData data = new AuthorityData(
             null, null, cmdArgs[0], null, null, null, false, null, null);
 
-        AuthorityClient authorityClient = authorityCLI.getAuthorityClient();
+        PKIClient client = getPKIClient();
+        SubsystemClient subsystemClient = getSubsystemClient(client);
+        AuthorityClient authorityClient = new AuthorityClient(subsystemClient);
         data = authorityClient.modifyCA(data);
         AuthorityCLI.printAuthorityData(data);
     }

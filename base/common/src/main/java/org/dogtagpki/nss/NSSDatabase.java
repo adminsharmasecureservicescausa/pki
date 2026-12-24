@@ -20,6 +20,7 @@ package org.dogtagpki.nss;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileWriter;
 import java.io.InputStream;
@@ -39,8 +40,10 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.KeyPair;
 import java.security.SecureRandom;
+import java.security.SignatureException;
 import java.security.cert.X509Certificate;
 import java.security.spec.ECParameterSpec;
+import java.security.spec.NamedParameterSpec;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Calendar;
@@ -53,19 +56,25 @@ import java.util.Vector;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.StringUtils;
-import org.dogtag.util.cert.CertUtil;
-import org.dogtagpki.cli.CLIException;
+import org.dogtagpki.util.cert.CRMFUtil;
 import org.mozilla.jss.CryptoManager;
+import org.mozilla.jss.asn1.SEQUENCE;
 import org.mozilla.jss.crypto.CryptoStore;
 import org.mozilla.jss.crypto.CryptoToken;
+import org.mozilla.jss.crypto.KeyGenAlgorithm;
+import org.mozilla.jss.crypto.KeyPairAlgorithm;
 import org.mozilla.jss.crypto.KeyPairGeneratorSpi.Usage;
+import org.mozilla.jss.crypto.KeyWrapAlgorithm;
+import org.mozilla.jss.crypto.ObjectNotFoundException;
 import org.mozilla.jss.crypto.PrivateKey;
+import org.mozilla.jss.crypto.Signature;
+import org.mozilla.jss.crypto.SignatureAlgorithm;
+import org.mozilla.jss.crypto.SymmetricKey;
 import org.mozilla.jss.netscape.security.extensions.AccessDescription;
 import org.mozilla.jss.netscape.security.extensions.AuthInfoAccessExtension;
 import org.mozilla.jss.netscape.security.extensions.ExtendedKeyUsageExtension;
 import org.mozilla.jss.netscape.security.extensions.OCSPNoCheckExtension;
 import org.mozilla.jss.netscape.security.pkcs.PKCS10;
-import org.mozilla.jss.netscape.security.util.Cert;
 import org.mozilla.jss.netscape.security.util.DerOutputStream;
 import org.mozilla.jss.netscape.security.util.DerValue;
 import org.mozilla.jss.netscape.security.util.ObjectIdentifier;
@@ -73,6 +82,7 @@ import org.mozilla.jss.netscape.security.util.Utils;
 import org.mozilla.jss.netscape.security.x509.AuthorityKeyIdentifierExtension;
 import org.mozilla.jss.netscape.security.x509.BasicConstraintsExtension;
 import org.mozilla.jss.netscape.security.x509.CPSuri;
+import org.mozilla.jss.netscape.security.x509.CertificateChain;
 import org.mozilla.jss.netscape.security.x509.CertificateExtensions;
 import org.mozilla.jss.netscape.security.x509.CertificateIssuerName;
 import org.mozilla.jss.netscape.security.x509.CertificatePoliciesExtension;
@@ -88,16 +98,19 @@ import org.mozilla.jss.netscape.security.x509.PolicyQualifierInfo;
 import org.mozilla.jss.netscape.security.x509.PolicyQualifiers;
 import org.mozilla.jss.netscape.security.x509.SubjectKeyIdentifierExtension;
 import org.mozilla.jss.netscape.security.x509.X500Name;
-import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 import org.mozilla.jss.netscape.security.x509.X509CertInfo;
 import org.mozilla.jss.netscape.security.x509.X509Key;
+import org.mozilla.jss.pkcs11.KeyType;
 import org.mozilla.jss.pkcs11.PK11ECPrivateKey;
 import org.mozilla.jss.pkcs11.PK11PrivKey;
 import org.mozilla.jss.pkcs11.PK11PubKey;
 import org.mozilla.jss.pkcs11.PK11RSAPrivateKey;
+import org.mozilla.jss.pkix.crmf.CertRequest;
+import org.mozilla.jss.pkix.crmf.ProofOfPossession;
+import org.mozilla.jss.pkix.primitive.Name;
 
 import com.netscape.cmsutil.crypto.CryptoUtil;
-import com.netscape.cmsutil.password.IPasswordStore;
+import com.netscape.cmsutil.password.PasswordStore;
 
 /**
  * @author Endi S. Dewata
@@ -113,7 +126,7 @@ public class NSSDatabase {
             PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"));
 
     Path path;
-    IPasswordStore passwordStore;
+    PasswordStore passwordStore;
 
     public NSSDatabase() {
     }
@@ -146,11 +159,11 @@ public class NSSDatabase {
         path = directory.toPath();
     }
 
-    public IPasswordStore getPasswordStore() {
+    public PasswordStore getPasswordStore() {
         return passwordStore;
     }
 
-    public void setPasswordStore(IPasswordStore passwordStore) {
+    public void setPasswordStore(PasswordStore passwordStore) {
         this.passwordStore = passwordStore;
     }
 
@@ -297,15 +310,58 @@ public class NSSDatabase {
         }
     }
 
+    public org.mozilla.jss.crypto.X509Certificate getCertificate(String nickname) throws Exception {
+
+        CryptoManager manager = CryptoManager.getInstance();
+
+        try {
+            return manager.findCertByNickname(nickname);
+        } catch (ObjectNotFoundException e) {
+            return null;
+        }
+    }
+
     public org.mozilla.jss.crypto.X509Certificate addCertificate(
             X509Certificate cert,
             String trustFlags) throws Exception {
 
-        byte[] bytes = cert.getEncoded();
-        CryptoManager manager = CryptoManager.getInstance();
-        org.mozilla.jss.crypto.X509Certificate jssCert = manager.importCACertPackage(bytes);
+        return addCertificate(null, null, cert, trustFlags);
+    }
 
-        if (trustFlags != null) CryptoUtil.setTrustFlags(jssCert, trustFlags);
+    public org.mozilla.jss.crypto.X509Certificate addCertificate(
+            String nickname,
+            X509Certificate cert,
+            String trustFlags) throws Exception {
+
+        return addCertificate(null, nickname, cert, trustFlags);
+    }
+
+    public org.mozilla.jss.crypto.X509Certificate addCertificate(
+            String tokenName,
+            String nickname,
+            X509Certificate cert,
+            String trustFlags) throws Exception {
+
+        tokenName = tokenName == null ? CryptoUtil.INTERNAL_TOKEN_NAME : tokenName;
+
+        CryptoToken token = CryptoUtil.getKeyStorageToken(tokenName);
+        CryptoStore store = token.getCryptoStore();
+
+        byte[] bytes = cert.getEncoded();
+        org.mozilla.jss.crypto.X509Certificate jssCert;
+
+        if (nickname == null) {
+            logger.info("NSSDatabase: Importing cert into " + tokenName + " with default nickname");
+            CryptoManager manager = CryptoManager.getInstance();
+            jssCert = manager.importCACertPackage(bytes);
+            logger.debug("NSSDatabase: - nickname: " + jssCert.getNickname());
+
+        } else {
+            logger.info("NSSDatabase: Importing cert into " + tokenName + " as " + nickname);
+            jssCert = store.importCert(bytes, nickname);
+        }
+
+        if (trustFlags != null) jssCert.setTrustFlags(trustFlags);
 
         return jssCert;
     }
@@ -314,118 +370,36 @@ public class NSSDatabase {
             String filename,
             String trustFlags) throws Exception {
 
+        return addPEMCertificate(null, null, filename, trustFlags);
+    }
+
+    public org.mozilla.jss.crypto.X509Certificate addPEMCertificate(
+            String nickname,
+            String filename,
+            String trustFlags) throws Exception {
+
+        return addPEMCertificate(null, nickname, filename, trustFlags);
+    }
+
+    public org.mozilla.jss.crypto.X509Certificate addPEMCertificate(
+            String tokenName,
+            String nickname,
+            String filename,
+            String trustFlags) throws Exception {
+
         String pemCert = new String(Files.readAllBytes(Paths.get(filename)));
-        byte[] bytes = Cert.parseCertificate(pemCert);
-        X509CertImpl cert = new X509CertImpl(bytes);
+        CertificateChain chain = CertificateChain.fromPEMString(pemCert);
+        List<X509Certificate> certs = chain.getCertificates();
 
-        return addCertificate(cert, trustFlags);
-    }
-
-    public void addCertificate(
-            String nickname,
-            X509Certificate cert,
-            String trustFlags) throws Exception {
-
-        addCertificate(null, nickname, cert, trustFlags);
-    }
-
-    public void addCertificate(
-            String tokenName,
-            String nickname,
-            X509Certificate cert,
-            String trustFlags) throws Exception {
-
-        byte[] bytes = CertUtil.toPEM(cert).getBytes();
-        Path certPath = null;
-
-        try {
-            certPath = Files.createTempFile("nss-cert-", ".crt", FILE_PERMISSIONS);
-            Files.write(certPath, bytes);
-
-            addPEMCertificate(tokenName, nickname, certPath.toString(), trustFlags);
-
-        } finally {
-            if (certPath != null) Files.delete(certPath);
+        // import intermediate certs without nickname and trust flags
+        for (int i = 0; i < certs.size() - 1; i++) {
+            X509Certificate cert = certs.get(i);
+            addCertificate(tokenName, null, cert, null);
         }
-    }
 
-    public void addPEMCertificate(
-            String nickname,
-            String filename,
-            String trustFlags) throws Exception {
-
-        addPEMCertificate(
-                null,
-                nickname,
-                filename,
-                trustFlags);
-    }
-
-    public void addPEMCertificate(
-            String tokenName,
-            String nickname,
-            String filename,
-            String trustFlags) throws Exception {
-
-        Path passwordPath = null;
-        if (trustFlags == null) trustFlags = ",,";
-
-        try {
-            List<String> cmd = new ArrayList<>();
-            cmd.add("certutil");
-            cmd.add("-A");
-            cmd.add("-d");
-            cmd.add(path.toString());
-
-            if (tokenName != null) {
-                cmd.add("-h");
-                cmd.add(tokenName);
-            }
-
-            if (passwordStore != null) {
-
-                String tag = tokenName == null ? "internal" : "hardware-" + tokenName;
-                String password = passwordStore.getPassword(tag, 0);
-
-                if (password != null) {
-                    passwordPath = Files.createTempFile("nss-password-", ".txt", FILE_PERMISSIONS);
-                    logger.debug("NSSDatabase: Storing password into " + passwordPath);
-
-                    Files.write(passwordPath, password.getBytes());
-
-                    cmd.add("-f");
-                    cmd.add(passwordPath.toString());
-                }
-            }
-
-            // accept PEM or PKCS #7 certificate
-            cmd.add("-a");
-
-            cmd.add("-n");
-            cmd.add(nickname);
-
-            cmd.add("-t");
-            cmd.add(trustFlags);
-
-            cmd.add("-i");
-            cmd.add(filename);
-
-            debug(cmd);
-
-            Process p = new ProcessBuilder(cmd).start();
-
-            readStdout(p);
-            readStderr(p);
-
-            int rc = p.waitFor();
-
-            if (rc != 0) {
-                throw new CLIException("Command failed. RC: " + rc, rc);
-            }
-
-        } finally {
-            if (passwordPath != null) Files.delete(passwordPath);
-        }
+        // import leaf cert nickname and trust flags
+        X509Certificate lefCert = certs.getLast();
+        return addCertificate(tokenName, nickname, lefCert, trustFlags);
     }
 
     /**
@@ -940,102 +914,439 @@ public class NSSDatabase {
     public KeyPair createRSAKeyPair(
             CryptoToken token,
             int keySize,
+            Boolean temporary,
+            Boolean sensitive,
+            Boolean extractable,
             Usage[] usages,
             Usage[] usagesMask) throws Exception {
 
         logger.debug("NSSDatabase: Creating RSA key");
         logger.debug("NSSDatabase: - size: " + keySize);
 
-        return CryptoUtil.generateRSAKeyPair(token, keySize, usages, usagesMask);
+        return CryptoUtil.generateRSAKeyPair(
+                token,
+                keySize,
+                temporary,
+                sensitive,
+                extractable,
+                usages,
+                usagesMask);
     }
 
     public KeyPair createRSAKeyPair(
             CryptoToken token,
-            int keySize) throws Exception {
+            int keySize,
+            boolean keyWrap,
+            Boolean temporary,
+            Boolean sensitive,
+            Boolean extractable) throws Exception {
 
-        return createRSAKeyPair(token, keySize, null, null);
+        logger.debug("NSSDatabase: Creating RSA key");
+        logger.debug("NSSDatabase: - size: " + keySize);
+
+        Usage[] usages = keyWrap ? CryptoUtil.RSA_KEYPAIR_USAGES : null;
+        Usage[] usagesMask = keyWrap ? CryptoUtil.RSA_KEYPAIR_USAGES_MASK : null;
+
+        return CryptoUtil.generateRSAKeyPair(
+                token,
+                keySize,
+                temporary,
+                sensitive,
+                extractable,
+                usages,
+                usagesMask);
+    }
+
+    public KeyPair createRSAKeyPair(
+            CryptoToken token,
+            int keySize,
+            boolean keyWrap) throws Exception {
+
+        logger.debug("NSSDatabase: Creating RSA key");
+        logger.debug("NSSDatabase: - size: " + keySize);
+
+        Usage[] usages = keyWrap ? CryptoUtil.RSA_KEYPAIR_USAGES : null;
+        Usage[] usagesMask = keyWrap ? CryptoUtil.RSA_KEYPAIR_USAGES_MASK : null;
+
+        return CryptoUtil.generateRSAKeyPair(
+                token,
+                keySize,
+                null,
+                null,
+                null,
+                usages,
+                usagesMask);
+    }
+
+    public KeyPair createMLDSAKeyPair(
+            CryptoToken token,
+            int keySize,
+            Boolean temporary,
+            Boolean sensitive,
+            Boolean extractable) throws Exception {
+
+        logger.debug("NSSDatabase: Creating MLDSA key");
+        logger.debug("NSSDatabase: - size: " + keySize);
+
+        return CryptoUtil.generateMLDSAKeyPair(
+                token,
+                keySize,
+                temporary,
+                sensitive,
+                extractable,
+                null,
+                null);
+    }
+
+    public KeyPair createMLDSAKeyPair(
+            CryptoToken token,
+            int keySize,
+            Boolean temporary,
+            Boolean sensitive,
+            Boolean extractable,
+            Usage[] usages,
+            Usage[] usagesMask) throws Exception {
+
+        logger.debug("NSSDatabase: Creating MLDSA key");
+        logger.debug("NSSDatabase: - size: " + keySize);
+
+        return CryptoUtil.generateMLDSAKeyPair(
+                token,
+                keySize,
+                temporary,
+                sensitive,
+                extractable,
+                usages,
+                usagesMask);
+    }
+
+    public KeyPair createMLKEMKeyPair(
+            CryptoToken token,
+            int strength,
+            Boolean temporary,
+            Boolean sensitive,
+            Boolean extractable) throws Exception {
+
+        logger.debug("NSSDatabase: Creating ML-KEM key");
+        logger.debug("NSSDatabase: - strength: " + strength);
+
+        return CryptoUtil.generateMLKEMKeyPair(
+                token,
+                strength,
+                temporary,
+                sensitive,
+                extractable,
+                null,
+                null);
+    }
+
+    public KeyPair createMLKEMKeyPair(
+            CryptoToken token,
+            int strength,
+            Boolean temporary,
+            Boolean sensitive,
+            Boolean extractable,
+            Usage[] usages,
+            Usage[] usagesMask) throws Exception {
+
+        logger.debug("NSSDatabase: Creating ML-KEM key");
+        logger.debug("NSSDatabase: - strength: " + strength);
+
+        return CryptoUtil.generateMLKEMKeyPair(
+                token,
+                strength,
+                temporary,
+                sensitive,
+                extractable,
+                usages,
+                usagesMask);
     }
 
     public KeyPair createECKeyPair(
             CryptoToken token,
             String curveName,
+            Boolean temporary,
+            Boolean sensitive,
+            Boolean extractable,
             Usage[] usages,
             Usage[] usagesMask) throws Exception {
 
         logger.debug("NSSDatabase: Creating EC key");
         logger.debug("NSSDatabase: - curve: " + curveName);
 
-        return CryptoUtil.generateECCKeyPair(token, curveName, usages, usagesMask);
+        return CryptoUtil.generateECCKeyPair(
+                token,
+                curveName,
+                temporary,
+                sensitive,
+                extractable,
+                usages,
+                usagesMask);
     }
 
     public KeyPair createECKeyPair(
             CryptoToken token,
-            String curveName) throws Exception {
+            String curveName,
+            boolean sslECDH) throws Exception {
 
-        return createECKeyPair(token, curveName, null, null);
+        logger.debug("NSSDatabase: Creating EC key");
+        logger.debug("NSSDatabase: - curve: " + curveName);
+
+        Usage[] usages = null;
+        Usage[] usagesMask = sslECDH ? CryptoUtil.ECDH_USAGES_MASK : CryptoUtil.ECDHE_USAGES_MASK;
+
+        return CryptoUtil.generateECCKeyPair(
+                token,
+                curveName,
+                null,
+                null,
+                null,
+                usages,
+                usagesMask);
+    }
+
+    public KeyPair createECKeyPair(
+            CryptoToken token,
+            String curveName,
+            boolean sslECDH,
+            Boolean temporary,
+            Boolean sensitive,
+            Boolean extractable) throws Exception {
+
+        logger.debug("NSSDatabase: Creating EC key");
+        logger.debug("NSSDatabase: - curve: " + curveName);
+
+        // ECDH_USAGES_MASK: used with SSL server cert that does ECDH ECDSA;
+        // can only be used with POP_NONE in CRMFPopClient
+
+        // ECDHE_USAGES_MASK: used for other certs including SSL server cert
+        // that does ECDHE ECDSA
+
+        Usage[] usages = null;
+        Usage[] usagesMask = sslECDH ? CryptoUtil.ECDH_USAGES_MASK : CryptoUtil.ECDHE_USAGES_MASK;
+
+        return CryptoUtil.generateECCKeyPair(
+                token,
+                curveName,
+                temporary,
+                sensitive,
+                extractable,
+                usages,
+                usagesMask);
+    }
+
+    public SymmetricKey createSymmetricKey(
+            CryptoToken token,
+            KeyGenAlgorithm algorithm,
+            int keySize,
+            SymmetricKey.Usage[] usages,
+            boolean temporary,
+            Boolean sensitive) throws Exception {
+
+        return CryptoUtil.generateKey(
+                token,
+                algorithm,
+                keySize,
+                usages,
+                temporary,
+                sensitive);
     }
 
     public PKCS10 createPKCS10Request(
             KeyPair keyPair,
             String subject,
-            String algorithm,
+            boolean encodingEnabled,
+            String hash,
             Extensions extensions) throws Exception {
 
         logger.debug("NSSDatabase: Creating PKCS #10 request");
-        logger.debug("NSSDatabase: - subjecct: " + subject);
-        logger.debug("NSSDatabase: - algorithm: " + algorithm);
+        logger.debug("NSSDatabase: - subject: " + subject);
 
-        return CryptoUtil.createCertificationRequest(
+        PK11PrivKey privateKey = (PK11PrivKey) keyPair.getPrivate();
+        String signatureAlgorithm;
+
+        if (privateKey.getKeyType() == KeyType.MLDSA) {
+            // ignore hash for ML-DSA
+            // Accepted signature are ML-DSA-44, ML-DSA-65 and ML-DSA-87
+            signatureAlgorithm = privateKey.getType().toString();
+
+        } else if (privateKey.getKeyType() == KeyType.MLKEM) {
+            // ML-KEM does not support signature
+            signatureAlgorithm = null;
+
+        } else {
+            // Example of signature: SHA256withRSA or SHA256withEC
+            signatureAlgorithm = hash + "with" + privateKey.getType();
+        }
+        /*
+        PublicKey publicKey = keyPair.getPublic();
+        X509Key key = CryptoUtil.createX509Key(publicKey);
+
+        String keyAlgorithm;
+        if (publicKey instanceof RSAPublicKey) {
+            keyAlgorithm = "SHA256withRSA";
+        } else if (CryptoUtil.isECCKey(key)) {
+            keyAlgorithm = "SHA256withEC";
+        } else if (publicKey instanceof DSAPublicKey) {
+            keyAlgorithm = "DSA";
+        } else {
+            throw new NoSuchAlgorithmException("Unsupported algorithm: " + publicKey.getAlgorithm());
+        }
+        */
+
+        logger.debug("NSSDatabase: - signature algorithm: " + signatureAlgorithm);
+
+        return CryptoUtil.createPKCS10Request(
                 subject,
+                encodingEnabled,
                 keyPair,
-                algorithm,
+                signatureAlgorithm,
                 extensions);
     }
 
+    public SEQUENCE createCRMFRequest(
+            CryptoToken token,
+            KeyPair keyPair,
+            Name subject,
+            org.mozilla.jss.crypto.X509Certificate transportCert,
+            SignatureAlgorithm signatureAlgorithm,
+            Boolean withPop,
+            KeyWrapAlgorithm keyWrapAlgorithm,
+            boolean useOAEP,
+            Extensions extensions) throws Exception {
+
+        CertRequest certRequest = CRMFUtil.createCertRequest(
+                token,
+                keyPair,
+                subject,
+                transportCert,
+                keyWrapAlgorithm,
+                useOAEP,
+                extensions);
+
+        ProofOfPossession pop = null;
+        if (withPop != null) { // !POP_NONE
+
+            if (signatureAlgorithm == null) {
+                throw new Exception("Missing signature algorithm");
+            }
+
+            Signature signer = CryptoUtil.createSigner(token, signatureAlgorithm, keyPair);
+
+            if (withPop) { // POP_SUCCESS
+                ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                certRequest.encode(bo);
+                signer.update(bo.toByteArray());
+
+            } else { // POP_FAIL
+                byte[] data = { 0x1, 0x1, 0x1, 0x1, 0x1, 0x1, 0x1, 0x1 };
+                signer.update(data);
+            }
+
+            byte[] signature = signer.sign();
+            pop = CRMFUtil.createPop(signatureAlgorithm, signature);
+        }
+
+        return CRMFUtil.createCRMFRequest(certRequest, pop);
+    }
+
+    public static int validityUnitFromString(String validityUnit) throws Exception {
+
+        if (validityUnit.equalsIgnoreCase("year")) {
+            return Calendar.YEAR;
+
+        } else if (validityUnit.equalsIgnoreCase("month")) {
+            return Calendar.MONTH;
+
+        } else if (validityUnit.equalsIgnoreCase("day")) {
+            return Calendar.DAY_OF_YEAR;
+
+        } else if (validityUnit.equalsIgnoreCase("hour")) {
+            return Calendar.HOUR_OF_DAY;
+
+        } else if (validityUnit.equalsIgnoreCase("minute")) {
+            return Calendar.MINUTE;
+
+        } else {
+            throw new Exception("Invalid validity unit: " + validityUnit);
+        }
+    }
+
+    public static String validityUnitToString(int validityUnit) throws Exception {
+
+        if (validityUnit == Calendar.YEAR) {
+            return "year";
+
+        } else if (validityUnit == Calendar.MONTH) {
+            return "month";
+
+        } else if (validityUnit == Calendar.DAY_OF_YEAR) {
+            return "day";
+
+        } else if (validityUnit == Calendar.HOUR_OF_DAY) {
+            return "hour";
+
+        } else if (validityUnit == Calendar.MINUTE) {
+            return "minute";
+
+        } else {
+            throw new Exception("Invalid validity unit: " + validityUnit);
+        }
+    }
+
     public X509Certificate createCertificate(
+            X509Key x509Key,
+            X500Name subjectName,
             org.mozilla.jss.crypto.X509Certificate issuer,
-            PKCS10 pkcs10,
-            Integer monthsValid,
+            int validityLength,
+            int validityUnit,
             String hash,
             Extensions extensions) throws Exception {
 
         return createCertificate(
+                x509Key,
+                subjectName,
                 issuer,
-                pkcs10,
                 null, // serial number
-                monthsValid,
+                validityLength,
+                validityUnit,
                 hash,
                 extensions);
     }
 
     public X509Certificate createCertificate(
+            X509Key x509Key,
+            X500Name subjectName,
             org.mozilla.jss.crypto.X509Certificate issuer,
-            PKCS10 pkcs10,
             String serialNumber,
-            Integer monthsValid,
+            int validityLength,
+            int validityUnit,
             String hash,
             Extensions extensions) throws Exception {
 
         return createCertificate(
                 null, // token name
+                x509Key,
+                subjectName,
                 issuer,
-                pkcs10,
                 serialNumber,
-                monthsValid,
+                validityLength,
+                validityUnit,
                 hash,
                 extensions);
     }
 
     public X509Certificate createCertificate(
             String tokenName,
+            X509Key subjectKey,
+            X500Name subjectName,
             org.mozilla.jss.crypto.X509Certificate issuer,
-            PKCS10 pkcs10,
             String serialNumber,
-            Integer monthsValid,
+            int validityLength,
+            int validityUnit,
             String hash,
             Extensions extensions) throws Exception {
 
-        X500Name subjectName = pkcs10.getSubjectName();
         logger.debug("NSSDatabase: Issuing cert for " + subjectName);
 
         if (tokenName != null) {
@@ -1054,9 +1365,6 @@ public class NSSDatabase {
         CertificateIssuerName certIssuerName = new CertificateIssuerName(issuerName);
         logger.debug("NSSDatabase: - issuer: " + certIssuerName);
 
-        X509Key x509Key = pkcs10.getSubjectPublicKeyInfo();
-        logger.debug("NSSDatabase: - public key algorithm: " + x509Key.getAlgorithm());
-
         BigInteger serialNo;
         if (serialNumber == null) {
             byte[] bytes = new byte[16];
@@ -1072,16 +1380,14 @@ public class NSSDatabase {
         Date notBeforeDate = calendar.getTime();
         logger.debug("NSSDatabase: - not before: " + notBeforeDate);
 
-        calendar.add(Calendar.MONTH, monthsValid);
+        calendar.add(validityUnit, validityLength);
         Date notAfterDate = calendar.getTime();
         logger.debug("NSSDatabase: - not after: " + notAfterDate);
 
-        if (hash == null) {
-            hash = "SHA256";
+        String keyAlgorithm = subjectKey.getAlgorithm();
+        if (hash != null) {
+            keyAlgorithm = hash + "with" + keyAlgorithm;
         }
-        logger.debug("NSSDatabase: - hash algorithm: " + hash);
-
-        String keyAlgorithm = hash + "with" + x509Key.getAlgorithm();
         logger.debug("NSSDatabase: - key algorithm: " + keyAlgorithm);
 
         // convert Extensions into CertificateExtensions
@@ -1097,7 +1403,7 @@ public class NSSDatabase {
         }
 
         X509CertInfo info = CryptoUtil.createX509CertInfo(
-                x509Key,
+                subjectKey,
                 serialNo,
                 certIssuerName,
                 subjectName,
@@ -1111,7 +1417,7 @@ public class NSSDatabase {
         if (issuer == null) {
 
             logger.debug("NSSDatabase: Finding request private key");
-            byte[] requestPublicKey = x509Key.getEncoded();
+            byte[] requestPublicKey = subjectKey.getEncoded();
 
             CryptoStore store = token.getCryptoStore();
 
@@ -1139,11 +1445,37 @@ public class NSSDatabase {
             logger.debug("NSSDatabase: - private key: " + Utils.HexEncode(privateKey.getUniqueID()));
         }
 
-        logger.debug("NSSDatabase: Private key algorithm: " + privateKey.getAlgorithm());
-        String signingAlgorithm = hash + "with" + privateKey.getAlgorithm();
+        String privateKeyAlgorithm = privateKey.getAlgorithm();
+        logger.debug("NSSDatabase: Private key algorithm: " + privateKeyAlgorithm);
+
+        String signingAlgorithm = privateKeyAlgorithm;
+        if (signingAlgorithm.equals(KeyPairAlgorithm.MLKEM.toString())) {
+            throw new SignatureException("Impossible to create a signature with an ML-KEM key.");
+        }
+        if (signingAlgorithm.equals(KeyPairAlgorithm.MLDSA.toString()) &&
+            privateKey.getParams() instanceof NamedParameterSpec name) {
+            signingAlgorithm = name.getName();
+            hash = null;
+        }
+        if (hash != null) {
+            signingAlgorithm = hash + "with" + privateKeyAlgorithm;
+        }
         logger.debug("NSSDatabase: Signing algorithm: " + signingAlgorithm);
 
         return CryptoUtil.signCert(privateKey, info, signingAlgorithm);
+    }
+
+    public void deleteCertificate(
+            String tokenName,
+            org.mozilla.jss.crypto.X509Certificate cert) throws Exception {
+
+        tokenName = tokenName == null ? CryptoUtil.INTERNAL_TOKEN_NAME : tokenName;
+        logger.debug("Deleting cert " + cert.getSubjectX500Principal() + " from " + tokenName + " token");
+
+        CryptoToken token = CryptoUtil.getKeyStorageToken(tokenName);
+        CryptoStore store = token.getCryptoStore();
+
+        store.deleteCert(cert);
     }
 
     public void delete() throws Exception {

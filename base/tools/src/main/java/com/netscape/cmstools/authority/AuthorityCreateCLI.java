@@ -2,14 +2,16 @@ package com.netscape.cmstools.authority;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
-import org.dogtagpki.cli.CommandCLI;
 
 import com.netscape.certsrv.authority.AuthorityClient;
 import com.netscape.certsrv.authority.AuthorityData;
 import com.netscape.certsrv.ca.AuthorityID;
+import com.netscape.certsrv.client.PKIClient;
+import com.netscape.certsrv.client.SubsystemClient;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
-public class AuthorityCreateCLI extends CommandCLI {
+public class AuthorityCreateCLI extends SubsystemCommandCLI {
 
     public AuthorityCLI authorityCLI;
 
@@ -20,6 +22,9 @@ public class AuthorityCreateCLI extends CommandCLI {
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
+
         Option optParent = new Option(null, "parent", true, "ID of parent CA");
         optParent.setArgName("id");
         options.addOption(optParent);
@@ -70,7 +75,9 @@ public class AuthorityCreateCLI extends CommandCLI {
         AuthorityData data = new AuthorityData(
             null, dn, null, parentAIDString, null, null, true /* enabled */, desc, null);
 
-        AuthorityClient authorityClient = authorityCLI.getAuthorityClient();
+        PKIClient client = getPKIClient();
+        SubsystemClient subsystemClient = getSubsystemClient(client);
+        AuthorityClient authorityClient = new AuthorityClient(subsystemClient);
         AuthorityData newData = authorityClient.createCA(data);
         AuthorityCLI.printAuthorityData(newData);
     }

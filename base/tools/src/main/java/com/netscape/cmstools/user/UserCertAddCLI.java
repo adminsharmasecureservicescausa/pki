@@ -23,20 +23,22 @@ import java.nio.file.Paths;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
-import org.dogtagpki.cli.CommandCLI;
 
 import com.netscape.certsrv.ca.CACertClient;
 import com.netscape.certsrv.ca.CAClient;
 import com.netscape.certsrv.cert.CertData;
+import com.netscape.certsrv.client.PKIClient;
+import com.netscape.certsrv.client.SubsystemClient;
 import com.netscape.certsrv.dbs.certdb.CertId;
 import com.netscape.certsrv.user.UserCertData;
 import com.netscape.certsrv.user.UserClient;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
 /**
  * @author Endi S. Dewata
  */
-public class UserCertAddCLI extends CommandCLI {
+public class UserCertAddCLI extends SubsystemCommandCLI {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(UserCertAddCLI.class);
 
@@ -54,6 +56,9 @@ public class UserCertAddCLI extends CommandCLI {
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
+
         Option option = new Option(null, "input", true, "Input file");
         option.setArgName("file");
         options.addOption(option);
@@ -79,6 +84,8 @@ public class UserCertAddCLI extends CommandCLI {
         MainCLI mainCLI = (MainCLI) getRoot();
         mainCLI.init();
 
+        PKIClient client = getPKIClient();
+
         String encoded;
 
         if (inputFile != null && serialNumber != null) {
@@ -93,7 +100,7 @@ public class UserCertAddCLI extends CommandCLI {
         } else if (serialNumber != null) {
             logger.info("Downloading certificate " + serialNumber);
 
-            CAClient caClient = MainCLI.createCAClient(parent.getClient());
+            CAClient caClient = mainCLI.createCAClient(client);
             CACertClient certClient = new CACertClient(caClient);
 
             CertData certData = certClient.getCert(new CertId(serialNumber));
@@ -109,7 +116,8 @@ public class UserCertAddCLI extends CommandCLI {
 
         logger.info("Request:\n" + userCertData);
 
-        UserClient userClient = userCertCLI.getUserClient();
+        SubsystemClient subsystemClient = getSubsystemClient(client);
+        UserClient userClient = new UserClient(subsystemClient);
         userCertData = userClient.addUserCert(userID, userCertData);
 
         MainCLI.printMessage("Added certificate \"" + userCertData.getID() + "\"");

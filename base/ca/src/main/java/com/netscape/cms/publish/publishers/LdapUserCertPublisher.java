@@ -27,10 +27,11 @@ import org.dogtagpki.server.ca.CAEngineConfig;
 
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.IExtendedPluginInfo;
-import com.netscape.certsrv.ldap.ELdapException;
+import com.netscape.certsrv.dbs.DBException;
+import com.netscape.certsrv.dbs.certdb.CertId;
 import com.netscape.certsrv.ldap.ELdapServerDownException;
 import com.netscape.certsrv.logging.AuditFormat;
-import com.netscape.certsrv.publish.ILdapPublisher;
+import com.netscape.certsrv.publish.Publisher;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.ldapconn.LdapBoundConnection;
@@ -46,11 +47,11 @@ import netscape.ldap.LDAPSearchResults;
 import netscape.ldap.LDAPv3;
 
 /**
- * Interface for mapping a X509 certificate to a LDAP entry
- *
- * @version $Revision$, $Date$
+ * Class for mapping a X509 certificate to a LDAP entry
  */
-public class LdapUserCertPublisher implements ILdapPublisher, IExtendedPluginInfo {
+public class LdapUserCertPublisher
+        extends Publisher
+        implements IExtendedPluginInfo {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(LdapUserCertPublisher.class);
 
@@ -112,8 +113,14 @@ public class LdapUserCertPublisher implements ILdapPublisher, IExtendedPluginInf
     public void init(ConfigStore config) throws EBaseException {
         if (mInited)
             return;
+
+        logger.info("LdapUserCertPublisher: Initializing LdapUserCertPublisher");
+
         mConfig = config;
+
         mCertAttr = mConfig.getString("certAttr", LDAP_USERCERT_ATTR);
+        logger.info("LdapUserCertPublisher: - cert attr: " + mCertAttr);
+
         mInited = true;
     }
 
@@ -131,13 +138,20 @@ public class LdapUserCertPublisher implements ILdapPublisher, IExtendedPluginInf
      * @param certObj the certificate object.
      */
     @Override
-    public void publish(LDAPConnection conn, String dn, Object certObj) throws ELdapException {
+    public void publish(LDAPConnection conn, String dn, Object certObj) throws DBException {
 
         if (conn == null) {
             return;
         }
 
-        logger.info("LdapUserCertPublisher: Publishing to " + dn);
+        if (!(certObj instanceof X509Certificate)) {
+            throw new IllegalArgumentException("Illegal arg to publish");
+        }
+
+        X509Certificate cert = (X509Certificate) certObj;
+        CertId certID = new CertId(cert.getSerialNumber());
+
+        logger.info("LdapUserCertPublisher: Publishing cert " + certID.toHexString() + " to " + dn);
 
         CAEngine engine = CAEngine.getInstance();
         CAEngineConfig cs = engine.getConfig();
@@ -155,12 +169,11 @@ public class LdapUserCertPublisher implements ILdapPublisher, IExtendedPluginInf
                 int version = Integer.parseInt(mConfig.getString("version", "2"));
                 String cert_nick = mConfig.getString("clientCertNickname", null);
 
-                PKISocketFactory sslSocket;
-                if (cert_nick != null) {
-                    sslSocket = new PKISocketFactory(cert_nick);
-                } else {
-                    sslSocket = new PKISocketFactory(true);
-                }
+                PKISocketFactory sslSocket = new PKISocketFactory();
+                sslSocket.setAuditor(engine.getAuditor());
+                sslSocket.addSocketListener(engine.getClientSocketListener());
+                sslSocket.setSecure(true);
+                sslSocket.setClientCertNickname(cert_nick);
                 sslSocket.init(socketConfig);
 
                 String mgr_dn = mConfig.getString("bindDN", null);
@@ -177,17 +190,13 @@ public class LdapUserCertPublisher implements ILdapPublisher, IExtendedPluginInf
             logger.warn("LdapUserCertPublisher: Failed to create alt connection " + e.getMessage(), e);
         }
 
-        if (!(certObj instanceof X509Certificate)) {
-            throw new IllegalArgumentException("Illegal arg to publish");
-        }
-
-        X509Certificate cert = (X509Certificate) certObj;
-
         boolean deleteCert = false;
         try {
             deleteCert = mConfig.getBoolean("deleteCert", false);
         } catch (Exception e) {
         }
+
+        logger.info("LdapUserCertPublisher: - delete cert: " + deleteCert);
 
         try {
             byte[] certEnc = cert.getEncoded();
@@ -198,16 +207,18 @@ public class LdapUserCertPublisher implements ILdapPublisher, IExtendedPluginInf
             LDAPEntry entry = res.next();
 
             if (ByteValueExists(entry.getAttribute(mCertAttr), certEnc)) {
-                logger.info("LdapUserCertPublisher: publish: " + dn + " already has cert.");
+                logger.info("LdapUserCertPublisher: " + dn + " already has cert " + certID.toHexString());
                 return;
             }
 
             // publish
             LDAPModification mod = null;
             if (deleteCert) {
+                logger.info("LdapUserCertPublisher: Replacing certs in " + dn);
                 mod = new LDAPModification(LDAPModification.REPLACE,
                         new LDAPAttribute(mCertAttr, certEnc));
             } else {
+                logger.info("LdapUserCertPublisher: Adding cert into " + dn);
                 mod = new LDAPModification(LDAPModification.ADD,
                         new LDAPAttribute(mCertAttr, certEnc));
             }
@@ -223,7 +234,7 @@ public class LdapUserCertPublisher implements ILdapPublisher, IExtendedPluginInf
 
         } catch (CertificateEncodingException e) {
             logger.error("LdapUserCertPublisher: error in publish: " + e.getMessage(), e);
-            throw new ELdapException(CMS.getUserMessage("CMS_LDAP_GET_DER_ENCODED_CERT_FAILED", e.toString()));
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_GET_DER_ENCODED_CERT_FAILED", e.toString()));
 
         } catch (LDAPException e) {
             if (e.getLDAPResultCode() == LDAPException.UNAVAILABLE) {
@@ -231,10 +242,9 @@ public class LdapUserCertPublisher implements ILdapPublisher, IExtendedPluginInf
                 // "DSA is unavailable" which confuses with DSA PKI.
                 logger.error(CMS.getLogMessage("PUBLISH_NO_LDAP_SERVER"), e);
                 throw new ELdapServerDownException(CMS.getUserMessage("CMS_LDAP_SERVER_UNAVAILABLE", conn.getHost(), "" + conn.getPort()), e);
-            } else {
-                logger.error(CMS.getLogMessage("PUBLISH_PUBLISH_ERROR", e.toString()), e);
-                throw new ELdapException(CMS.getUserMessage("CMS_LDAP_PUBLISH_USERCERT_ERROR", e.toString()), e);
             }
+            logger.error(CMS.getLogMessage("PUBLISH_PUBLISH_ERROR", e.toString()), e);
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_PUBLISH_USERCERT_ERROR", e.toString()), e);
 
         } finally {
             if (altConn != null) {
@@ -254,7 +264,7 @@ public class LdapUserCertPublisher implements ILdapPublisher, IExtendedPluginInf
      */
     @Override
     public void unpublish(LDAPConnection conn, String dn, Object certObj)
-            throws ELdapException {
+            throws DBException {
 
         boolean disableUnpublish = false;
         try {
@@ -292,7 +302,7 @@ public class LdapUserCertPublisher implements ILdapPublisher, IExtendedPluginInf
 
         } catch (CertificateEncodingException e) {
             logger.error(CMS.getLogMessage("PUBLISH_UNPUBLISH_ERROR", e.toString()), e);
-            throw new ELdapException(CMS.getUserMessage("CMS_LDAP_GET_DER_ENCODED_CERT_FAILED", e.toString()), e);
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_GET_DER_ENCODED_CERT_FAILED", e.toString()), e);
 
         } catch (LDAPException e) {
             if (e.getLDAPResultCode() == LDAPException.UNAVAILABLE) {
@@ -300,10 +310,9 @@ public class LdapUserCertPublisher implements ILdapPublisher, IExtendedPluginInf
                 // "DSA is unavailable" which confuses with DSA PKI.
                 logger.error(CMS.getLogMessage("PUBLISH_NO_LDAP_SERVER"), e);
                 throw new ELdapServerDownException(CMS.getUserMessage("CMS_LDAP_SERVER_UNAVAILABLE", conn.getHost(), "" + conn.getPort()), e);
-            } else {
-                logger.error(CMS.getLogMessage("PUBLISH_UNPUBLISH_ERROR"), e);
-                throw new ELdapException(CMS.getUserMessage("CMS_LDAP_UNPUBLISH_USERCERT_ERROR", e.toString()), e);
             }
+            logger.error(CMS.getLogMessage("PUBLISH_UNPUBLISH_ERROR"), e);
+            throw new DBException(CMS.getUserMessage("CMS_LDAP_UNPUBLISH_USERCERT_ERROR", e.toString()), e);
         }
         return;
     }

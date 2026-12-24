@@ -23,34 +23,27 @@ import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.math.BigInteger;
+import java.security.InvalidKeyException;
 import java.security.KeyPair;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.Signature;
 import java.security.SignatureException;
-import java.security.cert.CRLException;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateParsingException;
 import java.security.interfaces.RSAKey;
+import java.security.spec.ECGenParameterSpec;
+import java.security.spec.NamedParameterSpec;
 import java.util.Arrays;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.Date;
-import java.util.Locale;
-import java.util.Map;
 import java.util.Vector;
 
-import javax.servlet.http.HttpServletRequest;
-import javax.servlet.http.HttpSession;
-
-import org.apache.commons.lang3.StringUtils;
-import org.dogtag.util.cert.CertUtil;
-import org.dogtagpki.server.authentication.AuthToken;
 import org.dogtagpki.server.ca.CAConfig;
 import org.dogtagpki.server.ca.CAEngine;
 import org.dogtagpki.server.ca.CAEngineConfig;
-import org.dogtagpki.server.ca.ICertificateAuthority;
 import org.mozilla.jss.CryptoManager;
 import org.mozilla.jss.NicknameConflictException;
 import org.mozilla.jss.NotInitializedException;
@@ -66,68 +59,50 @@ import org.mozilla.jss.crypto.CryptoToken;
 import org.mozilla.jss.crypto.KeyPairAlgorithm;
 import org.mozilla.jss.crypto.KeyPairGenerator;
 import org.mozilla.jss.crypto.NoSuchItemOnTokenException;
-import org.mozilla.jss.crypto.PrivateKey;
+import org.mozilla.jss.crypto.ObjectNotFoundException;
+import org.mozilla.jss.crypto.PrivateKey.Type;
 import org.mozilla.jss.crypto.SignatureAlgorithm;
 import org.mozilla.jss.crypto.TokenException;
 import org.mozilla.jss.crypto.X509Certificate;
 import org.mozilla.jss.netscape.security.pkcs.PKCS10;
 import org.mozilla.jss.netscape.security.util.DerOutputStream;
 import org.mozilla.jss.netscape.security.util.DerValue;
-import org.mozilla.jss.netscape.security.util.Utils;
 import org.mozilla.jss.netscape.security.x509.AlgorithmId;
 import org.mozilla.jss.netscape.security.x509.CertificateChain;
 import org.mozilla.jss.netscape.security.x509.CertificateIssuerName;
 import org.mozilla.jss.netscape.security.x509.CertificateSubjectName;
-import org.mozilla.jss.netscape.security.x509.RevocationReason;
 import org.mozilla.jss.netscape.security.x509.X500Name;
 import org.mozilla.jss.netscape.security.x509.X500Signer;
 import org.mozilla.jss.netscape.security.x509.X509CRLImpl;
 import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 import org.mozilla.jss.netscape.security.x509.X509CertInfo;
-import org.mozilla.jss.netscape.security.x509.X509ExtensionException;
 import org.mozilla.jss.netscape.security.x509.X509Key;
+import org.mozilla.jss.pkcs11.PK11PrivKey;
 import org.mozilla.jss.pkix.cert.Extension;
 import org.mozilla.jss.pkix.primitive.Name;
+import org.mozilla.jss.util.ECCurve;
 
 import com.netscape.certsrv.authority.IAuthority;
-import com.netscape.certsrv.base.BadRequestDataException;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.Nonces;
-import com.netscape.certsrv.base.PKIException;
+import com.netscape.certsrv.base.Subsystem;
 import com.netscape.certsrv.ca.AuthorityID;
 import com.netscape.certsrv.ca.CADisabledException;
-import com.netscape.certsrv.ca.CAEnabledException;
 import com.netscape.certsrv.ca.CAMissingCertException;
 import com.netscape.certsrv.ca.CAMissingKeyException;
-import com.netscape.certsrv.ca.CANotFoundException;
-import com.netscape.certsrv.ca.CANotLeafException;
-import com.netscape.certsrv.ca.CATypeException;
 import com.netscape.certsrv.ca.ECAException;
-import com.netscape.certsrv.ca.IssuerUnavailableException;
-import com.netscape.certsrv.cert.CertEnrollmentRequest;
-import com.netscape.certsrv.dbs.certdb.CertId;
+import com.netscape.certsrv.dbs.DBRecordNotFoundException;
 import com.netscape.certsrv.logging.ILogger;
 import com.netscape.certsrv.logging.event.CRLSigningInfoEvent;
 import com.netscape.certsrv.logging.event.CertSigningInfoEvent;
 import com.netscape.certsrv.logging.event.OCSPSigningInfoEvent;
 import com.netscape.certsrv.ocsp.IOCSPService;
-import com.netscape.certsrv.request.RequestStatus;
 import com.netscape.certsrv.security.SigningUnitConfig;
-import com.netscape.certsrv.util.IStatsSubsystem;
-import com.netscape.cms.logging.Logger;
-import com.netscape.cms.logging.SignedAuditLogger;
-import com.netscape.cms.profile.common.Profile;
-import com.netscape.cms.servlet.cert.CertEnrollmentRequestFactory;
-import com.netscape.cms.servlet.cert.EnrollmentProcessor;
-import com.netscape.cms.servlet.cert.RenewalProcessor;
-import com.netscape.cms.servlet.cert.RevocationProcessor;
-import com.netscape.cms.servlet.processors.CAProcessor;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.base.ArgBlock;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.dbs.CertRecord;
 import com.netscape.cmscore.dbs.CertificateRepository;
-import com.netscape.cmscore.profile.ProfileSubsystem;
+import com.netscape.cmscore.logging.Auditor;
+import com.netscape.cmscore.util.StatsSubsystem;
 import com.netscape.cmsutil.crypto.CryptoUtil;
 import com.netscape.cmsutil.ocsp.BasicOCSPResponse;
 import com.netscape.cmsutil.ocsp.CertID;
@@ -135,7 +110,6 @@ import com.netscape.cmsutil.ocsp.CertStatus;
 import com.netscape.cmsutil.ocsp.GoodInfo;
 import com.netscape.cmsutil.ocsp.KeyHashID;
 import com.netscape.cmsutil.ocsp.NameID;
-import com.netscape.cmsutil.ocsp.OCSPRequest;
 import com.netscape.cmsutil.ocsp.OCSPResponse;
 import com.netscape.cmsutil.ocsp.OCSPResponseStatus;
 import com.netscape.cmsutil.ocsp.Request;
@@ -156,15 +130,59 @@ import com.netscape.cmsutil.ocsp.UnknownInfo;
  * @author lhsiao
  * @version $Revision$, $Date$
  */
-public class CertificateAuthority implements IAuthority, ICertificateAuthority, IOCSPService {
+public class CertificateAuthority extends Subsystem implements IAuthority, IOCSPService {
 
-    public final static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CertificateAuthority.class);
+    public static final org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CertificateAuthority.class);
 
-    private static final Logger signedAuditLogger = SignedAuditLogger.getLogger();
+    public static final String ID = "ca";
+
+    public static final String PROP_REGISTRATION = "Registration";
+    public static final String PROP_POLICY = "Policy";
+    public static final String PROP_GATEWAY = "gateway";
+    public static final String PROP_CLASS = "class";
+    public static final String PROP_TYPE = "type";
+    public static final String PROP_IMPL = "impl";
+    public static final String PROP_PLUGIN = "plugin";
+    public static final String PROP_INSTANCE = "instance";
+    public static final String PROP_LISTENER_SUBSTORE = "listener";
+    public static final String PROP_LDAP_PUBLISH_SUBSTORE = "ldappublish";
+    public static final String PROP_ENABLE_PUBLISH = "enablePublish";
+    public static final String PROP_ENABLE_LDAP_PUBLISH = "enableLdapPublish";
+
+    public static final String PROP_X509CERT_VERSION = "X509CertVersion";
+    public static final String PROP_ENABLE_PAST_CATIME = "enablePastCATime";
+    public static final String PROP_ENABLE_PAST_CATIME_CACERT = "enablePastCATime_caCert";
+    public static final String PROP_DEF_VALIDITY = "DefaultIssueValidity";
+    public static final String PROP_FAST_SIGNING = "fastSigning";
+    public static final String PROP_ENABLE_ADMIN_ENROLL = "enableAdminEnroll";
+
+    // make this public so agent gateway can access for now.
+    public static final String PROP_MASTER_CRL = "MasterCRL";
+
+    public static final String PROP_NOTIFY_SUBSTORE = "notification";
+    public static final String PROP_CERT_ISSUED_SUBSTORE = "certIssued";
+    public static final String PROP_CERT_REVOKED_SUBSTORE = "certRevoked";
+    public static final String PROP_REQ_IN_Q_SUBSTORE = "requestInQ";
+    public static final String PROP_PUB_QUEUE_SUBSTORE = "publishingQueue";
+
+    public static final String PROP_ISSUER_NAME = "name";
+    public static final String PROP_CA_NAMES = "CAs";
+
+    public static final String PROP_ENABLE_OCSP = "ocsp";
+    public static final String PROP_ID = "id";
 
     public static final String OFFICIAL_NAME = "Certificate Manager";
 
-    public final static OBJECT_IDENTIFIER OCSP_NONCE = new OBJECT_IDENTIFIER("1.3.6.1.5.5.7.48.1.2");
+    public static final OBJECT_IDENTIFIER OCSP_NONCE = new OBJECT_IDENTIFIER("1.3.6.1.5.5.7.48.1.2");
+
+    public static final int FASTSIGNING_DISABLED = 0;
+    public static final int FASTSIGNING_ENABLED = 1;
+
+    public static final long SECOND = 1000; // 1000 milliseconds
+    public static final long MINUTE = 60 * SECOND;
+    public static final long HOUR = 60 * MINUTE;
+    public static final long DAY = 24 * HOUR;
+    public static final long YEAR = DAY * 365;
 
     protected boolean hostCA;
     protected AuthorityID authorityID = null;
@@ -177,6 +195,10 @@ public class CertificateAuthority implements IAuthority, ICertificateAuthority, 
     ECAException signingUnitException = null;
 
     protected CAConfig mConfig;
+    protected int fastSigning;
+    protected boolean ocspResponderByName;
+
+    protected CertificateRepository certRepository;
 
     protected CASigningUnit mSigningUnit;
     protected CASigningUnit mOCSPSigningUnit;
@@ -198,21 +220,6 @@ public class CertificateAuthority implements IAuthority, ICertificateAuthority, 
     protected long mTotalData = 0;
     protected long mSignTime = 0;
     protected long mLookupTime = 0;
-
-    public final static int FASTSIGNING_DISABLED = 0;
-    public final static int FASTSIGNING_ENABLED = 1;
-
-    protected static final long SECOND = 1000; // 1000 milliseconds
-    protected static final long MINUTE = 60 * SECOND;
-    protected static final long HOUR = 60 * MINUTE;
-    public final static long DAY = 24 * HOUR;
-    protected static final long YEAR = DAY * 365;
-
-    // for the notification listeners
-
-    /**
-     * Package constants
-     */
 
     /* cache responder ID for performance */
     private ResponderID mResponderIDByName = null;
@@ -278,10 +285,10 @@ public class CertificateAuthority implements IAuthority, ICertificateAuthority, 
         if (!authorityEnabled)
             throw new CADisabledException("Authority is disabled");
         if (!isReady()) {
-            if (signingUnitException != null)
-                throw signingUnitException;
-            else
+            if (signingUnitException == null) {
                 throw new CAMissingKeyException("Authority does not yet have signing key and cert in local NSSDB");
+            }
+            throw signingUnitException;
         }
     }
 
@@ -319,148 +326,12 @@ public class CertificateAuthority implements IAuthority, ICertificateAuthority, 
         mId = id;
     }
 
-    public Map<Object, Long> getNonces(HttpServletRequest request, String name) {
-
-        // Create a new session or use an existing one.
-        HttpSession session = request.getSession(true);
-        if (session == null) {
-            throw new PKIException("Unable to create session.");
-        }
-
-        CAEngine engine = CAEngine.getInstance();
-
-        // Lock the session to prevent concurrent access.
-        // http://yet-another-dev.blogspot.com/2009/08/synchronizing-httpsession.html
-
-        Object lock = request.getSession().getId().intern();
-        synchronized (lock) {
-
-            // Find the existing storage in the session.
-            @SuppressWarnings("unchecked")
-            Map<Object, Long> nonces = (Map<Object, Long>)session.getAttribute("nonces-"+name);
-
-            if (nonces == null) {
-                // If not present, create a new storage.
-                nonces = Collections.synchronizedMap(new Nonces(engine.getMaxNonces()));
-
-                // Put the storage in the session.
-                session.setAttribute("nonces-"+name, nonces);
-            }
-
-            return nonces;
-        }
+    public ECAException getSigningUnitException() {
+        return signingUnitException;
     }
 
-    /**
-     * Initializes this CA subsystem.
-     * <P>
-     * @param config configuration of this subsystem
-     *
-     * @exception EBaseException failed to initialize this CA
-     */
-    @Override
-    public void init(ConfigStore config) throws EBaseException {
-
-        logger.info("CertificateAuthority: Initializing " +
-                (authorityID == null ? "host CA" : "authority " + authorityID));
-
-        CAEngine engine = CAEngine.getInstance();
-        CAEngineConfig cs = engine.getConfig();
-
-        mConfig = cs.getCAConfig();
-
-        // init signing unit & CA cert.
-
-        try {
-            initCertSigningUnit();
-            initCRLSigningUnit();
-            initOCSPSigningUnit();
-
-            // try to update the cert once we have the cert and key
-            checkForNewerCert();
-
-        } catch (CAMissingCertException | CAMissingKeyException e) {
-            logger.warn("CertificateAuthority: CA signing key and cert not (yet) present in NSS database");
-            signingUnitException = e;
-            engine.startKeyRetriever(this);
-
-        } catch (Exception e) {
-            throw new EBaseException(e);
-        }
-    }
-
-    @Override
-    public PrivateKey getIssuanceProtPrivKey() {
-        CAEngine engine = CAEngine.getInstance();
-        return engine.getIssuanceProtectionPrivateKey();
-    }
-
-    private void checkForNewerCert() throws EBaseException {
-
-        logger.info("CertificateAuthority: Checking for newer CA cert");
-        logger.info("CertificateAuthority: serial number: " + authoritySerial);
-
-        if (authoritySerial == null) {
-            return;
-        }
-
-        X509CertImpl caCertImpl = mSigningUnit.getCertImpl();
-        if (authoritySerial.equals(caCertImpl.getSerialNumber())) {
-            return;
-        }
-
-        // The authoritySerial recorded in LDAP differs from the
-        // certificate in NSSDB.  Import the newer cert.
-        //
-        // Note that the new serial number need not be greater,
-        // e.g. if random serial numbers are enabled.
-        //
-        logger.info("CertificateAuthority: Updating CA cert");
-        logger.info("CertificateAuthority: serial number: " + authoritySerial);
-
-        CAEngine engine = CAEngine.getInstance();
-        CertificateRepository certificateRepository = engine.getCertificateRepository();
-
-        try {
-            X509Certificate oldCert = mSigningUnit.getCert();
-            CryptoManager manager = CryptoManager.getInstance();
-
-            // add new cert
-            X509CertImpl newCert = certificateRepository.getX509Certificate(authoritySerial);
-            manager.importUserCACertPackage(newCert.getEncoded(), mNickname);
-
-            // delete old cert
-            manager.getInternalKeyStorageToken().getCryptoStore()
-                .deleteCert(oldCert);
-
-            logger.info("CertificateAuthority: Reinitializing signing units after new certificate");
-            initCertSigningUnit();
-            initCRLSigningUnit();
-            initOCSPSigningUnit();
-
-        } catch (CAMissingCertException e) {
-            logger.warn("CertificateAuthority: CA signing cert not (yet) present in NSS database");
-            signingUnitException = e;
-
-        } catch (CAMissingKeyException e) {
-            logger.warn("CertificateAuthority: CA signing key not (yet) present in NSS database");
-            signingUnitException = e;
-
-        } catch (CertificateException e) {
-            throw new ECAException("Failed to update certificate", e);
-        } catch (NotInitializedException e) {
-            throw new ECAException("CryptoManager not initialized", e);
-        } catch (NicknameConflictException e) {
-            throw new ECAException("Failed to update certificate; nickname conflict", e);
-        } catch (UserCertConflictException e) {
-            throw new ECAException("Failed to update certificate; user cert conflict", e);
-        } catch (TokenException | NoSuchItemOnTokenException e) {
-            // really shouldn't happen
-            throw new ECAException("Failed to update certificate", e);
-
-        } catch (Exception e) {
-            throw new EBaseException(e);
-        }
+    public void setSigningUnitException(ECAException e) {
+        signingUnitException = e;
     }
 
     /**
@@ -469,25 +340,7 @@ public class CertificateAuthority implements IAuthority, ICertificateAuthority, 
      * @return true if this is a clone CA
      */
     public boolean isClone() {
-        if (CAService.mCLAConnector != null)
-            return true;
-        else
-            return false;
-    }
-
-    /**
-     * Starts up this subsystem.
-     */
-    @Override
-    public void startup() throws EBaseException {
-    }
-
-    /**
-     * Shutdowns this subsystem.
-     * <P>
-     */
-    @Override
-    public void shutdown() {
+        return CAService.mCLAConnector != null;
     }
 
     /**
@@ -499,8 +352,36 @@ public class CertificateAuthority implements IAuthority, ICertificateAuthority, 
         return mConfig;
     }
 
+    public CAConfig getConfig() {
+        return mConfig;
+    }
+
     public void setConfig(CAConfig config) {
         mConfig = config;
+    }
+
+    public int getFastSigning() {
+        return fastSigning;
+    }
+
+    public void setFastSigning(int fastSigning) {
+        this.fastSigning = fastSigning;
+    }
+
+    public boolean getOCSPResponderByName() {
+        return ocspResponderByName;
+    }
+
+    public void setOCSPResponderByName(boolean ocspResponderByName) {
+        this.ocspResponderByName = ocspResponderByName;
+    }
+
+    public CertificateRepository getCertRepository() {
+        return certRepository;
+    }
+
+    public void setCertRepository(CertificateRepository certRepository) {
+        this.certRepository = certRepository;
     }
 
     /**
@@ -529,260 +410,6 @@ public class CertificateAuthority implements IAuthority, ICertificateAuthority, 
      */
     public void setDefaultAlgorithm(String algorithm) throws EBaseException {
         mSigningUnit.setDefaultAlgorithm(algorithm);
-    }
-
-    /**
-     * Retrieves the next available serial number.
-     *
-     * @return next available serial number
-     */
-    public String getStartSerial() {
-
-        CAEngine engine = CAEngine.getInstance();
-        CertificateRepository certificateRepository = engine.getCertificateRepository();
-
-        try {
-            BigInteger serial = certificateRepository.peekNextSerialNumber();
-
-            if (serial == null)
-                return "";
-            else
-                return serial.toString(16);
-        } catch (EBaseException e) {
-            // shouldn't get here.
-            return "";
-        }
-    }
-
-    /**
-     * Sets the next available serial number.
-     *
-     * @param serial next available serial number
-     * @exception EBaseException failed to set next available serial number
-     */
-    public void setStartSerial(String serial) throws EBaseException {
-        CAEngine engine = CAEngine.getInstance();
-        CertificateRepository certificateRepository = engine.getCertificateRepository();
-        certificateRepository.setTheSerialNumber(new BigInteger(serial));
-    }
-
-    /**
-     * Retrieves the last serial number that can be used for
-     * certificate issuance in this certificate authority.
-     *
-     * @return the last serial number
-     */
-    public String getMaxSerial() {
-        CAEngine engine = CAEngine.getInstance();
-        CertificateRepository certificateRepository = engine.getCertificateRepository();
-        BigInteger serial = certificateRepository.getMaxSerial();
-
-        if (serial != null) {
-            return serial.toString(certificateRepository.getRadix());
-        } else {
-            return "";
-        }
-    }
-
-    /**
-     * Sets the last serial number that can be used for
-     * certificate issuance in this certificate authority.
-     *
-     * @param serial the last serial number
-     * @exception EBaseException failed to set the last serial number
-     */
-    public void setMaxSerial(String serial) throws EBaseException {
-        CAEngine engine = CAEngine.getInstance();
-        CertificateRepository certificateRepository = engine.getCertificateRepository();
-        BigInteger maxSerial = new BigInteger(serial, certificateRepository.getRadix());
-        certificateRepository.setMaxSerial(maxSerial);
-    }
-
-    /**
-     * Retrieves certificate repository.
-     * <P>
-     *
-     * @return certificate repository
-     */
-    @Override
-    public CertificateRepository getCertificateRepository() {
-        CAEngine engine = CAEngine.getInstance();
-        return engine.getCertificateRepository();
-    }
-
-    /**
-     * Adds CRL issuing point with the given identifier and description.
-     *
-     * @param crlConfig sub-store with all CRL issuing points
-     * @param id CRL issuing point id
-     * @param description CRL issuing point description
-     * @return true if CRL issuing point was successfully added
-     */
-    public boolean addCRLIssuingPoint(CRLConfig crlConfig, String id,
-                                      boolean enable, String description) {
-
-        CAEngine engine = CAEngine.getInstance();
-
-        crlConfig.makeSubStore(id);
-        CRLIssuingPointConfig ipConfig = crlConfig.getCRLIssuingPointConfig(id);
-
-        if (ipConfig != null) {
-            ipConfig.setAllowExtensions(true);
-            ipConfig.setAlwaysUpdate(false);
-            ipConfig.setAutoUpdateInterval(240);
-            ipConfig.setCACertsOnly(false);
-            ipConfig.setCacheUpdateInterval(15);
-            ipConfig.setClassName("com.netscape.ca.CRLIssuingPoint");
-            ipConfig.setDailyUpdates("3:45");
-            ipConfig.setDescription(description);
-            ipConfig.setEnable(enable);
-            ipConfig.setEnableCRLCache(true);
-            ipConfig.setEnableCRLUpdates(true);
-            ipConfig.setEnableCacheTesting(false);
-            ipConfig.setEnableCacheRecovery(true);
-            ipConfig.setEnableDailyUpdates(false);
-            ipConfig.setEnableUpdateInterval(true);
-            ipConfig.setExtendedNextUpdate(true);
-            ipConfig.setIncludeExpiredCerts(false);
-            ipConfig.setMinUpdateInterval(0);
-            ipConfig.setNextUpdateGracePeriod(0);
-            ipConfig.setPublishOnStart(false);
-            ipConfig.setSaveMemory(false);
-            ipConfig.setSigningAlgorithm("SHA256withRSA");
-            ipConfig.setUpdateSchema(1);
-
-            // crl extensions
-            CRLIssuingPointExtensionsConfig extsConfig = ipConfig.getExtensionsConfig();
-
-            // AuthorityInformationAccess
-            extsConfig.putString("AuthorityInformationAccess.enable", "false");
-            extsConfig.putString("AuthorityInformationAccess.critical", "false");
-            extsConfig.putString("AuthorityInformationAccess.type", "CRLExtension");
-            extsConfig.putString("AuthorityInformationAccess.class", "com.netscape.cms.crl.CMSAuthInfoAccessExtension");
-            extsConfig.putString("AuthorityInformationAccess.numberOfAccessDescriptions", "1");
-            extsConfig.putString("AuthorityInformationAccess.accessMethod0", "caIssuers");
-            extsConfig.putString("AuthorityInformationAccess.accessLocationType0", "URI");
-            extsConfig.putString("AuthorityInformationAccess.accessLocation0", "");
-
-            // AuthorityKeyIdentifier
-            extsConfig.putString("AuthorityKeyIdentifier.enable", "false");
-            extsConfig.putString("AuthorityKeyIdentifier.critical", "false");
-            extsConfig.putString("AuthorityKeyIdentifier.type", "CRLExtension");
-            extsConfig.putString("AuthorityKeyIdentifier.class", "com.netscape.cms.crl.CMSAuthorityKeyIdentifierExtension");
-
-            // IssuerAlternativeName
-            extsConfig.putString("IssuerAlternativeName.enable", "false");
-            extsConfig.putString("IssuerAlternativeName.critical", "false");
-            extsConfig.putString("IssuerAlternativeName.type", "CRLExtension");
-            extsConfig.putString("IssuerAlternativeName.class", "com.netscape.cms.crl.CMSIssuerAlternativeNameExtension");
-            extsConfig.putString("IssuerAlternativeName.numNames", "0");
-            extsConfig.putString("IssuerAlternativeName.nameType0", "");
-            extsConfig.putString("IssuerAlternativeName.name0", "");
-
-            // CRLNumber
-            extsConfig.putString("CRLNumber.enable", "true");
-            extsConfig.putString("CRLNumber.critical", "false");
-            extsConfig.putString("CRLNumber.type", "CRLExtension");
-            extsConfig.putString("CRLNumber.class", "com.netscape.cms.crl.CMSCRLNumberExtension");
-
-            // DeltaCRLIndicator
-            extsConfig.putString("DeltaCRLIndicator.enable", "false");
-            extsConfig.putString("DeltaCRLIndicator.critical", "true");
-            extsConfig.putString("DeltaCRLIndicator.type", "CRLExtension");
-            extsConfig.putString("DeltaCRLIndicator.class", "com.netscape.cms.crl.CMSDeltaCRLIndicatorExtension");
-
-            // IssuingDistributionPoint
-            extsConfig.putString("IssuingDistributionPoint.enable", "false");
-            extsConfig.putString("IssuingDistributionPoint.critical", "true");
-            extsConfig.putString("IssuingDistributionPoint.type", "CRLExtension");
-            extsConfig.putString("IssuingDistributionPoint.class", "com.netscape.cms.crl.CMSIssuingDistributionPointExtension");
-            extsConfig.putString("IssuingDistributionPoint.pointType", "");
-            extsConfig.putString("IssuingDistributionPoint.pointName", "");
-            extsConfig.putString("IssuingDistributionPoint.onlyContainsUserCerts", "false");
-            extsConfig.putString("IssuingDistributionPoint.onlyContainsCACerts", "false");
-            extsConfig.putString("IssuingDistributionPoint.onlySomeReasons", "");
-            //"keyCompromise,cACompromise,affiliationChanged,superseded,cessationOfOperation,certificateHold");
-            extsConfig.putString("IssuingDistributionPoint.indirectCRL", "false");
-
-            // CRLReason
-            extsConfig.putString("CRLReason.enable", "true");
-            extsConfig.putString("CRLReason.critical", "false");
-            extsConfig.putString("CRLReason.type", "CRLEntryExtension");
-            extsConfig.putString("CRLReason.class", "com.netscape.cms.crl.CMSCRLReasonExtension");
-
-            // HoldInstruction - removed by RFC 5280
-            // extsConfig.putString("HoldInstruction.enable", "false");
-            // extsConfig.putString("HoldInstruction.critical", "false");
-            // extsConfig.putString("HoldInstruction.type", "CRLEntryExtension");
-            // extsConfig.putString("HoldInstruction.class", "com.netscape.cms.crl.CMSHoldInstructionExtension");
-            // extsConfig.putString("HoldInstruction.instruction", "none");
-
-            // InvalidityDate
-            extsConfig.putString("InvalidityDate.enable", "true");
-            extsConfig.putString("InvalidityDate.critical", "false");
-            extsConfig.putString("InvalidityDate.type", "CRLEntryExtension");
-            extsConfig.putString("InvalidityDate.class", "com.netscape.cms.crl.CMSInvalidityDateExtension");
-
-            // CertificateIssuer
-            // extsConfig.putString("CertificateIssuer.enable", "false");
-            // extsConfig.putString("CertificateIssuer.critical", "true");
-            // extsConfig.putString("CertificateIssuer.type", "CRLEntryExtension");
-            // extsConfig.putString("CertificateIssuer.class", "com.netscape.cms.crl.CMSCertificateIssuerExtension");
-            // extsConfig.putString("CertificateIssuer.numNames", "0");
-            // extsConfig.putString("CertificateIssuer.nameType0", "");
-            // extsConfig.putString("CertificateIssuer.name0", "");
-
-            // FreshestCRL
-            extsConfig.putString("FreshestCRL.enable", "false");
-            extsConfig.putString("FreshestCRL.critical", "false");
-            extsConfig.putString("FreshestCRL.type", "CRLExtension");
-            extsConfig.putString("FreshestCRL.class", "com.netscape.cms.crl.CMSFreshestCRLExtension");
-            extsConfig.putString("FreshestCRL.numPoints", "0");
-            extsConfig.putString("FreshestCRL.pointType0", "");
-            extsConfig.putString("FreshestCRL.pointName0", "");
-
-            String issuingPointClassName = null;
-            Class<CRLIssuingPoint> issuingPointClass = null;
-            CRLIssuingPoint issuingPoint = null;
-
-            try {
-                issuingPointClassName = ipConfig.getClassName();
-                issuingPointClass = (Class<CRLIssuingPoint>) Class.forName(issuingPointClassName);
-                issuingPoint = issuingPointClass.getDeclaredConstructor().newInstance();
-                issuingPoint.init(this, id, ipConfig);
-
-                engine.addCRLIssuingPoint(id, issuingPoint);
-
-            } catch (Exception e) {
-                logger.error("CertificateAuthority: " + e.getMessage(), e);
-                crlConfig.removeSubStore(id);
-                return false;
-            }
-        }
-        return true;
-    }
-
-    /**
-     * Deletes CRL issuing point with the given identifier.
-     *
-     * @param crlConfig sub-store with all CRL issuing points
-     * @param id CRL issuing point id
-     */
-    public void deleteCRLIssuingPoint(CRLConfig crlConfig, String id) {
-
-        CAEngine engine = CAEngine.getInstance();
-        CRLIssuingPoint ip = engine.removeCRLIssuingPoint(id);
-
-        if (ip != null) {
-            ip.shutdown();
-            ip = null;
-            crlConfig.removeSubStore(id);
-            try {
-                engine.getCRLRepository().deleteCRLIssuingPointRecord(id);
-            } catch (EBaseException e) {
-                logger.warn(CMS.getLogMessage("FAILED_REMOVING_CRL_IP_2", id, e.toString()), e);
-            }
-        }
     }
 
     /**
@@ -838,6 +465,30 @@ public class CertificateAuthority implements IAuthority, ICertificateAuthority, 
         return mSigningUnit;
     }
 
+    public synchronized void setCertSigningUnit(CASigningUnit certSigningUnit) throws Exception {
+
+        mSigningUnit = certSigningUnit;
+
+        hasKeys = true;
+        signingUnitException = null;
+
+        mNickname = certSigningUnit.getNickname();
+
+        X509CertImpl caCertImpl = certSigningUnit.getCertImpl();
+        mName = caCertImpl.getSubjectName();
+
+        getCASigningAlgorithms();
+
+        // This ensures the isserDN and subjectDN have the same encoding
+        // as that of the CA signing cert.
+        mSubjectObj = caCertImpl.getSubjectObj();
+
+        // The mIssuerObj is the "issuerDN" object for the certs issued by this CA,
+        // not the isserDN object of the CA signing cert unless the it is self-signed.
+        X500Name issuerName = (X500Name) mSubjectObj.get(CertificateIssuerName.DN_NAME);
+        mIssuerObj = new CertificateIssuerName(issuerName);
+    }
+
     /**
      * Retrieves the signing unit that manages the CA signing key for
      * signing CRL.
@@ -846,6 +497,10 @@ public class CertificateAuthority implements IAuthority, ICertificateAuthority, 
      */
     public CASigningUnit getCRLSigningUnit() {
         return mCRLSigningUnit;
+    }
+
+    public synchronized void setCRLSigningUnit(CASigningUnit crlSigningUnit) {
+        mCRLSigningUnit = crlSigningUnit;
     }
 
     /**
@@ -858,6 +513,23 @@ public class CertificateAuthority implements IAuthority, ICertificateAuthority, 
         return mOCSPSigningUnit;
     }
 
+    public synchronized void setOCSPSigningUnit(CASigningUnit ocspSigningUnit) {
+        mOCSPSigningUnit = ocspSigningUnit;
+    }
+
+    public void init(ConfigStore config) throws Exception {
+        super.init(config);
+
+        CAEngine engine = CAEngine.getInstance();
+        CAEngineConfig caEngineConfig = engine.getConfig();
+        CAConfig caConfig = caEngineConfig.getCAConfig();
+
+        setConfig(caConfig);
+        setCertRepository(engine.getCertificateRepository());
+        setFastSigning(engine.getFastSigning());
+        setOCSPResponderByName(engine.getOCSPResponderByName());
+    }
+
     /**
      * Sets the maximium path length in the basic constraint extension.
      *
@@ -867,32 +539,265 @@ public class CertificateAuthority implements IAuthority, ICertificateAuthority, 
         mConfig.putString("Policy.rule.BasicConstraintsExt.maxPathLen", "" + num);
     }
 
-    /**
-     * Signs CRL using the specified signature algorithm.
-     * If no algorithm is specified the CA's default signing algorithm
-     * is used.
-     *
-     * @param crl the CRL to be signed.
-     * @param algname the algorithm name to use. This is a JCA name such
-     *            as MD5withRSA, etc. If set to null the default signing algorithm
-     *            is used.
-     * @return the signed CRL
-     * @exception EBaseException failed to sign CRL
-     */
-    public X509CRLImpl sign(X509CRLImpl crl, String algname)
-            throws EBaseException {
+    public void initCertSigningUnit() throws Exception {
+
+        logger.info("CertificateAuthority: Initializing cert signing unit for authority {}", authorityID);
+
+        SigningUnitConfig caSigningCfg = mConfig.getSigningUnitConfig();
+
+        CASigningUnit certSigningUnit = new CASigningUnit();
+        certSigningUnit.init(caSigningCfg, mNickname);
+
+        setCertSigningUnit(certSigningUnit);
+
+        X509Certificate caCert = certSigningUnit.getCert();
+        logger.debug("CertificateAuthority: - nickname: " + caCert.getNickname());
+
+        logger.debug("CertificateAuthority: - subject: " + mSubjectObj);
+        logger.debug("CertificateAuthority: - issuer: " + mIssuerObj);
+
+        X509CertImpl caCertImpl = certSigningUnit.getCertImpl();
+        String certSigningSKI = CryptoUtil.getSKIString(caCertImpl);
 
         CAEngine engine = CAEngine.getInstance();
-        ensureReady();
-        X509CRLImpl signedcrl = null;
+        Auditor auditor = engine.getAuditor();
 
-        IStatsSubsystem statsSub = (IStatsSubsystem) engine.getSubsystem(IStatsSubsystem.ID);
-        if (statsSub != null) {
-            statsSub.startTiming("signing");
+        if (hostCA) {
+            // generate cert info without authority ID
+            auditor.log(CertSigningInfoEvent.createSuccessEvent(ILogger.SYSTEM_UID, certSigningSKI));
+
+        } else {
+            // generate cert signing info with authority ID
+            auditor.log(CertSigningInfoEvent.createSuccessEvent(ILogger.SYSTEM_UID, certSigningSKI, authorityID));
+        }
+    }
+
+    public void initCRLSigningUnit() throws Exception {
+
+        logger.info("CertificateAuthority: Initializing CRL signing unit for authority {}", authorityID);
+
+        SigningUnitConfig crlSigningConfig = mConfig.getCRLSigningUnitConfig();
+        CASigningUnit crlSigningUnit;
+
+        if (hostCA && crlSigningConfig != null && crlSigningConfig.size() > 0) {
+            crlSigningUnit = new CASigningUnit();
+            crlSigningUnit.init(crlSigningConfig, null);
+
+        } else {
+            crlSigningUnit = getSigningUnit();
         }
 
-        try (DerOutputStream out = new DerOutputStream()) {
-            DerOutputStream tmp = new DerOutputStream();
+        setCRLSigningUnit(crlSigningUnit);
+
+        X509Certificate crlCert = crlSigningUnit.getCert();
+        logger.debug("CertificateAuthority: - nickname: " + crlCert.getNickname());
+
+        X509CertImpl crlCertImpl = crlSigningUnit.getCertImpl();
+        String crlSigningSKI = CryptoUtil.getSKIString(crlCertImpl);
+
+        CAEngine engine = CAEngine.getInstance();
+        Auditor auditor = engine.getAuditor();
+
+        if (hostCA) {
+            // generate CRL signing info without authority ID
+            auditor.log(CRLSigningInfoEvent.createSuccessEvent(ILogger.SYSTEM_UID, crlSigningSKI));
+
+        } else {
+            // don't generate CRL signing info since LWCA doesn't support CRL
+        }
+    }
+
+    public void initOCSPSigningUnit() throws Exception {
+
+        logger.info("CertificateAuthority: Initializing OCSP signing unit for authority {}", authorityID);
+
+        SigningUnitConfig ocspSigningConfig = mConfig.getOCSPSigningUnitConfig();
+        CASigningUnit ocspSigningUnit;
+
+        if (hostCA && ocspSigningConfig != null && ocspSigningConfig.size() > 0) {
+            ocspSigningUnit = new CASigningUnit();
+            ocspSigningUnit.init(ocspSigningConfig, null);
+
+        } else {
+            ocspSigningUnit = getSigningUnit();
+        }
+
+        setOCSPSigningUnit(ocspSigningUnit);
+
+        X509Certificate ocspCert = ocspSigningUnit.getCert();
+        logger.debug("CertificateAuthority: - nickname: " + ocspCert.getNickname());
+
+        X509CertImpl ocspCertImpl = ocspSigningUnit.getCertImpl();
+        String ocspSigningSKI = CryptoUtil.getSKIString(ocspCertImpl);
+
+        CAEngine engine = CAEngine.getInstance();
+        Auditor auditor = engine.getAuditor();
+
+        if (hostCA) {
+            // generate OCSP signing info without authority ID
+            auditor.log(OCSPSigningInfoEvent.createSuccessEvent(ILogger.SYSTEM_UID, ocspSigningSKI));
+
+        } else {
+            // generate OCSP signing info with authority ID
+            auditor.log(OCSPSigningInfoEvent.createSuccessEvent(ILogger.SYSTEM_UID, ocspSigningSKI, authorityID));
+        }
+    }
+
+    public synchronized void startKeyRetriever() throws EBaseException {
+
+        if (authorityID == null) {
+            // Only the host authority should ever see a
+            // null authorityID, e.g. during two-step
+            // installation of externally-signed CA.
+            logger.info("CertificateAuthority: Do not start KeyRetriever for host CA");
+            return;
+        }
+
+        logger.info("CertificateAuthority: Initialising KeyRetriever for authority " + authorityID);
+
+        CAEngine engine = CAEngine.getInstance();
+        CAEngineConfig engineConfig = engine.getConfig();
+
+        String className = engineConfig.getString("features.authority.keyRetrieverClass", null);
+        if (className == null) {
+            logger.info("CertificateAuthority: Key retriever not configured");
+            return;
+        }
+
+        ConfigStore keyRetrieverConfig = engineConfig.getSubStore("features.authority.keyRetrieverConfig", ConfigStore.class);
+
+        KeyRetriever keyRetriever;
+        try {
+            Class<? extends KeyRetriever> clazz = Class.forName(className).asSubclass(KeyRetriever.class);
+
+            // If there is an accessible constructor that takes
+            // a ConfigStore, invoke that; otherwise invoke
+            // the nullary constructor.
+
+            try {
+                keyRetriever = clazz.getDeclaredConstructor(ConfigStore.class).newInstance(keyRetrieverConfig);
+
+            } catch (NoSuchMethodException | SecurityException | IllegalAccessException e) {
+                keyRetriever = clazz.getDeclaredConstructor().newInstance();
+            }
+
+        } catch (Exception e) {
+            logger.error("Unable to create key retriever: " + e.getMessage(), e);
+            throw new EBaseException(e);
+        }
+
+        KeyRetrieverRunner runner = new KeyRetrieverRunner(keyRetriever, this);
+        engine.getKeyRetrieverWorker().requestKeyRetrieval(runner);
+    }
+
+    public void initSigningUnits() throws Exception {
+
+        logger.info("CertificateAuthority: Initializing " + (authorityID == null ? "host CA" : "authority " + authorityID));
+
+        try {
+            initCertSigningUnit();
+            initCRLSigningUnit();
+            initOCSPSigningUnit();
+
+        } catch (CAMissingCertException | CAMissingKeyException e) {
+            logger.warn("CertificateAuthority: CA signing key and cert not (yet) present in NSS database");
+            signingUnitException = e;
+            startKeyRetriever();
+
+        } catch (Exception e) {
+            throw new EBaseException(e);
+        }
+    }
+
+    public void checkForNewerCert() throws EBaseException {
+
+        logger.info("CertificateAuthority: Checking new CA cert for authority {}", authorityID);
+
+        logger.debug("CertificateAuthority: - new serial number: {}", authoritySerial == null ? null : "0x" + authoritySerial.toString(16));
+
+        if (authoritySerial == null) {
+            return;
+        }
+
+        if (mSigningUnit == null) {
+            // Signing units not initialised.  This can happen when LWCA
+            // key replication has not completed.  Ignore it and return.
+            return;
+        }
+
+        X509CertImpl caCertImpl = mSigningUnit.getCertImpl();
+        logger.debug("CertificateAuthority: - old serial number: 0x{}", caCertImpl.getSerialNumber().toString(16));
+
+        if (authoritySerial.equals(caCertImpl.getSerialNumber())) {
+            return;
+        }
+
+        // The authoritySerial recorded in LDAP differs from the
+        // certificate in NSSDB.  Import the newer cert.
+        //
+        // Note that the new serial number need not be greater,
+        // e.g. if random serial numbers are enabled.
+
+        logger.info("CertificateAuthority: Updating CA cert for authority {}", authorityID);
+
+        try {
+            org.mozilla.jss.crypto.X509Certificate oldCert = mSigningUnit.getCert();
+            CryptoManager manager = CryptoManager.getInstance();
+
+            // add new cert
+            X509CertImpl newCert = certRepository.getX509Certificate(authoritySerial);
+            manager.importUserCACertPackage(newCert.getEncoded(), mNickname);
+
+            // delete old cert
+            manager.getInternalKeyStorageToken().getCryptoStore().deleteCert(oldCert);
+
+            logger.info("CertificateAuthority: Reinitializing signing units after new certificate");
+            initCertSigningUnit();
+            initCRLSigningUnit();
+            initOCSPSigningUnit();
+
+        } catch (CAMissingCertException e) {
+            logger.warn("CertificateAuthority: CA signing cert not (yet) present in NSS database");
+            signingUnitException = e;
+
+        } catch (CAMissingKeyException e) {
+            logger.warn("CertificateAuthority: CA signing key not (yet) present in NSS database");
+            signingUnitException = e;
+
+        } catch (CertificateException e) {
+            throw new ECAException("Failed to update certificate", e);
+
+        } catch (NotInitializedException e) {
+            throw new ECAException("CryptoManager not initialized", e);
+
+        } catch (NicknameConflictException e) {
+            throw new ECAException("Failed to update certificate; nickname conflict", e);
+
+        } catch (UserCertConflictException e) {
+            throw new ECAException("Failed to update certificate; user cert conflict", e);
+
+        } catch (TokenException | NoSuchItemOnTokenException e) {
+            // really shouldn't happen
+            throw new ECAException("Failed to update certificate", e);
+
+        } catch (Exception e) {
+            throw new EBaseException(e);
+        }
+    }
+
+    /**
+     * Starts up this subsystem.
+     */
+    @Override
+    public void startup() throws EBaseException {
+    }
+
+    public X509CRLImpl sign(X509CRLImpl crl, String algname) throws Exception {
+
+        X509CRLImpl signedcrl = null;
+
+        try (DerOutputStream out = new DerOutputStream();
+                DerOutputStream tmp = new DerOutputStream()) {
 
             if (algname == null) {
                 algname = mSigningUnit.getDefaultAlgorithm();
@@ -918,75 +823,17 @@ public class CertificateAuthority implements IAuthority, ICertificateAuthority, 
             } else {
                 logger.warn("Failed to add signature to CRL object.");
             }
-
-        } catch (CRLException e) {
-            logger.error(CMS.getLogMessage("CMSCORE_CA_CA_SIGN_CRL", e.toString(), e.getMessage()), e);
-            throw new ECAException(
-                    CMS.getUserMessage("CMS_CA_SIGNING_CRL_FAILED", e.getMessage()), e);
-
-        } catch (X509ExtensionException e) {
-            logger.error(CMS.getLogMessage("CMSCORE_CA_CA_SIGN_CRL", e.toString(), e.getMessage()), e);
-            throw new ECAException(
-                    CMS.getUserMessage("CMS_CA_SIGNING_CRL_FAILED", e.getMessage()), e);
-
-        } catch (NoSuchAlgorithmException e) {
-            logger.error(CMS.getLogMessage("CMSCORE_CA_CA_SIGN_CRL", e.toString(), e.getMessage()), e);
-            throw new ECAException(CMS.getUserMessage("CMS_CA_SIGNING_CRL_FAILED", e.getMessage()), e);
-
-        } catch (IOException e) {
-            logger.error(CMS.getLogMessage("CMSCORE_CA_CA_SIGN_CRL", e.toString(), e.getMessage()), e);
-            throw new ECAException(
-                    CMS.getUserMessage("CMS_CA_SIGNING_CRL_FAILED", e.getMessage()), e);
-
-        } catch (SignatureException e) {
-            logger.error(CMS.getUserMessage("CMS_CA_SIGNING_OPERATION_FAILED", e.toString()), e);
-            engine.checkForAndAutoShutdown();
-            throw new EBaseException(e);
-
-        } catch (Exception e) {
-            logger.error("Unable to sign data: " + e.getMessage(), e);
-            throw new EBaseException(e);
-
-        } finally {
-            if (statsSub != null) {
-                statsSub.endTiming("signing");
-            }
         }
 
         return signedcrl;
     }
 
-    /**
-     * Signs the given certificate info using specified signing algorithm
-     * If no algorithm is specified the CA's default algorithm is used.
-     *
-     * @param certInfo the certificate info to be signed.
-     * @param algname the signing algorithm to use. These are names defined
-     *            in JCA, such as MD5withRSA, etc. If null the CA's default
-     *            signing algorithm will be used.
-     * @return signed certificate
-     * @exception EBaseException failed to sign certificate
-     */
-    public X509CertImpl sign(X509CertInfo certInfo, String algname)
-            throws EBaseException {
-
-        CAEngine engine = CAEngine.getInstance();
-        ensureReady();
+    public X509CertImpl sign(X509CertInfo certInfo, String algname) throws Exception {
 
         X509CertImpl signedcert = null;
 
-        IStatsSubsystem statsSub = (IStatsSubsystem) engine.getSubsystem(IStatsSubsystem.ID);
-        if (statsSub != null) {
-            statsSub.startTiming("signing");
-        }
-
         try (DerOutputStream out = new DerOutputStream();
                 DerOutputStream tmp = new DerOutputStream()) {
-
-            if (certInfo == null) {
-                logger.warn(CMS.getLogMessage("CMSCORE_CA_CA_NO_CERTINFO"));
-                return null;
-            }
 
             if (algname == null) {
                 algname = mSigningUnit.getDefaultAlgorithm();
@@ -1013,7 +860,7 @@ public class CertificateAuthority implements IAuthority, ICertificateAuthority, 
             out.write(DerValue.tag_Sequence, tmp);
             //logger.info("CertificateAuthority: done signing");
 
-            switch (engine.getFastSigning()) {
+            switch (fastSigning) {
             case FASTSIGNING_DISABLED:
                 signedcert = new X509CertImpl(out.toByteArray());
                 break;
@@ -1025,70 +872,13 @@ public class CertificateAuthority implements IAuthority, ICertificateAuthority, 
             default:
                 break;
             }
-
-        } catch (NoSuchAlgorithmException e) {
-            logger.error(CMS.getLogMessage("CMSCORE_CA_CA_SIGN_CERT", e.toString(), e.getMessage()), e);
-            throw new ECAException(CMS.getUserMessage("CMS_CA_SIGNING_CERT_FAILED", e.getMessage()), e);
-
-        } catch (IOException e) {
-            logger.error(CMS.getLogMessage("CMSCORE_CA_CA_SIGN_CERT", e.toString(), e.getMessage()), e);
-            throw new ECAException(
-                    CMS.getUserMessage("CMS_CA_SIGNING_CERT_FAILED", e.getMessage()), e);
-
-        } catch (CertificateException e) {
-            logger.error(CMS.getLogMessage("CMSCORE_CA_CA_SIGN_CERT", e.toString(), e.getMessage()), e);
-            throw new ECAException(
-                    CMS.getUserMessage("CMS_CA_SIGNING_CERT_FAILED", e.getMessage()), e);
-
-
-        } catch (SignatureException e) {
-            logger.error(CMS.getUserMessage("CMS_CA_SIGNING_OPERATION_FAILED", e.toString()), e);
-            engine.checkForAndAutoShutdown();
-            throw new EBaseException(e);
-
-        } catch (Exception e) {
-            logger.error("Unable to sign data: " + e.getMessage(), e);
-            throw new EBaseException(e);
-
-        } finally {
-            if (statsSub != null) {
-                statsSub.endTiming("signing");
-            }
         }
+
         return signedcert;
     }
 
-    /**
-     * Sign a byte array using the specified algorithm.
-     * If algorithm is null the CA's default algorithm is used.
-     * <p>
-     *
-     * @param data the data to be signed in a byte array.
-     * @param algname the algorithm to use.
-     * @return the signature in a byte array.
-     */
-    public byte[] sign(byte[] data, String algname)
-            throws EBaseException {
-
-        CAEngine engine = CAEngine.getInstance();
-        ensureReady();
-
-        try {
-            return mSigningUnit.sign(data, algname);
-
-        } catch (NoSuchAlgorithmException e) {
-            logger.error(CMS.getLogMessage("OPERATION_ERROR", e.toString()), e);
-            throw new ECAException(CMS.getUserMessage("CMS_CA_SIGNING_ALGOR_NOT_SUPPORTED", algname), e);
-
-        } catch (SignatureException e) {
-            logger.error(CMS.getUserMessage("CMS_CA_SIGNING_OPERATION_FAILED", e.toString()), e);
-            engine.checkForAndAutoShutdown();
-            throw new EBaseException(e);
-
-        } catch (Exception e) {
-            logger.error("Unable to sign data: " + e.getMessage(), e);
-            throw new EBaseException(e);
-        }
+    public byte[] sign(byte[] data, String algname) throws Exception {
+        return mSigningUnit.sign(data, algname);
     }
 
     /**
@@ -1101,16 +891,20 @@ public class CertificateAuthority implements IAuthority, ICertificateAuthority, 
     }
 
     /**
-     * Retrieves certificate chains of this CA.
+     * Retrieves the CA certificate chain.
      *
-     * @return this CA's cert chain.
+     * @return the CA certificate chain or null if the signing unit is not initialised
      */
-    @Override
     public CertificateChain getCACertChain() {
+        if (mSigningUnit == null) return null;
         return mSigningUnit.getCertChain();
     }
 
-    @Override
+    /**
+     * Retrieves the CA certificate.
+     *
+     * @return the CA certificate
+     */
     public X509CertImpl getCACert() throws EBaseException {
 
         X509CertImpl caCertImpl = mSigningUnit.getCertImpl();
@@ -1118,19 +912,28 @@ public class CertificateAuthority implements IAuthority, ICertificateAuthority, 
             return caCertImpl;
         }
 
-        String cert = mConfig.getString("signing.cert");
-        logger.debug("CertificateAuthority: CA signing cert: " + cert);
+        String certName = mConfig.getString("signing.certnickname");
+        String tokenName = mConfig.getString("signing.tokenname");
 
-        if (StringUtils.isEmpty(cert)) {
-            logger.error("CertificateAuthority: Missing CA signing certificate");
-            throw new EBaseException("Missing CA signing certificate");
+        if(!CryptoUtil.isInternalToken(tokenName)) {
+            certName = tokenName + ":" + certName;
         }
 
-        byte[] bytes = Utils.base64decode(cert);
-        logger.debug("CertificateAuthority: size: " + bytes.length + " bytes");
+        logger.debug("CertificateAuthority: Getting CA signing cert: " + certName);
+
+        CryptoManager manager;
+        X509Certificate caCert;
+        try {
+            manager= CryptoManager.getInstance();
+            caCert = manager.findCertByNickname(certName);
+        } catch (ObjectNotFoundException | NotInitializedException | TokenException e) {
+            logger.error("CertificateAuthority: Unable to find CA signing certificate: " + e.getMessage(), e);
+            throw new EBaseException("Unable to find CA signing certificate: " + e.getMessage(), e);
+        }
 
         try {
-            return new X509CertImpl(bytes);
+
+            return new X509CertImpl(caCert.getEncoded());
 
         } catch (CertificateException e) {
             logger.error("Unable to parse CA signing cert: " + e.getMessage(), e);
@@ -1138,8 +941,13 @@ public class CertificateAuthority implements IAuthority, ICertificateAuthority, 
         }
     }
 
-    @Override
+    /**
+     * Retrieves the CA certificate.
+     *
+     * @return the CA certificate or null if the signing unit is not initialised
+     */
     public org.mozilla.jss.crypto.X509Certificate getCaX509Cert() {
+        if (mSigningUnit == null) return null;
         return mSigningUnit.getCert();
     }
 
@@ -1180,112 +988,6 @@ public class CertificateAuthority implements IAuthority, ICertificateAuthority, 
         }
 
         return mCASigningAlgorithms;
-    }
-
-    //////////
-    // Initialization routines.
-    //
-
-    public synchronized void initCertSigningUnit() throws Exception {
-
-        logger.info("CertificateAuthority: Initializing cert signing unit");
-
-        SigningUnitConfig caSigningCfg = mConfig.getSigningUnitConfig();
-
-        mSigningUnit = new CASigningUnit();
-        mSigningUnit.init(caSigningCfg, mNickname);
-
-        hasKeys = true;
-        signingUnitException = null;
-
-        mNickname = mSigningUnit.getNickname();
-
-        X509Certificate caCert = mSigningUnit.getCert();
-        logger.info("CertificateAuthority: - nickname: " + caCert.getNickname());
-
-        X509CertImpl caCertImpl = mSigningUnit.getCertImpl();
-        mName = caCertImpl.getSubjectName();
-
-        getCASigningAlgorithms();
-
-        // This ensures the isserDN and subjectDN have the same encoding
-        // as that of the CA signing cert.
-        mSubjectObj = caCertImpl.getSubjectObj();
-        logger.debug("CertificateAuthority: - subject DN: " + mSubjectObj);
-
-        // The mIssuerObj is the "issuerDN" object for the certs issued by this CA,
-        // not the isserDN object of the CA signing cert unless the it is self-signed.
-        X500Name issuerName = (X500Name) mSubjectObj.get(CertificateIssuerName.DN_NAME);
-        mIssuerObj = new CertificateIssuerName(issuerName);
-        logger.debug("CertificateAuthority: - issuer DN: " + mIssuerObj);
-
-        String certSigningSKI = CryptoUtil.getSKIString(caCertImpl);
-
-        if (hostCA) {
-            // generate cert info without authority ID
-            signedAuditLogger.log(CertSigningInfoEvent.createSuccessEvent(ILogger.SYSTEM_UID, certSigningSKI));
-
-        } else {
-            // generate cert signing info with authority ID
-            signedAuditLogger.log(CertSigningInfoEvent.createSuccessEvent(ILogger.SYSTEM_UID, certSigningSKI, authorityID));
-        }
-    }
-
-
-    public synchronized void initCRLSigningUnit() throws Exception {
-
-        logger.info("CertificateAuthority: Initializing CRL signing unit");
-
-        SigningUnitConfig crlSigningConfig = mConfig.getCRLSigningUnitConfig();
-
-        if (hostCA && crlSigningConfig != null && crlSigningConfig.size() > 0) {
-            mCRLSigningUnit = new CASigningUnit();
-            mCRLSigningUnit.init(crlSigningConfig, null);
-        } else {
-            mCRLSigningUnit = mSigningUnit;
-        }
-
-        X509Certificate crlCert = mCRLSigningUnit.getCert();
-        logger.info("CertificateAuthority: - nickname: " + crlCert.getNickname());
-
-        X509CertImpl crlCertImpl = mCRLSigningUnit.getCertImpl();
-        String crlSigningSKI = CryptoUtil.getSKIString(crlCertImpl);
-
-        if (hostCA) {
-            // generate CRL signing info without authority ID
-            signedAuditLogger.log(CRLSigningInfoEvent.createSuccessEvent(ILogger.SYSTEM_UID, crlSigningSKI));
-
-        } else {
-            // don't generate CRL signing info since LWCA doesn't support CRL
-        }
-    }
-
-    public synchronized void initOCSPSigningUnit() throws Exception {
-
-        logger.info("CertificateAuthority: Initializing OCSP signing unit");
-
-        SigningUnitConfig ocspSigningConfig = mConfig.getOCSPSigningUnitConfig();
-
-        if (hostCA && ocspSigningConfig != null && ocspSigningConfig.size() > 0) {
-            mOCSPSigningUnit = new CASigningUnit();
-            mOCSPSigningUnit.init(ocspSigningConfig, null);
-        } else {
-            mOCSPSigningUnit = mSigningUnit;
-        }
-
-        X509Certificate ocspCert = mOCSPSigningUnit.getCert();
-        logger.info("CertificateAuthority: - nickname: " + ocspCert.getNickname());
-
-        X509CertImpl ocspCertImpl = mOCSPSigningUnit.getCertImpl();
-        String ocspSigningSKI = CryptoUtil.getSKIString(ocspCertImpl);
-
-        if (hostCA) {
-            // generate OCSP signing info without authority ID
-            signedAuditLogger.log(OCSPSigningInfoEvent.createSuccessEvent(ILogger.SYSTEM_UID, ocspSigningSKI));
-        } else {
-            // generate OCSP signing info with authority ID
-            signedAuditLogger.log(OCSPSigningInfoEvent.createSuccessEvent(ILogger.SYSTEM_UID, ocspSigningSKI, authorityID));
-        }
     }
 
     /**
@@ -1391,89 +1093,23 @@ public class CertificateAuthority implements IAuthority, ICertificateAuthority, 
          --(excluding the tag and length fields)
          */
         PublicKey publicKey = getOCSPSigningUnit().getPublicKey();
-        MessageDigest md = null;
-
+        X509Key key = new X509Key();
         try {
-            md = MessageDigest.getInstance("SHA1");
-        } catch (NoSuchAlgorithmException e) {
+            key.decode(publicKey.getEncoded());
+        } catch (InvalidKeyException e) {
+            logger.error("CA - OCSP signing key not accessible");
             return null;
         }
-        md.update(publicKey.getEncoded());
-        byte digested[] = md.digest();
-
+        byte[] digested = CryptoUtil.generateKeyIdentifier(key.getKey());
         return new KeyHashID(new OCTET_STRING(digested));
     }
 
-    /**
-     * Process OCSPRequest.
-     */
-    @Override
-    public OCSPResponse validate(OCSPRequest request)
-            throws EBaseException {
-
-        CAEngine engine = CAEngine.getInstance();
-        if (!engine.getEnableOCSP()) {
-            logger.debug("CertificateAuthority: OCSP service disabled");
-            throw new EBaseException("OCSP service disabled");
-        }
-
-        TBSRequest tbsReq = request.getTBSRequest();
-        if (tbsReq.getRequestCount() == 0) {
-            logger.error(CMS.getLogMessage("OCSP_REQUEST_FAILURE", "No Request Found"));
-            throw new EBaseException("OCSP request is empty");
-        }
-
-        /* An OCSP request can contain CertIDs for certificates
-         * issued by different CAs, but each SingleResponse is valid
-         * only if the combined response was signed by its issuer or
-         * an authorised OCSP signing delegate.
-         *
-         * Even though it is silly to send an OCSP request
-         * asking about certs issued by different CAs, we must
-         * employ some heuristic to deal with this case. Our
-         * heuristic is:
-         *
-         * 0. If CAEngine has no CAs, then lightweight CAs are not
-         *    enabled.  There is only one CA, and 'this' is it.  Go
-         *    straight to validation.
-         *
-         * 1. Find the issuer of the cert identified by the first
-         *    CertID in the request.
-         *
-         * 2. If this CA is *not* the issuer, look up the issuer
-         *    by its DN in CAEngine.  If not found, fail.  If
-         *    found, dispatch to its 'validate' method.  Otherwise
-         *    continue.
-         *
-         * 3. If this CA is NOT the issuing CA, we locate the
-         *    issuing CA and dispatch to its 'validate' method.
-         *    Otherwise, we move forward to generate and sign the
-         *    aggregate OCSP response.
-         */
-        CertificateAuthority ocspCA = this;
-        if (engine.getCAs().size() > 0 && tbsReq.getRequestCount() > 0) {
-            Request req = tbsReq.getRequestAt(0);
-            BigInteger serialNo = req.getCertID().getSerialNumber();
-
-            CertificateRepository certificateRepository = engine.getCertificateRepository();
-            X509CertImpl cert = certificateRepository.getX509Certificate(serialNo);
-
-            X500Name certIssuerDN = cert.getIssuerName();
-            ocspCA = engine.getCA(certIssuerDN);
-        }
-
-        if (ocspCA == null) {
-            logger.error("CertificateAuthority: Could not locate issuing CA");
-            throw new CANotFoundException("Could not locate issuing CA");
-        }
-
-        if (ocspCA != this)
-            return ((IOCSPService) ocspCA).validate(request);
+    public OCSPResponse validate(TBSRequest tbsReq)throws EBaseException {
 
         logger.debug("CertificateAuthority: validating OCSP request");
 
         mNumOCSPRequest++;
-        IStatsSubsystem statsSub = (IStatsSubsystem) engine.getSubsystem(IStatsSubsystem.ID);
+        StatsSubsystem statsSub = (StatsSubsystem) engine.getSubsystem(StatsSubsystem.ID);
         long startTime = new Date().getTime();
 
         try {
@@ -1491,7 +1127,13 @@ public class CertificateAuthority implements IAuthority, ICertificateAuthority, 
 
             for (int i = 0; i < tbsReq.getRequestCount(); i++) {
                 Request req = tbsReq.getRequestAt(i);
+
+                CertID certID = req.getCertID();
+                logger.info("CertificateAuthority: Checking cert 0x{} status", certID.getSerialNumber().toString(16));
+
                 SingleResponse sr = processRequest(req);
+                logger.info("CertificateAuthority: - status: {}", sr.getCertStatus());
+
                 singleResponses.addElement(sr);
             }
 
@@ -1511,7 +1153,7 @@ public class CertificateAuthority implements IAuthority, ICertificateAuthority, 
 
             ResponderID rid = null;
 
-            if (engine.getOCSPResponderByName()) {
+            if (ocspResponderByName) {
                 if (mResponderIDByName == null) {
                     mResponderIDByName = getResponderIDByName();
                 }
@@ -1547,6 +1189,7 @@ public class CertificateAuthority implements IAuthority, ICertificateAuthority, 
 
             long signStartTime = new Date().getTime();
 
+            logger.info("CertificateAuthority: Signing OCSP response");
             BasicOCSPResponse basicRes = sign(rd);
 
             long signEndTime = new Date().getTime();
@@ -1627,117 +1270,141 @@ public class CertificateAuthority implements IAuthority, ICertificateAuthority, 
         }
     }
 
-    private SingleResponse processRequest(Request req) {
+    public SingleResponse getCertStatusFromDB(Request request) {
+
+        CertID certID = request.getCertID();
+        INTEGER serialNumber = certID.getSerialNumber();
+        CertStatus certStatus = null;
+
+        try {
+            CertRecord rec = certRepository.readCertificateRecord(serialNumber);
+            String status = rec.getStatus();
+
+            if (status == null) {
+                certStatus = new UnknownInfo();
+
+            } else if (status.equals(CertRecord.STATUS_VALID)) {
+                certStatus = new GoodInfo();
+
+            } else if (status.equals(CertRecord.STATUS_INVALID)) {  // not yet valid
+                certStatus = new UnknownInfo();
+
+            } else if (status.equals(CertRecord.STATUS_REVOKED)) {
+                certStatus = new RevokedInfo(new GeneralizedTime(rec.getRevokedOn()));
+
+            } else if (status.equals(CertRecord.STATUS_EXPIRED)) {
+                certStatus = new UnknownInfo();
+
+            } else if (status.equals(CertRecord.STATUS_REVOKED_EXPIRED)) {
+                certStatus = new RevokedInfo(new GeneralizedTime(rec.getRevokedOn()));
+
+            } else {
+                certStatus = new UnknownInfo();
+            }
+
+        } catch (DBRecordNotFoundException e) {
+            logger.info("CertificateAuthority: Cert record {} not found", serialNumber);
+            certStatus = new UnknownInfo(); // not issued by this CA
+
+        } catch (Exception e) {
+            // internal error
+            logger.error("CertificateAuthority: Unable to retrieve cert record: " + e.getMessage(), e);
+            certStatus = new UnknownInfo();
+        }
+
+        GeneralizedTime thisUpdate = new GeneralizedTime(new Date());
+        // We are not using a CRL cache for generating OCSP
+        // responses, so there is no reasonable value for nextUpdate.
+        return new SingleResponse(certID, certStatus, thisUpdate, null);
+    }
+
+    public SingleResponse getCertStatusFromCRL(Request request) throws EBaseException {
+
+        boolean ocspUseCache = mConfig.getOCSPUseCache();
+
+        if (!ocspUseCache) {
+            return null;
+        }
 
         CAEngine engine = CAEngine.getInstance();
-        CertificateRepository certificateRepository = engine.getCertificateRepository();
+        String issuingPointId = mConfig.getOCSPUseCacheIssuingPointId();
+        CRLIssuingPoint crlIssuingPoint = engine.getCRLIssuingPoint(issuingPointId);
+
+        if (!crlIssuingPoint.isCRLCacheEnabled()) {
+            return null;
+        }
+
+        // only do this if cache is enabled
+
+        CertID certID = request.getCertID();
+        INTEGER serialNumber = certID.getSerialNumber();
+        CertStatus certStatus = null;
+
+        BigInteger sno = new BigInteger(serialNumber.toString());
+        boolean checkDeltaCache = mConfig.getOSPUseCacheCheckDeltaCache();
+        boolean includeExpiredCerts = mConfig.getOCSPUseCacheIncludeExpiredCerts();
+
+        Date revokedOn = crlIssuingPoint.getRevocationDateFromCache(
+                sno, checkDeltaCache, includeExpiredCerts);
+
+        if (revokedOn == null) {
+            certStatus = new GoodInfo();
+        } else {
+            certStatus = new RevokedInfo(new GeneralizedTime(revokedOn));
+        }
+
+        GeneralizedTime thisUpdate = new GeneralizedTime(new Date());
+
+        /* set nextUpdate to the nextUpdate time of the CRL */
+        GeneralizedTime nextUpdate = null;
+        Date crlNextUpdate = crlIssuingPoint.getNextUpdate();
+        if (crlNextUpdate != null) {
+            nextUpdate = new GeneralizedTime(crlNextUpdate);
+        }
+
+        return new SingleResponse(certID, certStatus, thisUpdate, nextUpdate);
+    }
+
+    public SingleResponse processRequest(Request req) throws EBaseException {
+
+        String name = "CertificateAuthority: processRequest: ";
+
+        X509CertImpl caCert = mSigningUnit.getCertImpl();
+        X509Key key = (X509Key) caCert.getPublicKey();
 
         CertID cid = req.getCertID();
         INTEGER serialNo = cid.getSerialNumber();
-        logger.debug("CertificateAuthority: processing request for cert 0x" + serialNo.toString(16));
-
-        CertStatus certStatus = null;
-        GeneralizedTime thisUpdate = new GeneralizedTime(new Date());
+        logger.debug( name + "for cert 0x" + serialNo.toString(16));
 
         byte[] nameHash = null;
+        byte[] keyHash = null;
         String digestName = cid.getDigestName();
         if (digestName != null) {
             try {
                 MessageDigest md = MessageDigest.getInstance(digestName);
                 nameHash = md.digest(mName.getEncoded());
+                keyHash = md.digest(key.getKey());
             } catch (NoSuchAlgorithmException | IOException e) {
+                logger.warn("CertificateAuthority: OCSP request hash algorithm " + digestName + " not recognised: " + e.getMessage(), e);
             }
         }
-        if (!Arrays.equals(cid.getIssuerNameHash().toByteArray(), nameHash)) {
+        if (!Arrays.equals(cid.getIssuerNameHash().toByteArray(), nameHash) ||
+                !Arrays.equals(cid.getIssuerKeyHash().toByteArray(), keyHash)) {
             // issuer of cert is not this CA (or we couldn't work
             // out whether it is or not due to unknown hash alg);
             // do not return status information for this cert
+
+            GeneralizedTime thisUpdate = new GeneralizedTime(new Date());
             return new SingleResponse(cid, new UnknownInfo(), thisUpdate, null);
         }
 
-        boolean ocspUseCache = true;
+        SingleResponse response = getCertStatusFromCRL(req);
 
-        try {
-            /* enable OCSP cache by default */
-            ocspUseCache = mConfig.getBoolean("ocspUseCache", false);
-        } catch (EBaseException e) {
+        if (response != null) {
+            return response;
         }
 
-        if (ocspUseCache) {
-            String issuingPointId = PROP_MASTER_CRL;
-
-            try {
-                issuingPointId = mConfig.getString(
-                            "ocspUseCacheIssuingPointId", PROP_MASTER_CRL);
-
-            } catch (EBaseException e) {
-            }
-
-            CRLIssuingPoint point = engine.getCRLIssuingPoint(issuingPointId);
-
-            /* set nextUpdate to the nextUpdate time of the CRL */
-            GeneralizedTime nextUpdate = null;
-            Date crlNextUpdate = point.getNextUpdate();
-            if (crlNextUpdate != null)
-                nextUpdate = new GeneralizedTime(crlNextUpdate);
-
-            if (point.isCRLCacheEnabled()) {
-                // only do this if cache is enabled
-                BigInteger sno = new BigInteger(serialNo.toString());
-                boolean checkDeltaCache = false;
-                boolean includeExpiredCerts = false;
-
-                try {
-                    checkDeltaCache = mConfig.getBoolean("ocspUseCacheCheckDeltaCache", false);
-                } catch (EBaseException e) {
-                }
-                try {
-                    includeExpiredCerts = mConfig.getBoolean("ocspUseCacheIncludeExpiredCerts", false);
-                } catch (EBaseException e) {
-                }
-                Date revokedOn = point.getRevocationDateFromCache(
-                        sno, checkDeltaCache, includeExpiredCerts);
-
-                if (revokedOn == null) {
-                    certStatus = new GoodInfo();
-                } else {
-                    certStatus = new RevokedInfo(new GeneralizedTime(revokedOn));
-                }
-                return new SingleResponse(cid, certStatus, thisUpdate, nextUpdate);
-            }
-        }
-
-        try {
-            CertRecord rec = certificateRepository.readCertificateRecord(serialNo);
-            String status = rec.getStatus();
-
-            if (status == null) {
-                certStatus = new UnknownInfo();
-            } else if (status.equals(CertRecord.STATUS_VALID)) {
-                certStatus = new GoodInfo();
-            } else if (status.equals(CertRecord.STATUS_INVALID)) {
-                // not yet valid
-                certStatus = new UnknownInfo();
-            } else if (status.equals(CertRecord.STATUS_REVOKED)) {
-                certStatus = new RevokedInfo(new GeneralizedTime(rec.getRevokedOn()));
-            } else if (status.equals(CertRecord.STATUS_EXPIRED)) {
-                certStatus = new UnknownInfo();
-            } else if (status.equals(CertRecord.STATUS_REVOKED_EXPIRED)) {
-                certStatus = new RevokedInfo(new GeneralizedTime(rec.getRevokedOn()));
-            } else {
-                certStatus = new UnknownInfo();
-            }
-        } catch (Exception e) {
-            // not found
-            certStatus = new UnknownInfo(); // not issued not all
-        }
-
-        return new SingleResponse(
-            cid, certStatus, thisUpdate,
-            /* We are not using a CRL cache for generating OCSP
-             * responses, so there is no reasonable value for
-             * nextUpdate. */
-            null /* nextUpdate */);
+        return getCertStatusFromDB(req);
     }
 
     /**
@@ -1758,6 +1425,14 @@ public class CertificateAuthority implements IAuthority, ICertificateAuthority, 
         return authorityParentID;
     }
 
+    public BigInteger getAuthoritySerial() {
+        return authoritySerial;
+    }
+
+    public void setAuthoritySerial(BigInteger serial) {
+        authoritySerial = serial;
+    }
+
     /**
      * Return CA description.  May be null.
      */
@@ -1773,228 +1448,103 @@ public class CertificateAuthority implements IAuthority, ICertificateAuthority, 
         return authorityKeyHosts;
     }
 
-    public void ensureAuthorityDNAvailable(X500Name dn)
-            throws IssuerUnavailableException {
+    public KeyPair generateKeyPair(CryptoToken token) throws Exception {
 
-        CAEngine engine = CAEngine.getInstance();
-        for (CertificateAuthority ca : engine.getCAs()) {
-            if (ca.getX500Name().equals(dn))
-                throw new IssuerUnavailableException(
-                    "DN '" + dn + "' is used by an existing authority");
+        KeyPairGenerator gen = null;
+
+        PrivateKey thisPriv = mSigningUnit.getPrivateKey();
+
+        if (thisPriv instanceof PK11PrivKey pKey) {
+            if (pKey.getType() == Type.RSA) {
+                logger.info("CertificateAuthority: generating RSA key");
+                gen = token.getKeyPairGenerator(KeyPairAlgorithm.RSA);
+                gen.initialize(pKey.getStrength());
+                return gen.genKeyPair();
+            }
+            if (pKey.getType() == Type.EC) {
+                logger.info("CertificateAuthority: generating EC key");
+                gen = token.getKeyPairGenerator(KeyPairAlgorithm.EC);
+                String curveName = null;
+                try {
+                    X509CertImpl caCertImpl = mSigningUnit.getCertImpl();
+                    if (caCertImpl != null) {
+                        X509Key caPubKey = (X509Key) caCertImpl.get(X509CertImpl.PUBLIC_KEY);
+                        java.util.Vector<String> curves = CryptoUtil.getECKeyCurve(caPubKey);
+                        if (curves != null && !curves.isEmpty()) {
+                            curveName = curves.firstElement();
+                        }
+                    }
+                } catch (Exception e) {
+                    logger.warn("CertificateAuthority: failed to get EC curve name from parent certificate: " + e.getMessage());
+                }
+                if (curveName != null) {
+                    gen.initialize(gen.getCurveCodeByName(curveName));
+                } else {
+                    gen.initialize(new ECGenParameterSpec(ECCurve.P384.getNames()[0]));
+                }
+                return gen.genKeyPair();
+            }
+            if (pKey.getType() == Type.MLDSA44 ||
+                    pKey.getType() == Type.MLDSA65 ||
+                    pKey.getType() == Type.MLDSA87) {
+                logger.info("CertificateAuthority: generating MLDSA key");
+                gen = token.getKeyPairGenerator(KeyPairAlgorithm.MLDSA);
+                gen.initialize(new NamedParameterSpec(pKey.getType().toString()));
+                return gen.genKeyPair();
+            }
         }
-    }
 
-    public X509CertImpl generateSigningCert(
-            X500Name subjectX500Name,
-            AuthToken authToken)
-            throws Exception {
-
-        CryptoManager cryptoManager = CryptoManager.getInstance();
-
-        // TODO: read PROP_TOKEN_NAME config
-        CryptoToken token = cryptoManager.getInternalKeyStorageToken();
-
+        PublicKey thisPub = mSigningUnit.getPublicKey();
         logger.info("CertificateAuthority: generating RSA key");
 
         // Key size of sub-CA shall be key size of this CA.
         // If the key is not RSA (e.g. EC) default to 3072 bits.
         // TODO: key generation parameters
-        KeyPairGenerator gen = token.getKeyPairGenerator(KeyPairAlgorithm.RSA);
+        gen = token.getKeyPairGenerator(KeyPairAlgorithm.RSA);
         int keySize = 3072;
-        PublicKey thisPub = mSigningUnit.getPublicKey();
         if (thisPub instanceof RSAKey) {
             keySize = ((RSAKey) thisPub).getModulus().bitLength();
         }
         gen.initialize(keySize);
+        return gen.genKeyPair();
+    }
 
-        KeyPair keypair = gen.genKeyPair();
-        PublicKey pub = keypair.getPublic();
-        X509Key x509key = CryptoUtil.createX509Key(pub);
+    public PKCS10 generateCertRequest(
+            KeyPair keypair,
+            X500Name subjectX500Name) throws Exception {
 
         logger.info("CertificateAuthority: creating PKCS #10 request");
 
+        PublicKey pub = keypair.getPublic();
+        X509Key x509key = CryptoUtil.createX509Key(pub);
         PKCS10 pkcs10 = new PKCS10(x509key);
-        Signature signature = Signature.getInstance("SHA256withRSA");
+        PrivateKey priv = keypair.getPrivate();
+        Signature signature = switch (priv.getAlgorithm()) {
+            case "RSA" -> Signature.getInstance("SHA256withRSA");
+            case "EC" -> Signature.getInstance("SHA256withECDSA");
+            case "ML-DSA" -> {
+                if (priv instanceof PK11PrivKey pKey) {
+                    yield Signature.getInstance(pKey.getType().toString());
+                }
+                throw new ECAException("ML-DSA key not handled by JSS");
+            }
+            default -> {
+                logger.warn("Private key type not recognised. Try with SHA256withRSA signature");
+                yield Signature.getInstance("SHA256withRSA");
+            }
+        };
         signature.initSign(keypair.getPrivate());
         pkcs10.encodeAndSign(new X500Signer(signature, subjectX500Name));
-        String pkcs10String = CertUtil.toPEM(pkcs10);
 
-        logger.info("CertificateAuthority: signing certificate");
-
-        CAEngine engine = CAEngine.getInstance();
-        ProfileSubsystem ps = engine.getProfileSubsystem();
-        String profileId = "caCACert";
-        Profile profile = ps.getProfile(profileId);
-
-        ArgBlock argBlock = new ArgBlock();
-        argBlock.set("cert_request_type", "pkcs10");
-        argBlock.set("cert_request", pkcs10String);
-
-        Locale locale = Locale.getDefault();
-        CertEnrollmentRequest certRequest =
-            CertEnrollmentRequestFactory.create(argBlock, profile, locale);
-        EnrollmentProcessor processor = new EnrollmentProcessor("createSubCA", locale);
-
-        Map<String, Object> resultMap = processor.processEnrollment(
-            certRequest, null, authorityID, null, authToken);
-
-        com.netscape.cmscore.request.Request[] requests = (com.netscape.cmscore.request.Request[]) resultMap.get(CAProcessor.ARG_REQUESTS);
-        com.netscape.cmscore.request.Request request = requests[0];
-
-        Integer result = request.getExtDataInInteger(com.netscape.cmscore.request.Request.RESULT);
-        if (result != null && !result.equals(com.netscape.cmscore.request.Request.RES_SUCCESS)) {
-            throw new EBaseException("Unable to generate signing certificate: " + result);
-        }
-
-        RequestStatus requestStatus = request.getRequestStatus();
-        if (requestStatus != RequestStatus.COMPLETE) {
-            // The request did not complete.  Inference: something
-            // incorrect in the request (e.g. profile constraint
-            // violated).
-            String msg = "Unable to generate signing certificate: " + requestStatus;
-            String errorMsg = request.getExtDataInString(com.netscape.cmscore.request.Request.ERROR);
-            if (errorMsg != null) {
-                msg += ": " + errorMsg;
-            }
-            throw new BadRequestDataException(msg);
-        }
-
-        return request.getExtDataInCert(com.netscape.cmscore.request.Request.REQUEST_ISSUED_CERT);
-    }
-
-    /**
-     * Renew certificate of this CA.
-     */
-    public void renewAuthority(HttpServletRequest httpReq) throws Exception {
-
-        CAEngine engine = CAEngine.getInstance();
-
-        if (
-            authorityParentID != null
-            && !authorityParentID.equals(authorityID)
-        ) {
-            CertificateAuthority issuer = engine.getCA(authorityParentID);
-            issuer.ensureReady();
-        }
-
-        ProfileSubsystem ps = engine.getProfileSubsystem();
-        /* NOTE: hard-coding the profile to use for Lightweight CA renewal
-         * might be OK, but caManualRenewal was not the right one to use.
-         * As a consequence, we have an undesirable special case in
-         * RenewalProcessor.processRenewal().
-         *
-         * We should introduce a new profile specifically for LWCA renewal,
-         * with an authenticator and ACLs to match the authz requirements
-         * for the renewAuthority REST resource itself.  Then we can use
-         * it here, and remove the workaround from RenewalProcessor.
-         */
-        Profile profile = ps.getProfile("caManualRenewal");
-        CertEnrollmentRequest req = CertEnrollmentRequestFactory.create(
-            new ArgBlock(), profile, httpReq.getLocale());
-
-        X509CertImpl caCertImpl = mSigningUnit.getCertImpl();
-        req.setSerialNum(new CertId(caCertImpl.getSerialNumber()));
-
-        RenewalProcessor processor =
-            new RenewalProcessor("renewAuthority", httpReq.getLocale());
-        Map<String, Object> resultMap =
-            processor.processRenewal(req, httpReq, null);
-        com.netscape.cmscore.request.Request requests[] = (com.netscape.cmscore.request.Request[]) resultMap.get(CAProcessor.ARG_REQUESTS);
-        com.netscape.cmscore.request.Request request = requests[0];
-        Integer result = request.getExtDataInInteger(com.netscape.cmscore.request.Request.RESULT);
-        if (result != null && !result.equals(com.netscape.cmscore.request.Request.RES_SUCCESS))
-            throw new EBaseException("renewAuthority: certificate renewal submission resulted in error: " + result);
-        RequestStatus requestStatus = request.getRequestStatus();
-        if (requestStatus != RequestStatus.COMPLETE)
-            throw new EBaseException("renewAuthority: certificate renewal did not complete; status: " + requestStatus);
-        X509CertImpl cert = request.getExtDataInCert(com.netscape.cmscore.request.Request.REQUEST_ISSUED_CERT);
-        authoritySerial = cert.getSerialNumber();
-
-        engine.updateAuthoritySerialNumber(authorityID, authoritySerial);
-
-        // update cert in NSSDB
-        checkForNewerCert();
-    }
-
-    /**
-     * Delete this lightweight CA.
-     */
-    public synchronized void deleteAuthority(HttpServletRequest httpReq)
-            throws EBaseException {
-        if (hostCA)
-            throw new CATypeException("Cannot delete the host CA");
-
-        if (authorityEnabled)
-            throw new CAEnabledException("Must disable CA before deletion");
-
-        CAEngine engine = CAEngine.getInstance();
-        boolean hasSubCAs = false;
-
-        for (CertificateAuthority ca : engine.getCAs()) {
-            AuthorityID parentAID = ca.getAuthorityParentID();
-            if (parentAID != null && parentAID.equals(this.authorityID)) {
-                hasSubCAs = true;
-                break;
-            }
-        }
-
-        if (hasSubCAs)
-            throw new CANotLeafException("CA with sub-CAs cannot be deleted (delete sub-CAs first)");
-
-        revokeAuthority(httpReq);
-        engine.deleteAuthorityEntry(authorityID);
-        deleteAuthorityNSSDB();
-    }
-
-    /** Revoke the authority's certificate
-     *
-     * TODO: revocation reason, invalidity date parameters
-     */
-    private void revokeAuthority(HttpServletRequest httpReq)
-            throws EBaseException {
-
-        logger.debug("revokeAuthority: checking serial " + authoritySerial);
-
-        CAEngine engine = CAEngine.getInstance();
-        CertificateRepository certificateRepository = engine.getCertificateRepository();
-
-        CertRecord certRecord = certificateRepository.readCertificateRecord(authoritySerial);
-        String curStatus = certRecord.getStatus();
-        logger.debug("revokeAuthority: current cert status: " + curStatus);
-        if (curStatus.equals(CertRecord.STATUS_REVOKED)
-                || curStatus.equals(CertRecord.STATUS_REVOKED_EXPIRED)) {
-            return;  // already revoked
-        }
-
-        logger.debug("revokeAuthority: revoking cert");
-        RevocationProcessor processor = new RevocationProcessor(
-                "CertificateAuthority.revokeAuthority", httpReq.getLocale());
-        processor.setSerialNumber(new CertId(authoritySerial));
-        processor.setRevocationReason(RevocationReason.UNSPECIFIED);
-        processor.setAuthority(this);
-        try {
-            processor.createCRLExtension();
-        } catch (IOException e) {
-            throw new ECAException("Unable to create CRL extensions", e);
-        }
-
-        X509CertImpl caCertImpl = mSigningUnit.getCertImpl();
-        processor.addCertificateToRevoke(caCertImpl);
-
-        processor.createRevocationRequest();
-        processor.auditChangeRequest(ILogger.SUCCESS);
-        processor.processRevocationRequest();
-        processor.auditChangeRequestProcessed(ILogger.SUCCESS);
+        return pkcs10;
     }
 
     /** Delete keys and certs of this authority from NSSDB.
      */
-    void deleteAuthorityNSSDB() throws ECAException {
-        if (hostCA) {
-            String msg = "Attempt to delete host authority signing key; not proceeding";
-            logger.warn(msg);
-            return;
-        }
+    public void deleteAuthorityNSSDB() throws ECAException {
+
+        X509Certificate cert = mSigningUnit.getCert();
+        logger.info("CertificateAuthority: Removing cert " + cert.getNickname());
 
         CryptoManager cryptoManager;
         try {
@@ -2012,7 +1562,7 @@ public class CertificateAuthority implements IAuthority, ICertificateAuthority, 
         CryptoStore cryptoStore =
             cryptoManager.getInternalKeyStorageToken().getCryptoStore();
         try {
-            cryptoStore.deleteCert(mSigningUnit.getCert());
+            cryptoStore.deleteCert(cert);
         } catch (NoSuchItemOnTokenException e) {
             logger.warn("deleteAuthority: cert is not on token: " + e);
             // if the cert isn't there, never mind
@@ -2020,5 +1570,13 @@ public class CertificateAuthority implements IAuthority, ICertificateAuthority, 
             logger.error("deleteAuthority: TokenExcepetion while deleting cert: " + e.getMessage(), e);
             throw new ECAException("TokenException while deleting cert: " + e);
         }
+    }
+
+    /**
+     * Shutdowns this subsystem.
+     * <P>
+     */
+    @Override
+    public void shutdown() {
     }
 }

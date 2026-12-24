@@ -26,12 +26,13 @@ package com.netscape.cms.selftests;
 
 import java.util.Locale;
 
-import com.netscape.certsrv.logging.ILogEventListener;
+import com.netscape.certsrv.logging.LogEventListener;
 import com.netscape.certsrv.selftests.EDuplicateSelfTestException;
 import com.netscape.certsrv.selftests.EInvalidSelfTestException;
 import com.netscape.certsrv.selftests.EMissingSelfTestException;
 import com.netscape.certsrv.selftests.ESelfTestException;
 import com.netscape.cmscore.apps.CMS;
+import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.selftests.SelfTestSubsystem;
 
@@ -48,23 +49,21 @@ import com.netscape.cmscore.selftests.SelfTestSubsystem;
 public abstract class SelfTest {
 
     public static final String PROP_PLUGIN = "plugin";
-
-    // parameter information
     private static final String SELF_TEST_NAME = "SelfTest";
 
-    // variables associated with this specific object
+    protected CMSEngine engine;
     protected SelfTestSubsystem mSelfTestSubsystem;
     protected String mInstanceName = null;
-    protected ConfigStore mConfig;
+    protected SelfTestPluginConfig mConfig;
     protected String mPrefix = null;
 
-    /////////////////////
-    // default methods //
-    /////////////////////
+    public CMSEngine getCMSEngine() {
+        return engine;
+    }
 
-    ///////////////////////
-    // SelfTest methods //
-    ///////////////////////
+    public void setCMSEngine(CMSEngine engine) {
+        this.engine = engine;
+    }
 
     /**
      * Initializes this subsystem with the configuration store
@@ -105,7 +104,7 @@ public abstract class SelfTest {
         // compose self test plugin parameter property prefix
         String pluginPath = PROP_PLUGIN + "." + instanceName;
 
-        mConfig = parameters.getSubStore(pluginPath, ConfigStore.class);
+        mConfig = parameters.getSubStore(pluginPath, SelfTestPluginConfig.class);
 
         if ((mConfig != null) &&
                 (mConfig.getName() != null) &&
@@ -172,5 +171,5 @@ public abstract class SelfTest {
      * @param logger specifies logging subsystem
      * @exception Exception self test exception
      */
-    public abstract void runSelfTest(ILogEventListener logger) throws Exception;
+    public abstract void runSelfTest(LogEventListener logger) throws Exception;
 }

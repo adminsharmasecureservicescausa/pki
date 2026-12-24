@@ -82,8 +82,6 @@ PKI_SUBORDINATE_UNSUPPORTED_1 = \
 PKI_IOERROR_1 = "IOError:  %s!"
 PKI_KEYERROR_1 = "KeyError:  %s!"
 PKI_LARGEZIPFILE_ERROR_1 = "zipfile.LargeZipFile:  %s!"
-PKI_ARCHIVE_CONFIG_MESSAGE_1 = "Archiving configuration into %s"
-PKI_ARCHIVE_MANIFEST_MESSAGE_1 = "Archiving manifest into %s"
 PKI_OSERROR_1 = "OSError:  %s!"
 PKI_SHUTIL_ERROR_1 = "shutil.Error:  %s!"
 PKI_SUBPROCESS_ERROR_1 = "subprocess.CalledProcessError:  %s!"
@@ -98,9 +96,6 @@ PKI_UNABLE_TO_CREATE_LOG_DIRECTORY_1 = "Could not create log directory '%s'!"
 
 
 # PKI Deployment 'pkispawn' and 'pkidestroy' Messages
-PKIDESTROY_BEGIN_MESSAGE_2 = \
-    "BEGIN destroying %s subsystem in %s instance"
-PKIDESTROY_END_MESSAGE_2 = "END destroying %s subsystem in %s instance"
 PKIDESTROY_EPILOG = '''
 REMINDER:
 
@@ -114,10 +109,6 @@ REMINDER:
     prepended to the default PKI instance path which is placed in front
     of the specified '-i <instance>' parameter.
 '''
-PKISPAWN_BEGIN_MESSAGE_2 = \
-    "BEGIN spawning %s subsystem in %s instance"
-PKISPAWN_END_MESSAGE_2 = \
-    "END spawning %s subsystem in %s instance"
 PKISPAWN_EPILOG = """
 REMINDER:
 
@@ -202,9 +193,9 @@ PKIHELPER_DICTIONARY_INTERPOLATION_1 = \
 PKIHELPER_DICTIONARY_INTERPOLATION_2 = "Interpolation error (%s)"
 PKIHELPER_DIRECTORY_IS_EMPTY_1 = "directory '%s' is empty"
 PKIHELPER_DIRECTORY_IS_NOT_EMPTY_1 = "directory '%s' is NOT empty"
-PKIHELPER_GID_2 = "GID of '%s' is %s"
-PKIHELPER_GROUP_1 = "Retrieving GID for '%s'"
-PKIHELPER_GROUP_ADD_DEFAULT_2 = "Adding default GID '%s' for group '%s'"
+PKIHELPER_GID_2 = "GID of %s is %s"
+PKIHELPER_GROUP_1 = "Retrieving GID for %s"
+PKIHELPER_GROUP_ADD_DEFAULT_2 = "Adding default GID %s for group %s"
 PKIHELPER_GROUP_ADD_GID_KEYERROR_1 = "KeyError:  pki_gid %s"
 PKIHELPER_GROUP_ADD_KEYERROR_1 = "KeyError:  pki_group %s"
 PKIHELPER_HSM_CLONES_MUST_SHARE_HSM_MASTER_PRIVATE_KEYS = \
@@ -267,8 +258,6 @@ PKIHELPER_REGISTERED_SECURITY_MODULE_1 = \
 PKIHELPER_UNREGISTERED_SECURITY_MODULE_1 = \
     "security module '%s' is not registered."
 
-PKIHELPER_PKI_INSTANCE_SUBSYSTEMS_2 = \
-    "instance '%s' contains '%d' PKI subsystems"
 PKIHELPER_REMOVE_FILTER_SECTION_1 = "removing filter section from '%s'"
 PKIHELPER_RM_F_1 = "rm -f %s"
 PKIHELPER_RM_RF_1 = "rm -rf %s"
@@ -293,8 +282,6 @@ PKIHELPER_TOMCAT_INSTANCE_SUBSYSTEMS_2 = \
     "instance '%s' contains '%d' Tomcat PKI subsystems"
 PKIHELPER_TOUCH_1 = "touch %s"
 PKIHELPER_TPSCONNECTOR_UPDATE_FAILURE = "Failed to update TPS connector on TKS"
-PKIHELPER_TPSCONNECTOR_UPDATE_FAILURE_2 = \
-    "Failed to update TPS connector for %s:%s"
 PKIHELPER_UID_2 = "UID of '%s' is %s"
 PKIHELPER_UNDEFINED_CA_HOST_PORT = "CA Host or Port is undefined"
 PKIHELPER_UNDEFINED_CLIENT_DATABASE_PASSWORD_2 = \
@@ -307,9 +294,9 @@ PKIHELPER_UNDEFINED_HSM_TOKEN = \
 PKIHELPER_UNDEFINED_SUBSYSTEM_NICKNAME = "subsystem nickname not defined"
 PKIHELPER_UNDEFINED_TKS_HOST_PORT = "TKS Host or Port is undefined"
 PKIHELPER_UNDEFINED_TOKEN_PASSWD_1 = "Password for token '%s' not defined"
-PKIHELPER_USER_1 = "Retrieving UID for '%s'"
-PKIHELPER_USER_ADD_2 = "Adding UID '%s' for user '%s'"
-PKIHELPER_USER_ADD_DEFAULT_2 = "Adding default UID '%s' for user '%s'"
+PKIHELPER_USER_1 = "Retrieving UID for %s"
+PKIHELPER_USER_ADD_2 = "Adding UID %s for user %s"
+PKIHELPER_USER_ADD_DEFAULT_2 = "Adding default UID %s for user %s"
 PKIHELPER_USER_ADD_KEYERROR_1 = "KeyError:  pki_user %s"
 PKIHELPER_USER_ADD_UID_KEYERROR_1 = "KeyError:  pki_uid %s"
 
@@ -353,7 +340,7 @@ PKI_CONFIG_NOT_YET_IMPLEMENTED_1 = " %s NOT YET IMPLEMENTED"
 PKI_CHECK_STATUS_MESSAGE = '''
       To check the status of the subsystem:
             systemctl status pki-tomcatd@%s.service'''
-PKI_ACCESS_URL = '''
+PKI_ACCESS_URL = '''\
       The URL for the subsystem is:
             https://%s:%s/%s'''
 PKI_INSTANCE_RESTART_MESSAGE = '''
@@ -393,8 +380,6 @@ SELINUX_DESTROY_1 = "depopulating '%s'"
 SELINUX_SPAWN_1 = "populating '%s'"
 SELINUX_DISABLED_DESTROY_1 = "selinux disabled. skipping unlabelling '%s'"
 SELINUX_DISABLED_SPAWN_1 = "selinux disabled. skipping labelling '%s'"
-SLOT_ASSIGNMENT_DESTROY_1 = "unassigning slots for '%s'"
-SLOT_ASSIGNMENT_SPAWN_1 = "assigning slots for '%s'"
 SUBSYSTEM_DESTROY_1 = "depopulating '%s'"
 SUBSYSTEM_SPAWN_1 = "populating '%s'"
 WEBAPP_DEPLOYMENT_DESTROY_1 = "removing '%s'"
@@ -407,7 +392,6 @@ SKIP_INSTANCE_SPAWN_1 = "skip populating '%s'"
 SKIP_RESIDUAL_SPAWN_1 = "skip populating '%s'"
 SKIP_SECURITY_DATABASES_SPAWN_1 = "skip generating '%s'"
 SKIP_SELINUX_SPAWN_1 = "skip populating '%s'"
-SKIP_SLOT_ASSIGNMENT_SPAWN_1 = "skip assigning slots for '%s'"
 SKIP_SUBSYSTEM_SPAWN_1 = "skip populating '%s'"
 SKIP_WEBAPP_DEPLOYMENT_SPAWN_1 = "skip deploying '%s'"
 FILE_EXCLUDE_CALLBACK_2 = "file exclude callback src '%s' names '%s'"

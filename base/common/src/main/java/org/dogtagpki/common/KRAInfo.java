@@ -21,6 +21,7 @@ package org.dogtagpki.common;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonInclude.Include;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.netscape.certsrv.base.RESTMessage;
 
 /**
@@ -34,7 +35,9 @@ public class KRAInfo extends RESTMessage {
     String recoveryMechanism;
     String encryptAlgorithm;
     String wrapAlgorithm;
+    String rsaPublicKeyWrapAlgorithm;
 
+    @JsonProperty("ArchivalMechanism")
     public String getArchivalMechanism() {
         return archivalMechanism;
     }
@@ -43,6 +46,7 @@ public class KRAInfo extends RESTMessage {
         this.archivalMechanism = archivalMechanism;
     }
 
+    @JsonProperty("RecoveryMechanism")
     public String getRecoveryMechanism() {
         return recoveryMechanism;
     }
@@ -51,6 +55,7 @@ public class KRAInfo extends RESTMessage {
         this.recoveryMechanism = recoveryMechanism;
     }
 
+   @JsonProperty("EncryptionAlgorithm")
     public String getEncryptAlgorithm() {
         return encryptAlgorithm;
     }
@@ -59,12 +64,22 @@ public class KRAInfo extends RESTMessage {
         this.encryptAlgorithm = encryptAlgorithm;
     }
 
+    @JsonProperty("WrapAlgorithm")
     public String getWrapAlgorithm() {
         return wrapAlgorithm;
     }
 
     public void setWrapAlgorithm(String wrapAlgorithm) {
         this.wrapAlgorithm = wrapAlgorithm;
+    }
+
+    @JsonProperty("RsaPublicKeyWrapAlgorithm")
+    public String getRsaPublicKeyWrapAlgorithm() {
+        return rsaPublicKeyWrapAlgorithm;
+    }
+
+    public void setRsaPublicKeyWrapAlgorithm(String rsaPublicKeyWrapAlgorithm) {
+        this.rsaPublicKeyWrapAlgorithm = rsaPublicKeyWrapAlgorithm;
     }
 
     @Override
@@ -75,6 +90,7 @@ public class KRAInfo extends RESTMessage {
         result = prime * result + ((encryptAlgorithm == null) ? 0 : encryptAlgorithm.hashCode());
         result = prime * result + ((recoveryMechanism == null) ? 0 : recoveryMechanism.hashCode());
         result = prime * result + ((wrapAlgorithm == null) ? 0 : wrapAlgorithm.hashCode());
+        result = prime * result + ((rsaPublicKeyWrapAlgorithm == null) ? 0 : rsaPublicKeyWrapAlgorithm.hashCode());
         return result;
     }
 
@@ -105,10 +121,11 @@ public class KRAInfo extends RESTMessage {
         if (wrapAlgorithm == null) {
             if (other.wrapAlgorithm != null)
                 return false;
-        } else if (!wrapAlgorithm.equals(other.wrapAlgorithm))
+        } else if (!wrapAlgorithm.equals(other.wrapAlgorithm)) {
+            return false;
+        } else if (!rsaPublicKeyWrapAlgorithm.equals(other.rsaPublicKeyWrapAlgorithm))
             return false;
         return true;
     }
-
 }
 

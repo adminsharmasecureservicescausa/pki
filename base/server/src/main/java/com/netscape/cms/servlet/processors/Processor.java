@@ -5,28 +5,34 @@ import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 
-import javax.ws.rs.FormParam;
-
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.EPropertyNotFound;
-import com.netscape.cms.logging.Logger;
-import com.netscape.cms.logging.SignedAuditLogger;
+import com.netscape.certsrv.util.Param;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.logging.Auditor;
+import com.netscape.cmscore.apps.CMSEngine;
 
 public class Processor {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(Processor.class);
-    protected static Logger signedAuditLogger = SignedAuditLogger.getLogger();
-
-    protected Auditor auditor = Auditor.getAuditor();
 
     protected String id;
     protected Locale locale;
+    protected CMSEngine engine;
 
-    public Processor(String id, Locale locale) throws EPropertyNotFound, EBaseException {
+    public Processor(String id, Locale locale) {
         this.id = id;
         this.locale = locale;
+    }
+
+    public CMSEngine getCMSEngine() {
+        return engine;
+    }
+
+    public void setCMSEngine(CMSEngine engine) {
+        this.engine = engine;
+    }
+
+    public void init() throws EPropertyNotFound, EBaseException {
     }
 
     public String getUserMessage(String messageId, String... params) {
@@ -34,7 +40,7 @@ public class Processor {
     }
 
     /**
-     * Get the values of the fields annotated with @FormParam.
+     * Get the values of the fields annotated with @Param.
      */
     public Map<String, String> getParams(Object object) {
 
@@ -42,7 +48,7 @@ public class Processor {
 
         // for each fields in the object
         for (Method method : object.getClass().getMethods()) {
-            FormParam element = method.getAnnotation(FormParam.class);
+            Param element = method.getAnnotation(Param.class);
             if (element == null) continue;
 
             String name = element.value();

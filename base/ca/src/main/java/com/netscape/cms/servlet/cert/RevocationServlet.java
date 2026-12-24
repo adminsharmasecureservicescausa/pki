@@ -28,6 +28,8 @@ import java.util.Map;
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
 import javax.servlet.ServletOutputStream;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
@@ -37,10 +39,8 @@ import org.dogtagpki.server.ca.CAEngine;
 import org.mozilla.jss.netscape.security.util.Utils;
 import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 
-import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.authorization.EAuthzAccessDenied;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
 import com.netscape.cms.servlet.base.CMSServlet;
 import com.netscape.cms.servlet.common.CMSRequest;
 import com.netscape.cms.servlet.common.CMSTemplate;
@@ -54,9 +54,21 @@ import com.netscape.cmscore.security.JssSubsystem;
 
 /**
  * Perform the first step in revoking a certificate
- *
- * @version $Revision$, $Date$
  */
+@WebServlet(
+        name = "caRevocation",
+        urlPatterns = "/ee/ca/revocation",
+        initParams = {
+                @WebInitParam(name="GetClientCert",   value="true"),
+                @WebInitParam(name="successTemplate", value="/ee/ca/reasonToRevoke.template"),
+                @WebInitParam(name="AuthzMgr",        value="BasicAclAuthz"),
+                @WebInitParam(name="authority",       value="ca"),
+                @WebInitParam(name="ID",              value="caRevocation"),
+                @WebInitParam(name="resourceID",      value="certServer.ee.request.revocation"),
+                @WebInitParam(name="AuthMgr",         value="sslClientCertAuthMgr"),
+                @WebInitParam(name="interface",       value="ee")
+        }
+)
 public class RevocationServlet extends CMSServlet {
     /**
      *
@@ -106,10 +118,8 @@ public class RevocationServlet extends CMSServlet {
             if (mFormPath == null)
                 mFormPath = "/" + TPL_FILE;
 
-            if (mAuthority instanceof CertificateAuthority) {
-                if (engine.getEnableNonces()) {
-                    mRandom = jssSubsystem.getRandomNumberGenerator();
-                }
+            if (engine.getEnableNonces()) {
+                mRandom = jssSubsystem.getRandomNumberGenerator();
             }
 
             // set to false by revokeByDN=false in web.xml
@@ -135,7 +145,7 @@ public class RevocationServlet extends CMSServlet {
     @Override
     protected void process(CMSRequest cmsReq)
             throws EBaseException {
-        IArgBlock httpParams = cmsReq.getHttpParams();
+        ArgBlock httpParams = cmsReq.getHttpParams();
         HttpServletRequest httpReq = cmsReq.getHttpReq();
         HttpServletResponse httpResp = cmsReq.getHttpResp();
 
@@ -208,22 +218,19 @@ public class RevocationServlet extends CMSServlet {
         boolean noInfo = false;
         X509CertImpl[] certsToRevoke = null;
 
-        if (mAuthority instanceof CertificateAuthority) {
-
-            if (engine.getEnableNonces()) {
-                // generate nonce
-                long n = mRandom.nextLong();
-                // store nonce in session
-                Map<Object, Long> nonces = ((CertificateAuthority) certAuthority).getNonces(cmsReq.getHttpReq(), "cert-revoke");
-                nonces.put(old_serial_no, n);
-                // return serial number and nonce to client
-                header.addStringValue("nonce", old_serial_no+":"+n);
-            }
-
-            certsToRevoke = cr.getX509Certificates(
-                        old_cert.getSubjectName().toString(),
-                        CertificateRepository.ALL_UNREVOKED_CERTS);
+        if (engine.getEnableNonces()) {
+            // generate nonce
+            long n = mRandom.nextLong();
+            // store nonce in session
+            Map<Object, Long> nonces = engine.getNonces(cmsReq.getHttpReq(), "cert-revoke");
+            nonces.put(old_serial_no, n);
+            // return serial number and nonce to client
+            header.addStringValue("nonce", old_serial_no+":"+n);
         }
+
+        certsToRevoke = cr.getX509Certificates(
+                    old_cert.getSubjectName().toString(),
+                    CertificateRepository.ALL_UNREVOKED_CERTS);
 
         boolean authorized = false;
 
@@ -301,8 +308,12 @@ public class RevocationServlet extends CMSServlet {
      * get cert to revoke from agent.
      */
     private BigInteger getCertFromAgent(
-            IArgBlock httpParams, X509Certificate[] certContainer)
+            ArgBlock httpParams, X509Certificate[] certContainer)
             throws EBaseException {
+
+        CAEngine engine = CAEngine.getInstance();
+        CertificateRepository certRepository = engine.getCertificateRepository();
+
         BigInteger serialno = null;
         X509Certificate cert = null;
 
@@ -313,14 +324,13 @@ public class RevocationServlet extends CMSServlet {
             throw new ECMSGWException(CMS.getUserMessage("CMS_GW_MISSING_SERIALNO_FOR_REVOKE"));
         }
 
-        // get cert from db if we're cert authority.
-        if (mAuthority instanceof CertificateAuthority) {
-            cert = getX509Certificate(serialno);
-            if (cert == null) {
-                logger.error(CMS.getLogMessage("CMSGW_INVALID_CERT_FOR_REVOCATION"));
-                throw new ECMSGWException(CMS.getUserMessage("CMS_GW_INVALID_CERT_FOR_REVOCATION"));
-            }
+        // get cert from db
+        cert = certRepository.getX509Certificate(serialno);
+        if (cert == null) {
+            logger.error(CMS.getLogMessage("CMSGW_INVALID_CERT_FOR_REVOCATION"));
+            throw new ECMSGWException(CMS.getUserMessage("CMS_GW_INVALID_CERT_FOR_REVOCATION"));
         }
+
         certContainer[0] = cert;
         return serialno;
     }
@@ -331,15 +341,20 @@ public class RevocationServlet extends CMSServlet {
     private BigInteger getCertFromAuthMgr(
             AuthToken authToken, X509Certificate[] certContainer)
             throws EBaseException {
-        X509CertImpl cert =
-                authToken.getInCert(AuthToken.TOKEN_CERT);
+
+        CAEngine engine = CAEngine.getInstance();
+        CertificateRepository certRepository = engine.getCertificateRepository();
+
+        X509CertImpl cert = authToken.getInCert(AuthToken.TOKEN_CERT);
 
         if (cert == null) {
             logger.error(CMS.getLogMessage("CMSGW_MISSING_CERTS_REVOKE_FROM_AUTHMGR"));
             throw new ECMSGWException(CMS.getUserMessage("CMS_GW_MISSING_CERTS_REVOKE_FROM_AUTHMGR"));
         }
-        if (mAuthority instanceof CertificateAuthority &&
-                !isCertFromCA(cert)) {
+
+        X509CertImpl certInDB = certRepository.getX509Certificate(cert.getSerialNumber());
+
+        if (certInDB == null || !certInDB.equals(cert)) {
             logger.error(CMS.getLogMessage("CMSGW_INVALID_CERT_FOR_REVOCATION"));
             throw new ECMSGWException(CMS.getUserMessage("CMS_GW_INVALID_CERT_FOR_REVOCATION"));
         }

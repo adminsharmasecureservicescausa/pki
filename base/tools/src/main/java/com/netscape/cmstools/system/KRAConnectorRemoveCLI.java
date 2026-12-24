@@ -19,15 +19,16 @@ package com.netscape.cmstools.system;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
-import org.dogtagpki.cli.CommandCLI;
 
+import com.netscape.certsrv.client.PKIClient;
 import com.netscape.certsrv.system.KRAConnectorClient;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
 /**
  * @author Ade Lee
  */
-public class KRAConnectorRemoveCLI extends CommandCLI {
+public class KRAConnectorRemoveCLI extends SubsystemCommandCLI {
 
     public KRAConnectorCLI kraConnectorCLI;
 
@@ -43,6 +44,9 @@ public class KRAConnectorRemoveCLI extends CommandCLI {
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
+
         Option option = new Option(null, "host", true, "KRA host");
         option.setArgName("host");
         options.addOption(option);
@@ -67,7 +71,8 @@ public class KRAConnectorRemoveCLI extends CommandCLI {
         MainCLI mainCLI = (MainCLI) getRoot();
         mainCLI.init();
 
-        KRAConnectorClient kraConnectorClient = kraConnectorCLI.getKRAConnectorClient();
+        PKIClient client = getPKIClient();
+        KRAConnectorClient kraConnectorClient = kraConnectorCLI.getKRAConnectorClient(client);
         kraConnectorClient.removeConnector(kraHost, kraPort);
 
         MainCLI.printMessage("Removed KRA host \"" + kraHost + ":" + kraPort + "\"");

@@ -28,48 +28,43 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import com.netscape.certsrv.base.EBaseException;
+import com.netscape.certsrv.base.Subsystem;
 import com.netscape.certsrv.logging.ELogException;
-import com.netscape.certsrv.logging.ILogEventListener;
-import com.netscape.certsrv.logging.ILogSubsystem;
+import com.netscape.certsrv.logging.LogEventListener;
 import com.netscape.certsrv.logging.LogPlugin;
 import com.netscape.cms.logging.LogQueue;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ConfigStore;
 
 /**
- * A class represents a log subsystem.
- * <P>
+ * A class representing a log subsystem.
+ * The logging component is a framework that handles different types of log types,
+ * each represented by an LogFile, and each implements a log plugin.
+ * CMS comes with three standard log types: "signedAudit", "system", and
+ * "transaction". Each log plugin can be instantiated into log
+ * instances. Each log instance can be individually configured and is
+ * associated with its own configuration entries in the configuration file.
  *
  * @author thomask
  * @author mzhao
- * @version $Revision$, $Date$
  */
-public class LogSubsystem implements ILogSubsystem {
+public class LogSubsystem extends Subsystem {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(LogSubsystem.class);
 
-    private static LogSubsystem mInstance = new LogSubsystem();
-    private static LogQueue mLogQueue = LogQueue.getLogQueue();
-    private ConfigStore mConfig;
+    private LoggingConfig mConfig;
 
-    public static final String PROP_LOGGING = "log";
-
+    /**
+     * The ID of this component
+     */
     public static final String ID = "log";
 
     public static final String PROP_CLASS = "class";
-    public static final String PROP_IMPL = "impl";
     public static final String PROP_PLUGIN = "pluginName";
-    public static final String PROP_INSTANCE = "instance";
 
     public Hashtable<String, LogPlugin> mLogPlugins = new Hashtable<>();
-    public Hashtable<String, ILogEventListener> mLogInsts = new Hashtable<>();
+    public Hashtable<String, LogEventListener> mLogInsts = new Hashtable<>();
     public Set<String> auditEvents = new TreeSet<>();
-
-    /**
-     * Constructs a log subsystem.
-     */
-    private LogSubsystem() {
-    }
 
     @Override
     public String getId() {
@@ -83,21 +78,23 @@ public class LogSubsystem implements ILogSubsystem {
 
     /**
      * Initializes the log subsystem.
-     * <P>
-     * @param config configuration store
+     *
+     * @param config Subsystem configuration
+     * @exception Exception Unable to initialize subsystem
      */
     @Override
-    public void init(ConfigStore config) throws EBaseException {
-        mConfig = config;
-        mLogQueue.init();
+    public void init(ConfigStore config) throws Exception {
+
+        mConfig = (LoggingConfig) config;
+        LogQueue.getInstance().init();
 
         // load log plugin implementation
-        ConfigStore c = config.getSubStore(PROP_IMPL, ConfigStore.class);
-        Enumeration<String> mImpls = c.getSubStoreNames();
+        LoggerPluginsConfig pluginsConfig = mConfig.getLoggerPluginsConfig();
+        Enumeration<String> mImpls = pluginsConfig.getSubStoreNames().elements();
 
         while (mImpls.hasMoreElements()) {
             String id = mImpls.nextElement();
-            String pluginPath = c.getString(id + "." + PROP_CLASS);
+            String pluginPath = pluginsConfig.getString(id + "." + PROP_CLASS);
             LogPlugin plugin = new LogPlugin(id, pluginPath);
 
             mLogPlugins.put(id, plugin);
@@ -105,12 +102,12 @@ public class LogSubsystem implements ILogSubsystem {
         logger.trace("loaded logger plugins");
 
         // load log instances
-        c = config.getSubStore(PROP_INSTANCE, ConfigStore.class);
-        Enumeration<String> instances = c.getSubStoreNames();
+        LoggersConfig loggersConfig = mConfig.getLoggersConfig();
+        Enumeration<String> instances = loggersConfig.getSubStoreNames().elements();
 
         while (instances.hasMoreElements()) {
             String insName = instances.nextElement();
-            String implName = c.getString(insName + "." +
+            String implName = loggersConfig.getString(insName + "." +
                     PROP_PLUGIN);
             LogPlugin plugin =
                     mLogPlugins.get(implName);
@@ -120,12 +117,12 @@ public class LogSubsystem implements ILogSubsystem {
             }
             String className = plugin.getClassPath();
             // Instantiate and init the log listener.
-            ILogEventListener logInst = null;
+            LogEventListener logInst = null;
 
             try {
-                logInst = (ILogEventListener) Class.forName(className).getDeclaredConstructor().newInstance();
-                ConfigStore pConfig = c.getSubStore(insName, ConfigStore.class);
-
+                logInst = (LogEventListener) Class.forName(className).getDeclaredConstructor().newInstance();
+                LoggerConfig pConfig = loggersConfig.getSubStore(insName, LoggerConfig.class);
+                logInst.setCMSEngine(engine);
                 logInst.init(this, pConfig);
                 // for view from console
 
@@ -173,7 +170,7 @@ public class LogSubsystem implements ILogSubsystem {
             String instName = enum1.nextElement();
 
             logger.trace("about to call inst=" + instName + " in LogSubsystem.startup()");
-            ILogEventListener inst = mLogInsts.get(instName);
+            LogEventListener inst = mLogInsts.get(instName);
 
             inst.startup();
         }
@@ -185,7 +182,7 @@ public class LogSubsystem implements ILogSubsystem {
      */
     @Override
     public void shutdown() {
-        mLogQueue.shutdown();
+        LogQueue.getInstance().shutdown();
     }
 
     /**
@@ -195,19 +192,18 @@ public class LogSubsystem implements ILogSubsystem {
      * @return configuration store of this subsystem
      */
     @Override
-    public ConfigStore getConfigStore() {
+    public LoggingConfig getConfigStore() {
         return mConfig;
     }
 
     /**
-     * Retrieves singleton: the LogSubsystem.
+     * Retrieve plugin name (implementation name) of the log event
+     * listener. If no plug name found, an empty string is returned
+     *
+     * @param log the log event listener
+     * @return the log event listener's plugin name
      */
-    public static LogSubsystem getInstance() {
-        return mInstance;
-    }
-
-    @Override
-    public String getLogPluginName(ILogEventListener log) {
+    public String getLogPluginName(LogEventListener log) {
         ConfigStore cs = log.getConfigStore();
         if (cs == null) {
             return "";
@@ -221,24 +217,50 @@ public class LogSubsystem implements ILogSubsystem {
     }
 
     /**
-     * Retrieve log instance by it's name
+     * Retrieve the log event listener by instance name
+     *
+     * @param insName the log instance name in String
+     * @return the log instance in LogEventListener
      */
-    @Override
-    public ILogEventListener getLogInstance(String insName) {
+    public LogEventListener getLogInstance(String insName) {
         return mLogInsts.get(insName);
     }
 
-    @Override
+    /**
+     * get the list of log plugins that are available
+     *
+     * @return log plugins in a Hashtable. Each entry in the
+     *         Hashtable contains the name/value pair of pluginName/LogPlugin
+     * @see LogPlugin
+     */
     public Hashtable<String, LogPlugin> getLogPlugins() {
         return mLogPlugins;
     }
 
-    @Override
-    public Hashtable<String, ILogEventListener> getLogInsts() {
+    /**
+     * get the list of log instances that are available
+     *
+     * @return log instances in a Hashtable. Each entry in the
+     *         Hashtable contains the name/value pair of instName/LogEventListener
+     * @see LogPlugin
+     */
+    public Hashtable<String, LogEventListener> getLogInsts() {
         return mLogInsts;
     }
 
-    @Override
+    /**
+     * Get the default configuration parameter names associated with a
+     * plugin. It is used by
+     * administration servlet to handle log configuration when a new
+     * log instance is added.
+     *
+     * @param implName The implementation name for which the
+     *            configuration parameters are to be configured
+     * @return a Vector of default configuration paramter names
+     *         associated with this log plugin
+     * @exception ELogException when instantiation of the plugin
+     *                implementation fails.
+     */
     public Vector<String> getLogDefaultParams(String implName) throws
             ELogException {
         // is this a registered implname?
@@ -249,11 +271,11 @@ public class LogSubsystem implements ILogSubsystem {
         }
 
         // a temporary instance
-        ILogEventListener LogInst = null;
+        LogEventListener LogInst = null;
         String className = plugin.getClassPath();
 
         try {
-            LogInst = (ILogEventListener) Class.forName(className).getDeclaredConstructor().newInstance();
+            LogInst = (LogEventListener) Class.forName(className).getDeclaredConstructor().newInstance();
             Vector<String> v = LogInst.getDefaultParams();
 
             return v;
@@ -263,10 +285,19 @@ public class LogSubsystem implements ILogSubsystem {
         }
     }
 
-    @Override
+    /**
+     * Get the default configuration parameter names associated with a
+     * log instance. It is used by administration servlet to handle
+     * log instance configuration.
+     *
+     * @param insName The instance name for which the configuration
+     *            parameters are to be configured
+     * @return a Vector of default configuration paramter names
+     *         associated with this log instance.
+     */
     public Vector<String> getLogInstanceParams(String insName) throws
             ELogException {
-        ILogEventListener logInst = getLogInstance(insName);
+        LogEventListener logInst = getLogInstance(insName);
 
         if (logInst == null) {
             return null;

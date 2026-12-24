@@ -20,7 +20,6 @@
 # All rights reserved.
 #
 
-from __future__ import absolute_import
 import base64
 import binascii
 import json
@@ -35,8 +34,6 @@ import datetime
 import grp
 import pwd
 
-import six
-
 from cryptography import x509
 from cryptography.hazmat.backends import default_backend
 
@@ -46,6 +43,9 @@ except ImportError:
     selinux = None
 
 import pki
+
+PRIVATE_KEY_HEADER = '-----BEGIN PRIVATE KEY-----'
+PRIVATE_KEY_FOOTER = '-----END PRIVATE KEY-----'
 
 CSR_HEADER = '-----BEGIN CERTIFICATE REQUEST-----'
 CSR_FOOTER = '-----END CERTIFICATE REQUEST-----'
@@ -58,6 +58,22 @@ CERT_FOOTER = '-----END CERTIFICATE-----'
 
 PKCS7_HEADER = '-----BEGIN PKCS7-----'
 PKCS7_FOOTER = '-----END PKCS7-----'
+
+PEM_HEADERS = [
+    PRIVATE_KEY_HEADER,
+    CSR_HEADER,
+    LEGACY_CSR_HEADER,
+    CERT_HEADER,
+    PKCS7_HEADER
+]
+
+PEM_FOOTERS = [
+    PRIVATE_KEY_FOOTER,
+    CSR_FOOTER,
+    LEGACY_CSR_FOOTER,
+    CERT_FOOTER,
+    PKCS7_FOOTER
+]
 
 INTERNAL_TOKEN_NAME = 'internal'
 INTERNAL_TOKEN_FULL_NAME = 'Internal Key Storage Token'
@@ -73,11 +89,17 @@ def convert_data(data, input_format, output_format,
     It supports CSR, certificate, and PKCS #7 certificate chain.
     '''
 
+    if input_format:
+        input_format = input_format.upper()
+
+    if output_format:
+        output_format = output_format.upper()
+
     if input_format == output_format:
         return data
 
     # converting from base-64 to PEM
-    if input_format == 'base64' and output_format == 'pem':
+    if input_format == 'BASE64' and output_format == 'PEM':
 
         # join base-64 data into a single line
         data = data.replace('\r', '').replace('\n', '')
@@ -86,10 +108,10 @@ def convert_data(data, input_format, output_format,
         lines = [data[i:i + 64] for i in range(0, len(data), 64)]
 
         # add header and footer
-        return '%s\n%s\n%s\n' % (header, '\n'.join(lines), footer)
+        return '{}\n{}\n{}\n'.format(header, '\n'.join(lines), footer)
 
     # converting from PEM to base-64
-    if input_format == 'pem' and output_format == 'base64':
+    if input_format == 'PEM' and output_format == 'BASE64':
 
         # initialize list of headers if not provided
         if not headers:
@@ -137,46 +159,85 @@ def convert_pkcs7(pkcs7_data, input_format, output_format):
                         PKCS7_HEADER, PKCS7_FOOTER)
 
 
-def get_file_type(filename):
+def get_pem_type(data):
     '''
-    This method detects the content of a PEM file. It supports
-    CSR, certificate, PKCS #7 certificate chain.
+    Get PEM data type.
     '''
 
-    with open(filename, 'r', encoding='utf-8') as f:
-        data = f.read()
+    if data.startswith(PRIVATE_KEY_HEADER):
+        return 'PRIVATE KEY'
 
     if data.startswith(CSR_HEADER) or data.startswith(LEGACY_CSR_HEADER):
-        return 'csr'
+        return 'CERTIFICATE REQUEST'
 
     if data.startswith(CERT_HEADER):
-        return 'cert'
+        return 'CERTIFICATE'
 
     if data.startswith(PKCS7_HEADER):
-        return 'pkcs7'
+        return 'PKCS7'
 
     return None
 
 
+def split_pem_data(data):
+    '''
+    Split PEM data which might contain multiple parts:
+    - private keys
+    - CSRs
+    - certs
+    - PKCS #7 cert chain
+
+    If the input contains Base64 data without headers/footers,
+    it will be returned as is.
+    '''
+
+    parts = []
+    part = ''
+
+    for line in data.splitlines():
+
+        part += line + '\n'
+
+        if line in PEM_FOOTERS:
+            parts.append(part)
+            part = ''
+
+    if part:
+        parts.append(part)
+
+    return parts
+
+
+def internal_token(token):
+    '''
+    Check whether the token is an empty string, 'internal', or
+    'Internal Key Storage Token'.
+    '''
+    if not token:
+        return True
+
+    if token.lower() == INTERNAL_TOKEN_NAME:
+        return True
+
+    if token.lower() == INTERNAL_TOKEN_FULL_NAME.lower():
+        return True
+
+    return False
+
+
 def normalize_token(token):
-    """
+    '''
     Normalize internal token name (e.g. empty string, 'internal',
     'Internal Key Storage Token') into None. Other token names
     will be unchanged.
-    """
-    if not token:
-        return None
-
-    if token.lower() == INTERNAL_TOKEN_NAME:
-        return None
-
-    if token.lower() == INTERNAL_TOKEN_FULL_NAME.lower():
+    '''
+    if internal_token(token):
         return None
 
     return token
 
 
-class NSSDatabase(object):
+class NSSDatabase:
 
     def __init__(self, directory=None,
                  token=None,
@@ -234,12 +295,16 @@ class NSSDatabase(object):
             self.internal_password_file = self.password_file
 
         self.passwords = passwords
-        self.password_conf = password_conf
+        if password_conf and os.path.isfile(password_conf):
+            self.password_conf = password_conf
+        else:
+            self.password_conf = None
 
     def run(self,
             cmd,
             input=None,  # pylint: disable=W0622
             stdout=None,
+            stderr=None,
             capture_output=False,
             check=False,
             text=None,
@@ -248,24 +313,28 @@ class NSSDatabase(object):
         logger.debug('Command: %s', ' '.join(cmd))
 
         if runas and self.user is not None:
-            runuser = [
-                'runuser',
-                '-u',
-                self.user,
-                '--',
-            ]
-            cmd = runuser + cmd
+
+            current_user = pwd.getpwuid(os.getuid()).pw_name
+
+            # switch to NSS database owner if different from current user
+            if current_user != self.user:
+                cmd = ['runuser', '-u', self.user, '--'] + cmd
+
+        if capture_output:
+            stdout = subprocess.PIPE
+            stderr = subprocess.PIPE
+
+        # don't use capture_output and text params to support Python 3.6
+        # https://stackoverflow.com/questions/53209127/subprocess-unexpected-keyword-argument-capture-output/53209196
+        # https://stackoverflow.com/questions/52663518/python-subprocess-popen-doesnt-take-text-argument
 
         result = subprocess.run(
             cmd,
             input=input,
             stdout=stdout,
-            capture_output=capture_output,
+            stderr=stderr,
             check=check,
-            text=text)
-
-        if capture_output:
-            logger.debug('stdout: %s', stdout)
+            universal_newlines=text)
 
         return result
 
@@ -301,7 +370,7 @@ class NSSDatabase(object):
         shutil.rmtree(self.tmpdir)
 
     def get_effective_token(self, token=None):
-        if not normalize_token(token):
+        if internal_token(token):
             return self.token
         return token
 
@@ -311,23 +380,47 @@ class NSSDatabase(object):
         password_file = os.path.join(tmpdir, filename)
         with open(password_file, 'w', encoding='utf-8') as f:
             f.write(password)
-        if self.user:
+        if os.geteuid() == 0 and self.user:
             os.chown(password_file, self.uid, self.gid)
 
         return password_file
 
-    def get_password_file(self, tmpdir, token, filename=None):
+    def get_all_passwords(self):
+        """Return a string of all tokens/passwords NL-delimited"""
+
+        # Hardcode the token names. NSS tooling does not provide a
+        # public way to determine it other than scraping modutil
+        # output.
+        if pki.FIPS.is_enabled():
+            dbname = 'NSS FIPS 140-2 Certificate DB'
+        else:
+            dbname = 'NSS Certificate DB'
+
+        passwords = []
+        for token, pw in self.passwords.items():
+            if token.startswith('hardware-'):
+                passwords.append(f'{token}={pw}')
+            elif token == INTERNAL_TOKEN_NAME:
+                passwords.append(f'{dbname}={pw}')
+
+        return '\n'.join(passwords)
+
+    def get_password_file(self, tmpdir, token, filename=None,
+                          all_tokens=False):
 
         # if no password map is provided, use password file
         if not self.passwords:
             return self.password_file
 
         # if password map is provided, get token password
-        if normalize_token(token):
-            token = 'hardware-%s' % token
+        if all_tokens:
+            password = self.get_all_passwords()
         else:
-            token = INTERNAL_TOKEN_NAME
-        password = self.passwords[token]
+            if internal_token(token):
+                token = INTERNAL_TOKEN_NAME
+            else:
+                token = 'hardware-%s' % token
+            password = self.passwords[token]
 
         # then store it in a temp file
         return self.create_password_file(
@@ -336,8 +429,8 @@ class NSSDatabase(object):
             filename)
 
     def create_tmpdir(self):
-        tmpdir = tempfile.mkdtemp()
-        if self.user:
+        tmpdir = tempfile.mkdtemp(dir='/tmp')
+        if os.geteuid() == 0 and self.user:
             os.chown(tmpdir, self.uid, self.gid)
         return tmpdir
 
@@ -410,7 +503,8 @@ class NSSDatabase(object):
             newname = os.path.join(self.directory, newname)
             oldstat = os.stat(oldname)
             os.chmod(newname, stat.S_IMODE(oldstat.st_mode))
-            os.chown(newname, oldstat.st_uid, oldstat.st_gid)
+            if os.geteuid() == 0:
+                os.chown(newname, oldstat.st_uid, oldstat.st_gid)
 
         if selinux is not None and selinux.is_selinux_enabled():
             selinux.restorecon(self.directory, recursive=True)
@@ -450,7 +544,7 @@ class NSSDatabase(object):
             '-rawlist'
         ]
 
-        result = self.run(cmd, capture_output=True, check=True)
+        result = self.run(cmd, stdout=subprocess.PIPE, check=True)
         output = result.stdout.decode('utf-8')
 
         pattern = re.compile(r' name="%s"' % name)
@@ -495,7 +589,7 @@ class NSSDatabase(object):
 
         self.run(
             cmd,
-            input='\n'.encode('utf-8'),
+            input=b'\n',
             stdout=subprocess.DEVNULL,
             check=True)
 
@@ -506,13 +600,18 @@ class NSSDatabase(object):
             '-d', self.directory
         ]
 
+        token = self.get_effective_token(token)
+
         if self.password_conf:
             cmd.extend(['-f', self.password_conf])
+
+        elif token:
+            password_file = self.get_password_file(self.tmpdir, token)
+            cmd.extend(['-C', password_file])
 
         elif self.password_file:
             cmd.extend(['-C', self.password_file])
 
-        token = self.get_effective_token(token)
         if token:
             cmd.extend(['--token', token])
             fullname = token + ':' + nickname
@@ -537,7 +636,7 @@ class NSSDatabase(object):
         elif logger.isEnabledFor(logging.INFO):
             cmd.append('--verbose')
 
-        result = self.run(cmd, capture_output=True, check=True, text=True)
+        result = self.run(cmd, stdout=subprocess.PIPE, check=True, text=True)
 
         return json.loads(result.stdout)
 
@@ -548,22 +647,18 @@ class NSSDatabase(object):
             key_size=None,
             key_wrap=False,
             curve=None,
-            ssl_ecdh=False):
+            ssl_ecdh=False,
+            op_flags=None,
+            op_flags_mask=None,
+            key_strength=None):
 
         cmd = [
             'pki',
             '-d', self.directory
         ]
 
-        if token:
-            password_file = self.get_password_file(self.tmpdir, token)
-            cmd.extend(['-C', password_file])
-
-        elif self.password_conf:
+        if self.password_conf:
             cmd.extend(['-f', self.password_conf])
-
-        elif self.password_file:
-            cmd.extend(['-C', self.password_file])
 
         token = self.get_effective_token(token)
         if token:
@@ -580,6 +675,9 @@ class NSSDatabase(object):
         if key_size:
             cmd.extend(['--key-size', key_size])
 
+        if key_strength:
+            cmd.extend(['--key-strength', key_strength])
+
         if key_wrap:
             cmd.append('--key-wrap')
 
@@ -589,13 +687,19 @@ class NSSDatabase(object):
         if ssl_ecdh:
             cmd.append('--ssl-ecdh')
 
+        if op_flags:
+            cmd.extend(['--op-flags', op_flags])
+
+        if op_flags_mask:
+            cmd.extend(['--op-flags-mask', op_flags_mask])
+
         if logger.isEnabledFor(logging.DEBUG):
             cmd.append('--debug')
 
         elif logger.isEnabledFor(logging.INFO):
             cmd.append('--verbose')
 
-        result = self.run(cmd, capture_output=True, check=True, text=True,
+        result = self.run(cmd, stdout=subprocess.PIPE, check=True, text=True,
                           runas=True)
 
         return json.loads(result.stdout)
@@ -608,7 +712,8 @@ class NSSDatabase(object):
             cert_format='pem',
             token=None,
             trust_attributes=None,
-            use_jss=False):
+            use_jss=True,
+            runas=True):
 
         logger.debug('NSSDatabase.add_cert(%s)', nickname)
 
@@ -619,7 +724,8 @@ class NSSDatabase(object):
                 cert_data=cert_data,
                 cert_format=cert_format,
                 token=token,
-                trust_attributes=trust_attributes)
+                trust_attributes=trust_attributes,
+                runas=runas)
             return
 
         if cert_data and not cert_file:
@@ -635,6 +741,9 @@ class NSSDatabase(object):
 
         # If HSM is used, import cert into HSM without trust attributes.
         if token:
+
+            logger.info('Importing %s cert into HSM', nickname)
+
             cmd = [
                 'certutil',
                 '-A',
@@ -652,7 +761,7 @@ class NSSDatabase(object):
                 '-t', ''
             ])
 
-            result = self.run(cmd, runas=True)
+            result = self.run(cmd, runas=runas)
 
             if result.returncode:
                 logger.warning('certutil returned non-zero exit code (bug #1393668)')
@@ -663,6 +772,9 @@ class NSSDatabase(object):
         # If HSM is not used, or cert has trust attributes,
         # import cert into internal token.
         if not token or trust_attributes != ',,':
+
+            logger.info('Importing %s cert into internal token', nickname)
+
             cmd = [
                 'certutil',
                 '-A',
@@ -688,12 +800,18 @@ class NSSDatabase(object):
             cert_data=None,
             cert_format='pem',
             token=None,
-            trust_attributes=None):
+            trust_attributes=None,
+            runas=True):
         '''
         Import certificate using pki nss-cert-import command.
         In the future this will replace add_cert().
         '''
-        check = True
+
+        if cert_file and not cert_data:
+            with open(cert_file, encoding='utf-8') as f:
+                cert_data = f.read()
+
+        cert_data = convert_cert(cert_data, cert_format, 'pem')
 
         cmd = [
             'pki',
@@ -710,19 +828,10 @@ class NSSDatabase(object):
         if token:
             cmd.extend(['--token', token])
 
-            # Don't check the return value as a workaround for NSS upstream
-            # BZ https://bugzilla.mozilla.org/show_bug.cgi?id=1782980
-            # Trust is most likely ,, anyway so there is no loss.
-            check = False
-
-        cmd.extend(['nss-cert-import'])
-
-        if cert_file:
-            cmd.extend(['--cert', cert_file])
-
-        if cert_data:
-            cert_data = convert_cert(cert_data, cert_format, 'pem')
-            cmd.extend(['--format', 'PEM'])
+        cmd.extend([
+            'nss-cert-import',
+            '--format', 'PEM'
+        ])
 
         if trust_attributes:
             cmd.extend(['--trust', trust_attributes])
@@ -735,9 +844,14 @@ class NSSDatabase(object):
 
         cmd.append(nickname)
 
-        self.run(cmd, input=cert_data, text=True, check=check, runas=True)
+        self.run(cmd, input=cert_data, text=True, check=True, runas=runas)
 
-    def add_ca_cert(self, cert_file, trust_attributes='CT,C,C'):
+    def add_ca_cert(
+            self,
+            cert_data=None,
+            cert_file=None,
+            cert_format=None,
+            trust_attributes='CT,C,C'):
 
         # Import CA certificate into internal token with automatically
         # assigned nickname.
@@ -756,13 +870,19 @@ class NSSDatabase(object):
             '-d', self.directory
         ]
 
-        if self.internal_password_file:
+        if self.password_conf:
+            cmd.extend(['-f', self.password_conf])
+
+        elif self.internal_password_file:
             cmd.extend(['-C', self.internal_password_file])
 
-        cmd.extend([
-            'client-cert-import',
-            '--ca-cert', cert_file
-        ])
+        cmd.append('nss-cert-import')
+
+        if cert_file:
+            cmd.extend(['--cert', cert_file])
+
+        if cert_format:
+            cmd.extend(['--format', cert_format])
 
         if trust_attributes:
             cmd.extend(['--trust', trust_attributes])
@@ -773,28 +893,35 @@ class NSSDatabase(object):
         elif logger.isEnabledFor(logging.INFO):
             cmd.append('--verbose')
 
-        self.run(cmd, check=True)
+        if cert_data:
+            data = cert_data.encode('utf-8')
+        else:
+            data = None
+
+        self.run(cmd, input=data, check=True, runas=True)
 
     def modify_cert(self, nickname, trust_attributes):
+
+        if self.token:
+            fullname = self.token + ':' + nickname
+        else:
+            fullname = nickname
+
         cmd = [
-            'certutil',
-            '-M',
+            'pki',
             '-d', self.directory
         ]
 
-        if self.token:
-            cmd.extend(['-h', self.token])
-
-        password_file = self.get_password_file(self.tmpdir,
-                                               INTERNAL_TOKEN_NAME)
-        cmd.extend(['-f', password_file])
+        if self.password_conf:
+            cmd.extend(['-f', self.password_conf])
 
         cmd.extend([
-            '-n', nickname,
-            '-t', trust_attributes
+            'nss-cert-mod',
+            '--trust-flags', trust_attributes,
+            fullname
         ])
 
-        self.run(cmd, check=True)
+        self.run(cmd, check=True, runas=True)
 
     def create_noise(self, noise_file, size=2048, key_type='rsa'):
         # Under EC keys, key_size parameter is actually the name of a curve.
@@ -825,6 +952,7 @@ class NSSDatabase(object):
             cka_id=None,
             key_type=None,
             key_size=None,
+            key_wrap=False,
             curve=None,
             hash_alg=None,
             basic_constraints_ext=None,
@@ -832,7 +960,8 @@ class NSSDatabase(object):
             extended_key_usage_ext=None,
             subject_key_id=None,
             generic_exts=None,
-            use_jss=False):
+            use_jss=False,
+            request_type=None):
         """
         Generate a CSR.
 
@@ -861,7 +990,16 @@ class NSSDatabase(object):
                 Raw extension data (``bytes``)
 
         """
-        if self.user:
+
+        if key_wrap:
+            self.__create_request_for_key_wrap(
+                subject_dn=subject_dn,
+                request_file=request_file,
+                token=token,
+                key_size=key_size)
+            return
+
+        if os.geteuid() == 0 and self.user:
             os.chown(os.path.dirname(request_file), self.uid, self.gid)
 
         if use_jss:
@@ -874,19 +1012,21 @@ class NSSDatabase(object):
                 cka_id=cka_id,
                 key_type=key_type,
                 key_size=key_size,
+                key_wrap=key_wrap,
                 curve=curve,
                 hash_alg=hash_alg,
                 basic_constraints_ext=basic_constraints_ext,
                 key_usage_ext=key_usage_ext,
                 extended_key_usage_ext=extended_key_usage_ext,
                 subject_key_id=subject_key_id,
-                generic_exts=generic_exts)
+                generic_exts=generic_exts,
+                request_type=request_type)
             return
 
         if cka_id is None and key_id is not None:
             cka_id = key_id[2:]
 
-        if cka_id is not None and not isinstance(cka_id, six.text_type):
+        if cka_id is not None and not isinstance(cka_id, str):
             raise TypeError('cka_id must be a text string')
 
         tmpdir = self.create_tmpdir()
@@ -1051,19 +1191,19 @@ class NSSDatabase(object):
             self.run(cmd, check=True)
 
             # read base-64 request
-            with open(b64_request_file, 'r', encoding='utf-8') as f:
+            with open(b64_request_file, encoding='utf-8') as f:
                 b64_request = f.read()
 
             # add header and footer
             with open(request_file, 'w', encoding='utf-8') as f:
-                f.write('-----BEGIN NEW CERTIFICATE REQUEST-----\n')
+                f.write(CSR_HEADER + '\n')
                 f.write(b64_request)
-                f.write('-----END NEW CERTIFICATE REQUEST-----\n')
+                f.write(CSR_FOOTER + '\n')
 
         finally:
             shutil.rmtree(tmpdir)
 
-    def create_request_with_wrapping_key(
+    def __create_request_for_key_wrap(
             self,
             subject_dn,
             request_file,
@@ -1199,6 +1339,8 @@ class NSSDatabase(object):
         #   < 1> rsa      dcd6cbc1226ede02a961488553b01639ff981cdd someNickame
         #
         # The hex string is the hex-encoded CKA_ID
+        logger.debug('stdout:\n%s', out)
+
         return re.findall(br'^<\s*\d+>\s+\w+\s+(\w+)', out, re.MULTILINE)
 
     def __create_basic_constraints_ext(self, exts, basic_constraints_ext):
@@ -1293,8 +1435,9 @@ class NSSDatabase(object):
             values.append('hash')
         else:
             # convert <hex><hex>...<hex> into <hex>:<hex>:...:<hex>
-            value = binascii.unhexlify(sk_id).hex(':')
-            values.append(value)
+            value = binascii.unhexlify(sk_id).hex()
+            value_iter = iter(value)
+            values.append(':'.join(a + b for a, b in zip(value_iter, value_iter)))
 
         exts['subjectKeyIdentifier'] = ', '.join(values)
 
@@ -1348,13 +1491,15 @@ class NSSDatabase(object):
             cka_id=None,
             key_type=None,
             key_size=None,
+            key_wrap=False,
             curve=None,
             hash_alg=None,
             basic_constraints_ext=None,
             key_usage_ext=None,
             extended_key_usage_ext=None,
             subject_key_id=None,
-            generic_exts=None):
+            generic_exts=None,
+            request_type=None):
         '''
         Generate CSR using pki nss-cert-request command.
         In the future this will replace create_request().
@@ -1388,8 +1533,10 @@ class NSSDatabase(object):
                 if generic_ext.get('critical'):
                     values.append('critical')
 
-                data = generic_ext['data']
-                values.append('DER:' + data.hex(':'))
+                data = generic_ext['data'].hex()
+
+                data_iter = iter(data)
+                values.append('DER:' + ':'.join(a + b for a, b in zip(data_iter, data_iter)))
 
                 oid = generic_ext['oid']
                 exts[oid] = ', '.join(values)
@@ -1421,6 +1568,10 @@ class NSSDatabase(object):
                 cmd.extend(['-C', password_file])
 
             cmd.extend(['nss-cert-request'])
+
+            if request_type:
+                cmd.extend(['--type', request_type])
+
             cmd.extend(['--subject', subject_dn])
             cmd.extend(['--csr', request_file])
 
@@ -1440,7 +1591,10 @@ class NSSDatabase(object):
                 cmd.extend(['--key-type', key_type])
 
             if key_size:
-                cmd.extend(['--key-size', str(key_size)])
+                cmd.extend(['--key-strength', str(key_size)])
+
+            if key_wrap:
+                cmd.append('--key-wrap')
 
             if curve:
                 cmd.extend(['--curve', curve])
@@ -1694,7 +1848,7 @@ class NSSDatabase(object):
         if aia_ext:
             self.__create_aia_ext(exts, aia_ext)
 
-        tmpdir = tempfile.mkdtemp()
+        tmpdir = tempfile.mkdtemp(dir='/tmp')
 
         try:
             if exts:
@@ -1761,52 +1915,73 @@ class NSSDatabase(object):
         :rtype: str
         """
         logger.debug('NSSDatabase.get_trust(%s)', nickname)
-        cert_trust = None
 
         tmpdir = self.create_tmpdir()
         try:
             token = self.get_effective_token(token)
-            password_file = self.get_password_file(tmpdir, token)
+
+            # When accessing certs from HSM tokens, we need passwords for both
+            # the internal token and the HSM token. Use all_tokens=True to create
+            # a multi-token password file that can be used with -f option.
+            need_all_tokens = token and not internal_token(token)
+            password_file = self.get_password_file(tmpdir, token, all_tokens=need_all_tokens)
+
             cmd = [
-                'certutil',
-                '-L',
+                'pki',
                 '-d', self.directory
             ]
             fullname = nickname
 
             if token:
-                cmd.extend(['-h', token])
                 fullname = token + ':' + fullname
 
-            logger.debug('fullname: %s', fullname)
+            if self.password_conf:
+                cmd.extend(['-f', self.password_conf])
 
-            if password_file:
-                cmd.extend(['-f', password_file])
+            elif password_file:
+                # Use -f for multi-token password files, -C for single password
+                if need_all_tokens:
+                    cmd.extend(['-f', password_file])
+                else:
+                    cmd.extend(['-C', password_file])
 
-            result = self.run(cmd, capture_output=True)
+            cmd.extend([
+                'nss-cert-show',
+                fullname
+            ])
 
-            output = result.stdout
-            error = result.stderr
-
-            if error:
-                # certutil returned an error
-                # raise exception unless its not cert not found
-                logger.error('error : %s', error)
-                if error.startswith(b'certutil: Could not find cert: '):
-                    return None
-
-                raise Exception('Could not find certificate: %s: %s' % (fullname, error.strip()))
-
-            if result.returncode != 0:
-                logger.warning('certutil returned non-zero exit code (bug #1539996)')
-
-            re_compile = re.compile(r'^' + fullname + r'\s+(\S+)$', re.MULTILINE)
-            cert_trust = re.search(re_compile, output.decode()).group(1)
-
-            return cert_trust
+            result = self.run(cmd, capture_output=True, runas=True)
 
         finally:
             shutil.rmtree(tmpdir)
+
+        stdout = result.stdout.decode()
+        stderr = result.stderr.decode()
+
+        logger.debug('stdout:\n%s', stdout)
+
+        if stderr:
+            logger.error('stderr : %s', stderr)
+
+            # TODO: use RC instead of text to determine missing cert
+            if re.search('^ERROR: Certificate not found: ', stderr, re.MULTILINE):
+                # cert not found -> return None
+                return None
+
+            raise Exception('Unable to get certificate {}: {}'.format(fullname, stderr.strip()))
+
+        if result.returncode != 0:
+            raise Exception('Unable to get certificate {}: rc={}'
+                            .format(fullname, result.returncode))
+
+        # TODO: use JSON instead of text to get cert trust
+        re_compile = re.compile(r'^\s*Trust Flags:\s*(\S+)\s*$', re.MULTILINE)
+        match = re.search(re_compile, stdout)
+
+        if not match:
+            return None
+
+        return match.group(1)
 
     def show_cert(self, nickname, token=None):
 
@@ -1834,8 +2009,10 @@ class NSSDatabase(object):
 
             result = self.run(cmd, capture_output=True)
 
-            output = result.stdout
+            output = result.stdout.decode('ascii')
             error = result.stderr
+
+            logger.debug('stdout:\n%s', output)
 
             if error:
                 # certutil returned an error
@@ -1843,29 +2020,37 @@ class NSSDatabase(object):
                 if error.startswith(b'certutil: Could not find cert: '):
                     return None
 
-                raise Exception('Could not find certificate: %s: %s' % (fullname, error.strip()))
+                raise Exception('Could not find certificate: {}: {}'
+                                .format(fullname, error.strip()))
 
             if result.returncode != 0:
                 logger.warning('certutil returned non-zero exit code (bug #1539996)')
 
-            print(output.decode('ascii'))
+            print(output)
 
         finally:
             shutil.rmtree(tmpdir)
 
     def get_cert(self, nickname, token=None, output_format='pem',
                  output_text=False):
+        '''
+        This method returns a PEM pert, a base64-encoded DER cert,
+        or a human-readable cert.
+
+        If output_format=base64 or output_text=True the return type
+        will be a Unicode string, otherwise it will be a binary string.
+        '''
 
         logger.debug('NSSDatabase.get_cert(%s) begins', nickname)
 
         if output_format == 'pem':
-            output_format_option = '-a'
+            output_format_option = 'PEM'
 
         elif output_format == 'base64':
-            output_format_option = '-r'
+            output_format_option = 'DER'
 
         elif output_format == 'pretty-print':
-            output_format_option = None
+            output_format_option = 'RAW'
 
         else:
             raise Exception('Unsupported output format: %s' % output_format)
@@ -1873,63 +2058,83 @@ class NSSDatabase(object):
         tmpdir = self.create_tmpdir()
         try:
             token = self.get_effective_token(token)
-            password_file = self.get_password_file(tmpdir, token)
+
+            # When accessing certs from HSM tokens, we need passwords for both
+            # the internal token and the HSM token. Use all_tokens=True to create
+            # a multi-token password file that can be used with -f option.
+            need_all_tokens = token and not internal_token(token)
+            password_file = self.get_password_file(tmpdir, token, all_tokens=need_all_tokens)
 
             cmd = [
-                'certutil',
-                '-L',
+                'pki',
                 '-d', self.directory
             ]
 
             fullname = nickname
 
             if token:
-                cmd.extend(['-h', token])
                 fullname = token + ':' + fullname
 
-            if password_file:
-                cmd.extend(['-f', password_file])
+            if self.password_conf:
+                cmd.extend(['-f', self.password_conf])
 
-            cmd.extend(['-n', fullname])
+            elif password_file:
+                # Use -f for multi-token password files, -C for single password
+                if need_all_tokens:
+                    cmd.extend(['-f', password_file])
+                else:
+                    cmd.extend(['-C', password_file])
 
-            if output_format_option:
-                cmd.extend([output_format_option])
+            cmd.extend([
+                'nss-cert-export',
+                '--format', output_format_option,
+                fullname
+            ])
 
-            result = self.run(cmd, capture_output=True)
-
-            cert_data = result.stdout
-            std_err = result.stderr
-
-            if std_err:
-                # certutil returned an error
-                # raise exception unless its not cert not found
-                if std_err.startswith(b'certutil: Could not find cert: '):
-                    logger.debug('Cert not found: %s', nickname)
-                    return None
-
-                raise Exception('Could not find cert: %s: %s' % (fullname, std_err.strip()))
-
-            if not cert_data:
-                logger.debug('certutil did not return cert data')
-                return None
-            else:
-                logger.debug('certutil returned cert data')
-
-            if result.returncode != 0:
-                logger.warning('certutil returned non-zero exit code (bug #1539996)')
-                logger.debug('return code: %s', result.returncode)
-
-            if output_format == 'base64':
-                cert_data = base64.b64encode(cert_data).decode('utf-8')
-            if output_text and not isinstance(cert_data, six.string_types):
-                cert_data = cert_data.decode('ascii')
-
-            logger.debug('NSSDatabase.get_cert(%s) ends', nickname)
-
-            return cert_data
+            result = self.run(cmd, capture_output=True, runas=True)
 
         finally:
             shutil.rmtree(tmpdir)
+
+        cert_data = result.stdout
+        stderr = result.stderr.decode('utf-8')
+
+        if stderr:
+            logger.debug('stderr:\n%s', stderr)
+
+            # TODO: use RC instead of text to determine missing cert
+            if re.search('^ERROR: Certificate not found: ', stderr, re.MULTILINE):
+                # cert not found -> return None
+                return None
+
+            # otherwise, raise exception
+            raise Exception('Unable to get certificate {}: {}'.format(fullname, stderr.strip()))
+
+        if not cert_data:
+            raise Exception('Unable to get certificate %s: Missing data' % fullname)
+
+        if result.returncode != 0:
+            raise Exception('Unable to get certificate {}: rc={}'
+                            .format(fullname, result.returncode))
+
+        if output_format == 'base64':
+            # convert to base-64
+            cert_data = base64.b64encode(cert_data).decode('utf-8')
+
+        if output_text and not isinstance(cert_data, str):
+            # convert to text
+            cert_data = cert_data.decode('ascii')
+
+        if isinstance(cert_data, str):
+            output = cert_data
+        else:
+            output = cert_data.decode('utf-8')
+
+        logger.debug('stdout:\n%s', output)
+
+        logger.debug('NSSDatabase.get_cert(%s) ends', nickname)
+
+        return cert_data
 
     def get_cert_info(self, nickname, token=None):
 
@@ -1945,53 +2150,68 @@ class NSSDatabase(object):
         cert = {}
         cert['object'] = cert_obj
 
+        cert['data'] = convert_cert(cert_pem.decode('utf-8'), 'pem', 'base64')
+
         cert['serial_number'] = cert_obj.serial_number
 
         cert['issuer'] = pki.convert_x509_name_to_dn(cert_obj.issuer)
         cert['subject'] = pki.convert_x509_name_to_dn(cert_obj.subject)
 
-        cert['not_before'] = self.convert_time_to_millis(cert_obj.not_valid_before)
-        cert['not_after'] = self.convert_time_to_millis(cert_obj.not_valid_after)
+        if hasattr(cert_obj, 'not_valid_before_utc'):
+            # available since Python Cryptography 42
+            not_before = cert_obj.not_valid_before_utc
+        else:
+            # use the deprecated attribute then convert into UTC
+            not_before = cert_obj.not_valid_before.replace(tzinfo=datetime.timezone.utc)
+        cert['not_before'] = self.convert_time_to_millis(not_before)
+
+        if hasattr(cert_obj, 'not_valid_after_utc'):
+            # available since Python Cryptography 42
+            not_after = cert_obj.not_valid_after_utc
+        else:
+            # use the deprecated attribute then convert into UTC
+            not_after = cert_obj.not_valid_after.replace(tzinfo=datetime.timezone.utc)
+        cert['not_after'] = self.convert_time_to_millis(not_after)
+
         cert['trust_flags'] = self.get_trust(nickname=nickname, token=token)
 
         logger.debug('NSSDatabase.get_cert_info(%s) ends', nickname)
 
         return cert
 
-    @staticmethod
-    def convert_time_to_millis(date):
-        epoch = datetime.datetime.utcfromtimestamp(0)
-        return (date - epoch).total_seconds() * 1000
+    def verify_cert(
+            self,
+            nickname=None,
+            token=None,
+            cert_data=None,
+            cert_file=None,
+            cert_format='PEM',
+            cert_usage=None):
 
-    def export_cert_from_db(self,
-                            nickname,
-                            output_file,
-                            include_chain=False,
-                            output_format=None):
+        if cert_file and not cert_data:
+            with open(cert_file, encoding='utf-8') as f:
+                cert_data = f.read()
+
+        if cert_data:
+            cert_data = convert_cert(cert_data, cert_format, 'PEM')
+
         cmd = [
             'pki',
             '-d', self.directory
         ]
 
-        if self.password_file:
-            cmd.extend(['-C', self.password_file])
+        if self.password_conf:
+            cmd.extend(['-f', self.password_conf])
 
-        if self.token:
-            cmd.extend(['--token', self.token])
-            fullname = self.token + ':' + nickname
-        else:
-            fullname = nickname
+        token = self.get_effective_token(token)
 
-        cmd.extend([
-            'nss-cert-export',
-            '--output-file', output_file
-        ])
+        if token:
+            cmd.extend(['--token', token])
 
-        if include_chain:
-            cmd.extend(['--with-chain'])
+        cmd.append('nss-cert-verify')
 
-        if output_format:
-            cmd.extend(['--format', output_format])
+        if cert_usage:
+            cmd.extend(['--cert-usage', cert_usage])
 
         if logger.isEnabledFor(logging.DEBUG):
             cmd.append('--debug')
@@ -1999,9 +2219,86 @@ class NSSDatabase(object):
         elif logger.isEnabledFor(logging.INFO):
             cmd.append('--verbose')
 
-        cmd.append(fullname)
+        if nickname:
+            if token:
+                fullname = token + ':' + nickname
+            else:
+                fullname = nickname
+            cmd.append(fullname)
 
-        self.run(cmd, check=True)
+        self.run(
+            cmd,
+            input=cert_data,
+            text=True,
+            check=True,
+            capture_output=True,
+            runas=True)
+
+    @staticmethod
+    def convert_time_to_millis(date):
+        return date.timestamp() * 1000
+
+    def export_cert_bundle(
+            self,
+            nickname,
+            token=None,
+            include_chain=True,
+            output_file=None,
+            output_format=None):
+
+        tmpdir = self.create_tmpdir()
+        try:
+            token = self.get_effective_token(token)
+
+            # When exporting certs from HSM tokens, we need passwords for both
+            # the internal token and the HSM token. Use all_tokens=True to create
+            # a multi-token password file that can be used with -f option.
+            need_all_tokens = token and not internal_token(token)
+            password_file = self.get_password_file(tmpdir, token, all_tokens=need_all_tokens)
+
+            cmd = [
+                'pki',
+                '-d', self.directory
+            ]
+
+            if self.password_conf:
+                cmd.extend(['-f', self.password_conf])
+
+            elif password_file:
+                # Use -f for multi-token password files, -C for single password
+                if need_all_tokens:
+                    cmd.extend(['-f', password_file])
+                else:
+                    cmd.extend(['-C', password_file])
+
+            cmd.append('nss-cert-export')
+
+            if include_chain:
+                cmd.extend(['--with-chain'])
+
+            if output_file:
+                cmd.extend(['--output-file', output_file])
+
+            if output_format:
+                cmd.extend(['--format', output_format])
+
+            if logger.isEnabledFor(logging.DEBUG):
+                cmd.append('--debug')
+
+            elif logger.isEnabledFor(logging.INFO):
+                cmd.append('--verbose')
+
+            if token:
+                fullname = token + ':' + nickname
+            else:
+                fullname = nickname
+
+            cmd.append(fullname)
+
+            self.run(cmd, check=True)
+
+        finally:
+            shutil.rmtree(tmpdir)
 
     def export_cert(self,
                     nickname,
@@ -2097,24 +2394,52 @@ class NSSDatabase(object):
             token = self.get_effective_token(token)
             password_file = self.get_password_file(tmpdir, token)
 
-            cmd = ['certutil']
+            # remove cert from internal token
+
+            cmd = [
+                'pki',
+                '-d', self.directory
+            ]
+
+            if self.password_conf:
+                cmd.extend(['-f', self.password_conf])
+
+            elif password_file:
+                cmd.extend(['-C', password_file])
+
+            cmd.extend([
+                'nss-cert-del',
+                nickname
+            ])
 
             if remove_key:
-                cmd.extend(['-F'])
-            else:
-                cmd.extend(['-D'])
-
-            cmd.extend(['-d', self.directory])
-
-            if token:
-                cmd.extend(['-h', token])
-
-            if password_file:
-                cmd.extend(['-f', password_file])
-
-            cmd.extend(['-n', nickname])
+                cmd.append('--remove-key')
 
             self.run(cmd, check=True, runas=True)
+
+            if token:
+                # remove cert from HSM
+
+                cmd = [
+                    'pki',
+                    '-d', self.directory
+                ]
+
+                if self.password_conf:
+                    cmd.extend(['-f', self.password_conf])
+
+                elif password_file:
+                    cmd.extend(['-C', password_file])
+
+                cmd.extend([
+                    'nss-cert-del',
+                    token + ':' + nickname
+                ])
+
+                if remove_key:
+                    cmd.append('--remove-key')
+
+                self.run(cmd, check=True, runas=True)
 
         finally:
             shutil.rmtree(tmpdir)
@@ -2122,102 +2447,144 @@ class NSSDatabase(object):
     def import_cert_chain(
             self,
             nickname,
-            cert_chain_file,
+            cert_chain_data=None,
+            cert_chain_file=None,
             token=None,
             trust_attributes=None):
 
         logger.debug('NSSDatabase.import_cert_chain(%s) begins', nickname)
 
+        if not cert_chain_data:
+            with open(cert_chain_file, encoding='utf-8') as f:
+                cert_chain_data = f.read()
+
+        logger.debug('NSSDatabase: Cert chain:\n%s', cert_chain_data)
+        pem_parts = split_pem_data(cert_chain_data)
+
         tmpdir = self.create_tmpdir()
 
         try:
-            file_type = get_file_type(cert_chain_file)
+            if len(pem_parts) > 1:  # cert bundle
 
-            if file_type == 'cert':  # import single PEM cert
+                logger.debug('Importing CA cert bundle')
+
+                for pem_part in pem_parts:
+                    self.add_ca_cert(cert_data=pem_part)
+
+                return
+
+            # single cert, PKCS #7, or Base64 data
+            input_type = get_pem_type(pem_parts[0])
+
+            if input_type == 'CERTIFICATE':  # import single PEM cert
                 logger.debug('Importing a single cert')
                 self.add_cert(
                     nickname=nickname,
-                    cert_file=cert_chain_file,
+                    cert_data=cert_chain_data,
                     token=token,
                     trust_attributes=trust_attributes)
-                return (
-                    self.get_cert(
-                        nickname=nickname,
-                        token=token,
-                        output_format='base64'),
-                    [nickname]
-                )
 
-            elif file_type == 'pkcs7':  # import PKCS #7 cert chain
+            elif input_type == 'PKCS7':  # import PKCS #7 cert chain
                 logger.debug('Importing a PKCS #7 cert chain')
                 self.import_pkcs7(
-                    pkcs7_file=cert_chain_file,
+                    pkcs7_data=cert_chain_data,
                     nickname=nickname,
                     token=token,
                     trust_attributes=trust_attributes)
 
-                with open(cert_chain_file, 'r', encoding='utf-8') as f:
-                    pkcs7_data = f.read()
-
-                base64_data = convert_pkcs7(pkcs7_data, 'pem', 'base64')
-
-                return base64_data, [nickname]
-
             else:  # import PKCS #7 data without header/footer
                 logger.debug('Importing a PKCS #7 data without header/footer')
-                with open(cert_chain_file, 'r', encoding='utf-8') as f:
-                    base64_data = f.read()
-
                 # TODO: fix ipaserver/install/cainstance.py in IPA
                 # to no longer remove PKCS #7 header/footer
 
                 # join base-64 data into a single line
-                base64_data = base64_data.replace('\r', '').replace('\n', '')
-
+                base64_data = cert_chain_data.replace('\r', '').replace('\n', '')
                 pkcs7_data = convert_pkcs7(base64_data, 'base64', 'pem')
 
-                tmp_cert_chain_file = os.path.join(tmpdir, 'cert_chain.p7b')
-                with open(tmp_cert_chain_file, 'w', encoding='utf-8') as f:
-                    f.write(pkcs7_data)
-
                 self.import_pkcs7(
-                    pkcs7_file=tmp_cert_chain_file,
+                    pkcs7_data=pkcs7_data,
                     nickname=nickname,
                     token=token,
                     trust_attributes=trust_attributes)
-
-                return base64_data, [nickname]
 
         finally:
             shutil.rmtree(tmpdir)
             logger.debug('NSSDatabase.import_cert_chain(%s) ends', nickname)
 
-    def import_pkcs7(
+    def create_pkcs7(
+            self,
+            cert_chain=None,
+            cert_files=None,
+            cert_format=None,
+            append=False):
+
+        tmpdir = tempfile.mkdtemp()
+        try:
+            output_file = os.path.join(tmpdir, 'output.p7b')
+
+            if not cert_chain and cert_files:
+                cert_chain = []
+
+                for cert_file in cert_files:
+                    with open(cert_file, encoding='utf-8') as f:
+                        cert_data = f.read()
+                    cert_chain.append(cert_data)
+
+            append = False
+            for cert_data in cert_chain:
+
+                cmd = [
+                    'pki',
+                    '-d', self.directory,
+                    'pkcs7-cert-import',
+                    '--pkcs7', output_file
+                ]
+
+                if cert_format:
+                    cmd.extend(['--input-format', cert_format])
+
+                if append:
+                    cmd.extend(['--append'])
+
+                if logger.isEnabledFor(logging.DEBUG):
+                    cmd.append('--debug')
+
+                elif logger.isEnabledFor(logging.INFO):
+                    cmd.append('--verbose')
+
+                append = True
+
+                self.run(cmd, input=cert_data.encode('utf-8'), check=True)
+
+            with open(output_file, encoding='utf-8') as f:
+                return f.read()
+
+        finally:
+            shutil.rmtree(tmpdir)
+
+    def get_pkcs7_certs(
             self,
             pkcs7_data=None,
-            pkcs7_file=None,
-            nickname=None,
-            token=None,
-            trust_attributes=None):
+            pkcs7_file=None):
 
-        logger.debug('NSSDatabase.import_pkcs7()')
+        tmpdir = self.create_tmpdir()
 
-        if not nickname:
+        try:
+            # sort and split the certs from root to leaf
+            prefix = os.path.join(tmpdir, 'cert')
+            suffix = '.crt'
 
-            # Import certificate chain without nickname
-
-            cmd = ['pki', '-d', self.directory]
-
-            if self.internal_password_file:
-                cmd.extend(['-C', self.internal_password_file])
-
-            cmd.extend(['pkcs7-import'])
+            cmd = [
+                'pki',
+                '-d', self.directory,
+                'pkcs7-cert-export'
+            ]
 
             if pkcs7_file:
                 cmd.extend(['--pkcs7', pkcs7_file])
 
-            if trust_attributes:
-                cmd.extend(['--trust', trust_attributes])
+            cmd.extend(['--output-prefix', prefix])
+            cmd.extend(['--output-suffix', suffix])
 
             if logger.isEnabledFor(logging.DEBUG):
                 cmd.append('--debug')
@@ -2232,58 +2599,117 @@ class NSSDatabase(object):
 
             self.run(cmd, input=data, check=True)
 
-            return
-
-        # Import certificate chain with nickname
-
-        tmpdir = self.create_tmpdir()
-
-        try:
-            # Sort and split the certs from root to leaf.
-            prefix = os.path.join(tmpdir, 'cert')
-            suffix = '.crt'
-
-            cmd = [
-                'pki',
-                '-d', self.directory,
-                'pkcs7-cert-export',
-                '--pkcs7', pkcs7_file,
-                '--output-prefix', prefix,
-                '--output-suffix', suffix
-            ]
-
-            if logger.isEnabledFor(logging.DEBUG):
-                cmd.append('--debug')
-
-            elif logger.isEnabledFor(logging.INFO):
-                cmd.append('--verbose')
-
-            self.run(cmd, check=True)
-
-            # Count the number of certs in the chain.
+            certs = []
             n = 0
+
             while True:
                 cert_file = prefix + str(n) + suffix
+
                 if not os.path.exists(cert_file):
                     break
+
+                with open(cert_file, encoding='utf-8') as f:
+                    cert_data = f.read()
+
+                certs.append(cert_data)
                 n = n + 1
 
-            logger.debug('Number of certs in PKCS #7: %s', n)
-            # Import CA certs with default nicknames and trust attributes.
-            for i in range(0, n - 1):
-                cert_file = prefix + str(i) + suffix
-                self.add_ca_cert(cert_file)
-
-            # Import user cert with specified nickname and trust attributes.
-            cert_file = prefix + str(n - 1) + suffix
-            self.add_cert(
-                nickname=nickname,
-                cert_file=cert_file,
-                token=token,
-                trust_attributes=trust_attributes)
+            return certs
 
         finally:
             shutil.rmtree(tmpdir)
+
+    def import_pkcs7(
+            self,
+            pkcs7_data=None,
+            pkcs7_file=None,
+            nickname=None,
+            token=None,
+            trust_attributes=None):
+
+        logger.debug('NSSDatabase.import_pkcs7()')
+
+        cmd = ['pki', '-d', self.directory]
+
+        if self.password_conf:
+            cmd.extend(['-f', self.password_conf])
+
+        elif self.internal_password_file:
+            cmd.extend(['-C', self.internal_password_file])
+
+        token = self.get_effective_token(token)
+
+        if token:
+            cmd.extend(['--token', token])
+
+        cmd.extend(['pkcs7-import'])
+
+        if pkcs7_file:
+            cmd.extend(['--pkcs7', pkcs7_file])
+
+        if trust_attributes:
+            cmd.extend(['--trust', trust_attributes])
+
+        if logger.isEnabledFor(logging.DEBUG):
+            cmd.append('--debug')
+
+        elif logger.isEnabledFor(logging.INFO):
+            cmd.append('--verbose')
+
+        if nickname:
+            cmd.append(nickname)
+
+        if pkcs7_data:
+            data = pkcs7_data.encode('utf-8')
+        else:
+            data = None
+
+        self.run(cmd, input=data, check=True, runas=True)
+
+    def export_pkcs7(
+            self,
+            nickname=None,
+            token=None,
+            output_format='PEM'):
+        '''
+        Export cert chain from NSS database into PKCS #7 data
+        in PEM or DER format.
+        '''
+
+        logger.debug('NSSDatabase.export_pkcs7()')
+
+        cmd = [
+            'pki',
+            '-d', self.directory
+        ]
+
+        if self.password_conf:
+            cmd.extend(['-f', self.password_conf])
+
+        elif self.password_file:
+            cmd.extend(['-C', self.password_file])
+
+        token = self.get_effective_token(token)
+
+        if token:
+            cmd.extend(['--token', token])
+
+        cmd.extend([
+            'pkcs7-export',
+            '--format', output_format
+        ])
+
+        if logger.isEnabledFor(logging.DEBUG):
+            cmd.append('--debug')
+
+        elif logger.isEnabledFor(logging.INFO):
+            cmd.append('--verbose')
+
+        cmd.append(nickname)
+
+        result = self.run(cmd, stdout=subprocess.PIPE, check=True)
+
+        return result.stdout.decode('utf-8')
 
     def import_pkcs12(self, pkcs12_file,
                       pkcs12_password=None,
@@ -2356,7 +2782,9 @@ class NSSDatabase(object):
                       append=False,
                       include_trust_flags=True,
                       include_key=True,
-                      include_chain=True):
+                      include_chain=True,
+                      mac_type=None,
+                      mac_digest=None):
 
         tmpdir = self.create_tmpdir()
 
@@ -2409,6 +2837,12 @@ class NSSDatabase(object):
             if not include_chain:
                 cmd.extend(['--no-chain'])
 
+            if mac_type:
+                cmd.extend(['--mac-type', mac_type])
+
+            if mac_digest:
+                cmd.extend(['--mac-digest', mac_digest])
+
             if logger.isEnabledFor(logging.DEBUG):
                 cmd.append('--debug')
 
@@ -2418,17 +2852,10 @@ class NSSDatabase(object):
             if nicknames:
                 cmd.extend(nicknames)
 
-            self.run(cmd, check=True)
+            self.run(cmd, check=True, runas=True)
 
         finally:
             shutil.rmtree(tmpdir)
-
-    def extract_ca_cert(self, ca_path, nickname):
-        # Build a chain containing the certificate we're trying to
-        # export. OpenSSL gets confused if we don't have a key for
-        # the end certificate: rh-bz#1246371
-        self.export_cert_from_db(nickname, ca_path, include_chain=True,
-                                 output_format="PEM")
 
     @staticmethod
     def __generate_key_args(key_type=None, key_size=None, curve=None):

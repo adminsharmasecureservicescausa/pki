@@ -47,6 +47,8 @@ fi
 docker exec $NAME ls -la /etc/pki
 mkdir -p $OUTPUT/etc/pki
 docker cp $NAME:/etc/pki/pki.conf $OUTPUT/etc/pki
+
+docker exec $NAME ls -la /etc/pki/$INSTANCE
 docker cp $NAME:/etc/pki/$INSTANCE $OUTPUT/etc/pki
 
 docker exec $NAME ls -la /var/log/pki

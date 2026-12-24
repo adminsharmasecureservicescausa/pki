@@ -46,6 +46,34 @@ import pki.system
 
 SELFTEST_CRITICAL = 'critical'
 
+# TODO: auto-populate this map from /usr/share/pki/acme/database
+ACME_DATABASE_CLASSES = {
+    'ds': 'org.dogtagpki.acme.database.DSDatabase',
+    'in-memory': 'org.dogtagpki.acme.database.InMemoryDatabase',
+    'ldap': 'org.dogtagpki.acme.database.LDAPDatabase',
+    'openldap': 'org.dogtagpki.acme.database.OpenLDAPDatabase',
+    'postgresql': 'org.dogtagpki.acme.database.PostgreSQLDatabase'
+}
+
+ACME_DATABASE_TYPES = {value: key for key, value in ACME_DATABASE_CLASSES.items()}
+
+# TODO: auto-populate this map from /usr/share/pki/acme/issuer
+ACME_ISSUER_CLASSES = {
+    'nss': 'org.dogtagpki.acme.issuer.NSSIssuer',
+    'pki': 'org.dogtagpki.acme.issuer.PKIIssuer'
+}
+
+ACME_ISSUER_TYPES = {value: key for key, value in ACME_ISSUER_CLASSES.items()}
+
+# TODO: auto-populate this map from /usr/share/pki/acme/realm
+ACME_REALM_CLASSES = {
+    'ds': 'org.dogtagpki.acme.realm.DSRealm',
+    'in-memory': 'org.dogtagpki.acme.realm.InMemoryRealm',
+    'postgresql': 'org.dogtagpki.acme.realm.PostgreSQLRealm'
+}
+
+ACME_REALM_TYPES = {value: key for key, value in ACME_REALM_CLASSES.items()}
+
 logger = logging.getLogger(__name__)
 
 
@@ -63,8 +91,7 @@ class PKISubsystem(object):
         self.config = {}
         self.registry = {}
 
-        self.type = None  # e.g. CA, KRA
-        self.prefix = None  # e.g. ca, kra
+        self.type = subsystem_name.upper()  # e.g. CA, KRA
 
         self.default_doc_base = os.path.join(
             pki.SHARE_DIR,
@@ -119,48 +146,130 @@ class PKISubsystem(object):
         return os.path.join(self.instance.base_dir, self.name)
 
     @property
-    def registry_dir(self):
-        return os.path.join(self.instance.registry_dir, self.name)
-
-    @property
     def conf_dir(self):
         return os.path.join(self.instance.conf_dir, self.name)
 
     @property
-    def log_dir(self):
-        return os.path.join(self.instance.log_dir, self.name)
+    def logs_dir(self):
+        return os.path.join(self.instance.logs_dir, self.name)
 
     @property
     def log_archive_dir(self):
-        return os.path.join(self.log_dir, 'archive')
+        return os.path.join(self.logs_dir, 'archive')
 
     @property
     def log_signed_audit_dir(self):
-        return os.path.join(self.log_dir, 'signedAudit')
+        return os.path.join(self.logs_dir, 'signedAudit')
 
-    def create(self, force=False):
+    @property
+    def registry_dir(self):
+        return os.path.join(self.instance.registry_dir, self.name)
+
+    @property
+    def default_cfg(self):
+        return os.path.join(self.registry_dir, 'default.cfg')
+
+    def csr_file(self, tag):
+
+        if tag != 'sslserver' and tag != 'subsystem':
+            cert_id = self.name + '_' + tag
+        else:
+            cert_id = tag
+
+        return self.instance.csr_file(cert_id)
+
+    def set_config(self, name, value):
+        logger.info('Setting %s to %s', name, value)
+        self.config[name] = value
+
+    def create(self, exist_ok=False):
 
         # Create /var/lib/pki/<instance>/<subsystem>
-        self.instance.makedirs(self.base_dir, force=force)
+        self.instance.makedirs(self.base_dir, exist_ok=exist_ok)
 
-        # Create /etc/sysconfig/pki/tomcat/<instance>/<subsystem>
-        self.instance.makedirs(self.registry_dir, force=force)
+        # Link /var/lib/pki/<instance>/<subsystem>/registry
+        # to /etc/sysconfig/pki/tomcat/<instance>
 
-    def create_conf(self, force=False):
+        registry_link = os.path.join(self.base_dir, 'registry')
+        self.instance.symlink(
+            self.instance.registry_dir,
+            registry_link,
+            exist_ok=True)
 
-        # Create /etc/pki/<instance>/<subsystem>
-        self.instance.makedirs(self.conf_dir, force=force)
+    def create_conf(self, exist_ok=False):
 
-    def create_logs(self, force=False):
+        # Create /var/lib/pki/<instance>/conf/<subsystem>
+        self.instance.makedirs(self.conf_dir, exist_ok=exist_ok)
 
-        # Create /var/log/pki/<instance>/<subsystem>
-        self.instance.makedirs(self.log_dir, force=force)
+        # Link /var/lib/pki/<instance>/<subsystem>/conf
+        # to /var/lib/pki/<instance>/conf/<subsystem>
 
-        # Create /var/log/pki/<instance>/<subsystem>/archive
-        self.instance.makedirs(self.log_archive_dir, force=force)
+        conf_link = os.path.join(self.base_dir, 'conf')
+        self.instance.symlink(
+            self.conf_dir,
+            conf_link,
+            exist_ok=exist_ok)
 
-        # Create /var/log/pki/<instance>/<subsystem>/signedAudit
-        self.instance.makedirs(self.log_signed_audit_dir, force=force)
+        if os.path.exists(self.cs_conf):
+            pki.util.load_properties(self.cs_conf, self.config)
+
+        logger.info('Storing subsystem config: %s', self.cs_conf)
+        self.instance.store_properties(self.cs_conf, self.config)
+
+        # Copy /usr/share/pki/<subsystem>/conf/registry.cfg
+        # to /var/lib/pki/<instance>/conf/<subsystem>/registry.cfg
+
+        registry_conf = os.path.join(
+            pki.server.PKIServer.SHARE_DIR,
+            self.name,
+            'conf',
+            'registry.cfg')
+
+        self.instance.copy(
+            registry_conf,
+            self.registry_conf,
+            exist_ok=True)
+
+    def create_logs(self, exist_ok=False):
+
+        # Create /var/lib/pki/<instance>/logs/<subsystem>
+        self.instance.makedirs(self.logs_dir, exist_ok=exist_ok)
+
+        # Link /var/lib/pki/<instance>/<subsystem>/logs
+        # to /var/lib/pki/<instance>/logs/<subsystem>
+
+        logs_link = os.path.join(self.base_dir, 'logs')
+        self.instance.symlink(
+            self.logs_dir,
+            logs_link,
+            exist_ok=exist_ok)
+
+        # Create /var/lib/pki/<instance>/logs/<subsystem>/archive
+        self.instance.makedirs(self.log_archive_dir, exist_ok=exist_ok)
+
+        # Create /var/lib/pki/<instance>/logs/<subsystem>/signedAudit
+        self.instance.makedirs(self.log_signed_audit_dir, exist_ok=exist_ok)
+
+    def create_registry(self, exist_ok=False):
+
+        # Create subsystem registry folder at
+        # /etc/sysconfig/pki/tomcat/<instance>/<subsystem>
+
+        self.instance.makedirs(self.registry_dir, exist_ok=exist_ok)
+
+        # Copy /usr/share/pki/server/etc/default.cfg
+        # to /etc/sysconfig/pki/tomcat/<instance>/<subsystem>/default.cfg
+
+        default_cfg = os.path.join(
+            pki.server.PKIServer.SHARE_DIR,
+            'server',
+            'etc',
+            'default.cfg')
+
+        self.instance.copy(
+            default_cfg,
+            self.default_cfg,
+            exist_ok=True)
 
     def load(self):
 
@@ -170,212 +279,216 @@ class PKISubsystem(object):
             logger.info('Loading subsystem config: %s', self.cs_conf)
             pki.util.load_properties(self.cs_conf, self.config)
 
-            self.type = self.config['cs.type']
-            self.prefix = self.type.lower()
-
         self.registry.clear()
 
         if os.path.exists(self.registry_conf):
             logger.info('Loading subsystem registry: %s', self.registry_conf)
             pki.util.load_properties(self.registry_conf, self.registry)
 
+    def remove_registry(self, force=False):
+
+        if os.path.exists(self.default_cfg):
+
+            # Remove /etc/sysconfig/pki/tomcat/<instance>/<subsystem>/default.cfg
+
+            logger.info('Removing %s', self.default_cfg)
+            pki.util.remove(self.default_cfg, force=force)
+
+        if os.path.exists(self.registry_dir):
+
+            # Remove subsystem registry folder at
+            # /etc/sysconfig/pki/tomcat/<instance>/<subsystem>
+
+            logger.info('Removing %s', self.registry_dir)
+            pki.util.rmtree(self.registry_dir, force=force)
+
     def remove_logs(self, force=False):
 
-        # Remove /var/log/pki/<instance>/<subsystem>/signedAudit
-        logger.info('Removing %s', self.log_signed_audit_dir)
-        pki.util.rmtree(self.log_signed_audit_dir, force=force)
-
-        # Remove /var/log/pki/<instance>/<subsystem>/archive
-        logger.info('Removing %s', self.log_archive_dir)
-        pki.util.rmtree(self.log_archive_dir, force=force)
-
-        # Remove /var/log/pki/<instance>/<subsystem>
-        logger.info('Removing %s', self.log_dir)
-        pki.util.rmtree(self.log_dir, force=force)
+        # Remove /var/lib/pki/<instance>/logs/<subsystem>
+        logger.info('Removing %s', self.logs_dir)
+        pki.util.rmtree(self.logs_dir, force=force)
 
     def remove_conf(self, force=False):
 
-        # Remove /etc/pki/<instance>/<subsystem>
+        # Remove /var/lib/pki/<instance>/conf/<subsystem>
         logger.info('Removing %s', self.conf_dir)
         pki.util.rmtree(self.conf_dir, force=force)
 
     def remove(self, force=False):
 
-        # Remove /etc/sysconfig/pki/tomcat/<instance>/<subsystem>
-        logger.info('Removing %s', self.registry_dir)
-        pki.util.rmtree(self.registry_dir, force=force)
-
         # Remove /var/lib/pki/<instance>/<subsystem>
         logger.info('Removing %s', self.base_dir)
         pki.util.rmtree(self.base_dir, force=force)
 
-    def find_system_certs(self):
+    def get_subsystem_index(self, subsystem_id):
+        '''
+        Get index of subsystem in CS.cfg.
+        '''
 
-        cert_ids = self.config['%s.cert.list' % self.name].split(',')
+        # find subsystem.<index>.id params
+        pattern = re.compile(r'^subsystem\.(.*)\.id$')
 
-        for cert_id in cert_ids:
-            yield self.get_subsystem_cert(cert_id)
+        for key, value in self.config.items():
 
-    def get_cert_infos(self):
+            m = pattern.match(key)
+            if not m:
+                continue
 
-        cert_ids = self.config['%s.cert.list' % self.name].split(',')
+            value = self.config[key]
+            if value != subsystem_id:
+                continue
 
-        certs = []
+            # param value matches subsystem ID -> return index
+            index = m.group(1)
+            return int(index)
 
-        for cert_id in cert_ids:
-            cert = self.get_cert_info(cert_id)
-            certs.append(cert)
+        return None
 
-        return certs
+    def get_system_cert_config(self, tag):
 
-    def get_subsystem_cert(self, tag):
+        logger.debug('PKISubsystem.get_system_cert_config(%s)', tag)
 
-        logger.debug('PKISubsystem.get_subsystem_cert(%s)', tag)
+        cert_config = {}
+        cert_config['id'] = tag
+        cert_config['nickname'] = self.config.get('%s.%s.nickname' % (self.name, tag))
+        cert_config['token'] = self.config.get('%s.%s.tokenname' % (self.name, tag))
+        cert_config['certusage'] = self.config.get('%s.cert.%s.certusage' % (self.name, tag))
 
-        cert = self.get_cert_info(tag)
+        csr_file = self.csr_file(tag)
+        if os.path.isfile(csr_file):
+            with open(csr_file, 'r', encoding='utf-8') as f:
+                request = f.read()
+            cert_config['request'] = pki.nssdb.convert_csr(request, 'pem', 'base64')
 
-        if not cert['nickname']:
-            return cert
+        return cert_config
 
-        # get cert info from NSS database
-        cert_info = self.get_nssdb_cert_info(tag)
+    def get_system_cert_configs(self):
 
-        if cert_info:
-            cert.update(cert_info)
+        cert_configs = []
 
-        return cert
+        cert_list = self.config.get('%s.cert.list' % self.name)
+        if not cert_list:
+            return cert_configs
 
-    def get_cert_info(self, tag):
+        for cert_tag in cert_list.split(','):
+            cert_configs.append(self.get_system_cert_config(cert_tag))
 
-        logger.info('Getting %s cert info from CS.cfg', tag)
+        return cert_configs
 
-        cert = {}
-        cert['id'] = tag
-        cert['nickname'] = self.config.get('%s.%s.nickname' % (self.name, tag))
-        cert['token'] = self.config.get('%s.%s.tokenname' % (self.name, tag))
-        cert['data'] = self.config.get('%s.%s.cert' % (self.name, tag))
-        cert['request'] = self.config.get('%s.%s.certreq' % (self.name, tag))
-        cert['certusage'] = self.config.get('%s.cert.%s.certusage' % (self.name, tag))
+    def get_system_cert_info(self, tag):
 
-        return cert
-
-    def get_nssdb_cert_info(self, tag):
-
-        logger.debug('PKISubsystem.get_nssdb_cert_info(%s)', tag)
-        logger.info('Getting %s cert info from NSS database', tag)
+        logger.debug('PKISubsystem.get_system_cert_info(%s)', tag)
 
         nickname = self.config.get('%s.%s.nickname' % (self.name, tag))
         token = self.config.get('%s.%s.tokenname' % (self.name, tag))
 
-        nssdb = self.instance.open_nssdb()
+        nssdb = self.instance.open_nssdb(token=token)
         try:
             return nssdb.get_cert_info(nickname, token=token)
         finally:
             nssdb.close()
 
-    def update_system_cert(self, cert):
-        cert_id = cert['id']
-        self.config['%s.%s.nickname' % (self.name, cert_id)] = cert.get('nickname')
-        self.config['%s.%s.tokenname' % (self.name, cert_id)] = cert.get('token')
-        self.config['%s.%s.cert' % (self.name, cert_id)] = cert.get('data')
-        self.config['%s.%s.certreq' % (self.name, cert_id)] = cert.get('request')
+    def get_subsystem_certs(self):
 
-    def validate_system_cert(self, cert_id=None):
+        cert_list = self.config.get('%s.cert.list' % self.name)
+        if not cert_list:
+            return []
 
-        cmd = ['pki-server', 'subsystem-cert-validate',
-               '-i', self.instance.name,
-               self.name]
+        return cert_list.split(',')
 
-        if cert_id:
-            cmd.append(cert_id)
+    def validate_system_cert(self, tag):
 
-        logger.debug('Command: %s', ' '.join(cmd))
+        cert_config = self.get_system_cert_config(tag)
 
+        nickname = cert_config['nickname']
+        token = pki.nssdb.normalize_token(cert_config['token'])
+        cert_usage = cert_config['certusage']
+        logger.info('Validating %s cert for %s usage', tag, cert_usage)
+
+        nssdb = self.instance.open_nssdb()
         try:
-            print(subprocess.check_output(
-                cmd,
-                stderr=subprocess.STDOUT))
-        except subprocess.CalledProcessError as v:
-            print("pki-server subsystem-cert-validate stdout output:\n", v.output)
+            nssdb.verify_cert(
+                nickname,
+                token=token,
+                cert_usage=cert_usage)
+
+            logger.debug('%s certificate is valid', tag)
+
+        except subprocess.CalledProcessError as e:
+            logger.error('Unable to validate %s certificate: %s', tag, e.stderr)
+            raise
+
+        finally:
+            nssdb.close()
 
     def export_system_cert(
             self,
-            cert_id,
+            cert_tag,
             pkcs12_file,
-            pkcs12_password_file,
+            pkcs12_password_file=None,
             no_key=False,
-            append=False):
+            append=False,
+            mac_type='classic',
+            mac_digest='SHA256',
+            pkcs12_password=None):
 
-        cert = self.get_subsystem_cert(cert_id)
-        nickname = cert['nickname']
-        token = pki.nssdb.normalize_token(cert['token'])
+        # Hardcode MAC type and digest for all subystems until we want to explicity
+        # change it to pbmac1 or create new pkispawn config settings to be used.
+
+        cert_config = self.get_system_cert_config(cert_tag)
+
+        nickname = cert_config['nickname']
+        if not nickname:
+            raise pki.cli.CLIException('Missing nickname for %s certificate' % cert_tag)
+
+        token = pki.nssdb.normalize_token(cert_config['token'])
 
         if token:
             nickname = token + ':' + nickname
 
-        tmpdir = tempfile.mkdtemp()
-
+        nssdb = self.instance.open_nssdb()
         try:
-            # add the certificate, key, and chain
-            cmd = [
-                'pki',
-                '-d', self.instance.nssdb_dir,
-                '-f', self.instance.password_conf
-            ]
-
-            cmd.extend([
-                'pkcs12-cert-import',
-                '--pkcs12-file', pkcs12_file,
-                '--pkcs12-password-file', pkcs12_password_file,
-            ])
-
-            if no_key:
-                cmd.extend(['--no-key'])
-
-            if append:
-                cmd.extend(['--append'])
-
-            if logger.isEnabledFor(logging.DEBUG):
-                cmd.append('--debug')
-
-            elif logger.isEnabledFor(logging.INFO):
-                cmd.append('-v')
-
-            cmd.extend([
-                nickname
-            ])
-
-            logger.debug('Command: %s', ' '.join(cmd))
-
-            subprocess.check_call(cmd)
-
+            nssdb.export_pkcs12(
+                pkcs12_file=pkcs12_file,
+                pkcs12_password=pkcs12_password,
+                pkcs12_password_file=pkcs12_password_file,
+                nicknames=[nickname],
+                include_key=not no_key,
+                append=append,
+                mac_type=mac_type,
+                mac_digest=mac_digest)
         finally:
-            shutil.rmtree(tmpdir)
+            nssdb.close()
 
     def export_cert_chain(
             self,
             pkcs12_file,
-            pkcs12_password_file):
+            pkcs12_password_file=None,
+            pkcs12_password=None):
 
         # use subsystem certificate to get certificate chain
-        cert = self.get_subsystem_cert('subsystem')
-        nickname = cert['nickname']
-        token = pki.nssdb.normalize_token(cert['token'])
-
-        nssdb_password = self.instance.get_token_password(token)
+        cert_config = self.get_system_cert_config('subsystem')
+        nickname = cert_config['nickname']
+        token = pki.nssdb.normalize_token(cert_config['token'])
 
         tmpdir = tempfile.mkdtemp()
+        self.instance.chown(tmpdir)
 
         try:
-            nssdb_password_file = os.path.join(tmpdir, 'password.txt')
-            with open(nssdb_password_file, 'w', encoding='utf-8') as f:
-                f.write(nssdb_password)
+            if pkcs12_password and not pkcs12_password_file:
+                pkcs12_password_file = os.path.join(tmpdir, 'password.txt')
+                with open(pkcs12_password_file, 'w', encoding='utf-8') as f:
+                    f.write(pkcs12_password)
+                self.instance.chown(pkcs12_password_file)
 
             # export the certificate, key, and chain
             cmd = [
+                'runuser',
+                '-u', self.instance.user,
+                '--',
                 'pki',
                 '-d', self.instance.nssdb_dir,
-                '-C', nssdb_password_file
+                '-f', self.instance.password_conf,
             ]
 
             if token:
@@ -394,9 +507,12 @@ class PKISubsystem(object):
 
             # remove the certificate and key, but keep the chain
             cmd = [
+                'runuser',
+                '-u', self.instance.user,
+                '--',
                 'pki',
                 '-d', self.instance.nssdb_dir,
-                '-C', nssdb_password_file
+                '-f', self.instance.password_conf,
             ]
 
             if token:
@@ -442,11 +558,11 @@ class PKISubsystem(object):
 
         if secure_connection:
             protocol = 'https'
-            port = server_config.get_secure_port()
+            port = server_config.get_https_port()
 
         else:
             protocol = 'http'
-            port = server_config.get_unsecure_port()
+            port = server_config.get_http_port()
 
         # When waiting for a connection to come alive, don't bother verifying
         # the certificate at this stage.
@@ -531,10 +647,11 @@ class PKISubsystem(object):
             max_wait=max_wait,
             timeout=timeout)
 
-    def disable(self, wait=False, max_wait=60, timeout=None):
+    def disable(self, force=False, wait=False, max_wait=60, timeout=None):
 
         self.instance.undeploy_webapp(
             self.name,
+            force=force,
             wait=wait,
             max_wait=max_wait,
             timeout=timeout)
@@ -622,7 +739,7 @@ class PKISubsystem(object):
 
         events.add(event_name)
         event_list = ','.join(sorted(events))
-        self.config['log.instance.SignedAudit.events'] = event_list
+        self.set_config('log.instance.SignedAudit.events', event_list)
 
         return True
 
@@ -637,7 +754,7 @@ class PKISubsystem(object):
         name = 'log.instance.SignedAudit.filters.%s' % event_name
 
         if event_filter:
-            self.config[name] = event_filter
+            self.set_config(name, event_filter)
         else:
             self.config.pop(name, None)
 
@@ -657,7 +774,7 @@ class PKISubsystem(object):
 
         events.remove(event_name)
         event_list = ','.join(sorted(events))
-        self.config['log.instance.SignedAudit.events'] = event_list
+        self.set_config('log.instance.SignedAudit.events', event_list)
 
         return True
 
@@ -732,16 +849,18 @@ class PKISubsystem(object):
         tmpdir = tempfile.mkdtemp()
 
         try:
-            # export audit-events.properties from pki-cms.jar
-            cms_jar = \
-                '/usr/share/pki/%s/webapps/%s/WEB-INF/lib/pki-cms.jar' \
+            # export audit-events.properties from pki-server.jar
+            server_jar = \
+                '/usr/share/pki/%s/webapps/%s/WEB-INF/lib/pki-server.jar' \
                 % (self.name, self.name)
 
             cmd = [
-                'jar',
-                'xf',
-                cms_jar,
-                'audit-events.properties'
+                'unzip',
+                '-j',
+                server_jar,
+                'audit-events.properties',
+                '-d',
+                '.'
             ]
 
             logger.debug('Command: %s', ' '.join(cmd))
@@ -823,9 +942,12 @@ class PKISubsystem(object):
 
     def set_startup_tests(self, target_tests):
         # Remove unnecessary space, curly braces
-        self.config['selftests.container.order.startup'] = ", " \
-            .join([(key + ':' + SELFTEST_CRITICAL if val else key)
-                   for key, val in target_tests.items()])
+        self.set_config(
+            'selftests.container.order.startup',
+            ', '.join([
+                (key + ':' + SELFTEST_CRITICAL if val else key)
+                for key, val in target_tests.items()
+            ]))
 
     def set_startup_test_criticality(self, critical, test=None):
         # Assume action to be taken on ALL available startup tests
@@ -842,73 +964,45 @@ class PKISubsystem(object):
                 target_tests[testID] = critical
         self.set_startup_tests(target_tests)
 
-    def setup_temp_renewal(self, tmpdir, cert_tag):
+    def get_cert_ski(self, cert_data):
         """
-        Retrieve CA's cert, Subject Key Identifier (SKI aka AKI) and CSR for
-        the *cert_id* provided
+        Get the Subject Key Identifier of a certificate
 
-        :param tmpdir: Path to temp dir to write cert's .csr and CA's .crt file
-        :type tmpdir: str
-        :param cert_tag: Cert for which CSR is requested
-        :type cert_tag: str
-        :return: (ca_signing_cert, aki, csr_file)
+        :param cert_data: Base64-encoded cert data
+        :type cert_data: str
+        :return: ski
         """
 
-        csr_file = os.path.join(tmpdir, cert_tag + '.csr')
-        ca_cert_file = os.path.join(tmpdir, 'ca_certificate.crt')
+        pem_cert = pki.nssdb.convert_cert(cert_data, 'base64', 'pem')
 
-        logger.debug('Exporting CSR for %s cert', cert_tag)
+        tmpdir = tempfile.mkdtemp()
+        try:
+            cert_file = os.path.join(tmpdir, 'cert.crt')
+            with open(cert_file, 'w', encoding='utf-8') as f:
+                f.write(pem_cert)
 
-        # Retrieve CSR for cert_id
-        cert_request = self.get_subsystem_cert(cert_tag).get('request')
-        if cert_request is None:
-            raise pki.server.PKIServerException('Unable to find CSR for %s cert' % cert_tag)
+            cmd = [
+                'openssl',
+                'x509',
+                '-in', cert_file,
+                '-noout',
+                '-text'
+            ]
 
-        logger.debug('Retrieved CSR: %s', cert_request)
+            logger.debug('Command: %s', ' '.join(cmd))
+            cert_info = subprocess.check_output(cmd).decode('utf-8')
 
-        csr_data = pki.nssdb.convert_csr(cert_request, 'base64', 'pem')
-        with open(csr_file, 'w', encoding='utf-8') as f:
-            f.write(csr_data)
-        logger.info('CSR for %s has been written to %s', cert_tag, csr_file)
+        finally:
+            shutil.rmtree(tmpdir)
 
-        logger.debug('Extracting SKI from CA cert')
-        # TODO: Support remote CA.
+        ski = re.search(r'Subject Key Identifier.*\n.*?(.*?)\n', cert_info).group(1)
 
-        # Retrieve Subject Key Identifier from CA cert
-        ca_signing_cert = self.instance.get_subsystem('ca').get_subsystem_cert('signing')
+        ski = '0x' + ski.strip().replace(':', '')
+        logger.info('SKI: %s', ski)
 
-        ca_cert_data = ca_signing_cert.get('data')
-        if ca_cert_data is None:
-            raise pki.server.PKIServerException(
-                'Unable to find certificate data for CA signing certificate.')
+        return ski
 
-        logger.debug('Retrieved CA cert details: %s', ca_cert_data)
-
-        ca_cert = pki.nssdb.convert_cert(ca_cert_data, 'base64', 'pem')
-        with open(ca_cert_file, 'w', encoding='utf-8') as f:
-            f.write(ca_cert)
-        logger.info('CA cert written to %s', ca_cert_file)
-
-        ca_cert_retrieve_cmd = [
-            'openssl',
-            'x509',
-            '-in', ca_cert_file,
-            '-noout',
-            '-text'
-        ]
-
-        logger.debug('Command: %s', ' '.join(ca_cert_retrieve_cmd))
-        ca_cert_details = subprocess.check_output(ca_cert_retrieve_cmd).decode('utf-8')
-
-        aki = re.search(r'Subject Key Identifier.*\n.*?(.*?)\n', ca_cert_details).group(1)
-
-        # Add 0x to represent this as a Hex
-        aki = '0x' + aki.strip().replace(':', '')
-        logger.info('AKI: %s', aki)
-
-        return ca_signing_cert, aki, csr_file
-
-    def temp_cert_create(self, nssdb, tmpdir, cert_tag, serial, new_cert_file):
+    def temp_cert_create(self, nssdb, cert_tag, serial, new_cert_file):
         """
         Generates temp cert with validity of 3 months by default
 
@@ -916,8 +1010,6 @@ class PKISubsystem(object):
 
         :param nssdb: NSS db instance
         :type nssdb: NSSDatabase
-        :param tmpdir: Path to temp dir to write cert's csr and ca's cert file
-        :type tmpdir: str
         :param cert_tag: Cert for which temp cert needs to be created
         :type cert_tag: str
         :param serial: Serial number to be assigned to new cert
@@ -927,14 +1019,36 @@ class PKISubsystem(object):
         :return: None
         :rtype: None
         """
-        logger.info('Generate temp SSL certificate')
+        logger.debug('Generating temp SSL certificate')
 
         if cert_tag != 'sslserver':
             raise pki.server.PKIServerException(
                 'Temp cert for %s is not supported yet.' % cert_tag)
 
-        ca_signing_cert, aki, csr_file = \
-            self.setup_temp_renewal(tmpdir=tmpdir, cert_tag=cert_tag)
+        # TODO: support remote CA
+        ca_subsystem = self.instance.get_subsystem('ca')
+
+        cert_config = ca_subsystem.get_system_cert_config('signing')
+        cert_info = ca_subsystem.get_system_cert_info('signing')
+
+        ca_cert_data = cert_info.get('data')
+        logger.debug('CA signing cert: %s', ca_cert_data)
+
+        if ca_cert_data is None:
+            raise pki.server.PKIServerException('Missing CA signing certificate')
+
+        aki = self.get_cert_ski(ca_cert_data)
+
+        nickname = cert_config['nickname']
+        token = cert_config['token']
+
+        if not pki.nssdb.internal_token(token):
+            nickname = token + ':' + nickname
+
+        logger.debug('CA signing cert nickname: %s', nickname)
+
+        csr_file = self.csr_file(cert_tag)
+        logger.debug('Reusing existing CSR in %s', csr_file)
 
         # --keyUsage
         key_usage_ext = {
@@ -958,7 +1072,7 @@ class PKISubsystem(object):
         logger.debug('Creating temp cert')
 
         rc = nssdb.create_cert(
-            issuer=ca_signing_cert['nickname'],
+            issuer=nickname,
             request_file=csr_file,
             cert_file=new_cert_file,
             serial=serial,
@@ -1002,47 +1116,28 @@ class PKISubsystem(object):
         port = self.config['internaldb.ldapconn.port']
         secure = self.config['internaldb.ldapconn.secureConn']
 
+        scheme = 'ldaps' if secure == 'true' else 'ldap'
+        url = '%s://%s:%s' % (scheme, host, port)
+
         cmd = [
             'ldapmodify',
-            '-c',
+            '-H', url,
             '-D', bind_dn,
             '-w', bind_password,
-            '-h', host,
-            '-p', port,
-            '-f', filename
+            '-f', filename,
+            '-c'
         ]
-
-        if secure.lower() == 'true':
-            cmd.append('-Z')
 
         logger.debug('Command: %s', ' '.join(cmd))
         subprocess.check_call(cmd)
 
-    def init_database(
-            self,
-            setup_schema=False,
-            create_database=False,
-            create_base=False,
-            create_containers=False,
-            rebuild_indexes=False,
-            as_current_user=False):
+    def create_database(self):
 
-        cmd = [self.name + '-db-init']
-
-        if setup_schema:
-            cmd.append('--setup-schema')
-
-        if create_database:
-            cmd.append('--create-database')
-
-        if create_base:
-            cmd.append('--create-base')
-
-        if create_containers:
-            cmd.append('--create-containers')
-
-        if rebuild_indexes:
-            cmd.append('--rebuild-indexes')
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-db-create'
+        ]
 
         if logger.isEnabledFor(logging.DEBUG):
             cmd.append('--debug')
@@ -1050,11 +1145,89 @@ class PKISubsystem(object):
         elif logger.isEnabledFor(logging.INFO):
             cmd.append('--verbose')
 
-        self.run(cmd, as_current_user=as_current_user)
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
+
+    # pylint: disable=W0613
+    def init_database(
+            self,
+            ds_backend=None,
+            skip_config=False,
+            skip_schema=False,
+            skip_base=False,
+            skip_containers=False,
+            skip_reindex=False,
+            as_current_user=False):
+
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-db-init'
+        ]
+
+        if skip_config:
+            cmd.append('--skip-config')
+
+        if skip_schema:
+            cmd.append('--skip-schema')
+
+        if skip_base:
+            cmd.append('--skip-base')
+
+        if skip_containers:
+            cmd.append('--skip-containers')
+
+        if logger.isEnabledFor(logging.DEBUG):
+            cmd.append('--debug')
+
+        elif logger.isEnabledFor(logging.INFO):
+            cmd.append('--verbose')
+
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
+
+    def add_indexes(self):
+
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-db-index-add'
+        ]
+
+        if logger.isEnabledFor(logging.DEBUG):
+            cmd.append('--debug')
+
+        elif logger.isEnabledFor(logging.INFO):
+            cmd.append('--verbose')
+
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
+
+    # pylint: disable=W0613
+    def rebuild_indexes(self, ds_backend=None):
+
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-db-index-rebuild'
+        ]
+
+        if logger.isEnabledFor(logging.DEBUG):
+            cmd.append('--debug')
+
+        elif logger.isEnabledFor(logging.INFO):
+            cmd.append('--verbose')
+
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
 
     def empty_database(self, force=False, as_current_user=False):
 
-        cmd = [self.name + '-db-empty']
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-db-empty'
+        ]
 
         if force:
             cmd.append('--force')
@@ -1065,11 +1238,16 @@ class PKISubsystem(object):
         elif logger.isEnabledFor(logging.INFO):
             cmd.append('--verbose')
 
-        self.run(cmd, as_current_user=as_current_user)
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
 
     def remove_database(self, force=False, as_current_user=False):
 
-        cmd = [self.name + '-db-remove']
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-db-remove'
+        ]
 
         if force:
             cmd.append('--force')
@@ -1080,14 +1258,19 @@ class PKISubsystem(object):
         elif logger.isEnabledFor(logging.INFO):
             cmd.append('--verbose')
 
-        self.run(cmd, as_current_user=as_current_user)
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
 
     def grant_database_access(
             self,
             dn,
             as_current_user=False):
 
-        cmd = [self.name + '-db-access-grant']
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-db-access-grant'
+        ]
 
         if logger.isEnabledFor(logging.DEBUG):
             cmd.append('--debug')
@@ -1097,17 +1280,19 @@ class PKISubsystem(object):
 
         cmd.append(dn)
 
-        self.run(
-            cmd,
-            as_current_user=as_current_user,
-            capture_output=True)
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
 
     def revoke_database_access(
             self,
             dn,
             as_current_user=False):
 
-        cmd = [self.name + '-db-access-revoke']
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-db-access-revoke'
+        ]
 
         if logger.isEnabledFor(logging.DEBUG):
             cmd.append('--debug')
@@ -1117,36 +1302,38 @@ class PKISubsystem(object):
 
         cmd.append(dn)
 
-        self.run(
-            cmd,
-            as_current_user=as_current_user,
-            capture_output=True)
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
 
-    def setup_replication(
+    def enable_replication(
             self,
-            master_config,
-            master_replication_port=None,
-            replica_replication_port=None,
-            replication_security=None):
+            ldap_config,
+            replica_bind_dn,
+            replica_bind_password,
+            replica_id):
 
         tmpdir = tempfile.mkdtemp()
+        self.instance.chown(tmpdir)
+
         try:
-            master_config_file = os.path.join(tmpdir, 'master.conf')
-            pki.util.store_properties(master_config_file, master_config)
+            ldap_config_file = os.path.join(tmpdir, 'ldap.conf')
+            pki.util.store_properties(ldap_config_file, ldap_config)
 
-            cmd = [self.name + '-db-replication-setup']
+            password_file = os.path.join(tmpdir, 'password.txt')
+            with open(password_file, 'w', encoding='utf-8') as f:
+                f.write(replica_bind_password)
 
-            if master_replication_port:
-                cmd.extend(['--master-replication-port', master_replication_port])
+            cmd = [
+                'pki-server',
+                '-i', self.instance.name,
+                self.name + '-db-repl-enable',
+                '--ldap-config', ldap_config_file,
+                '--replica-bind-dn', replica_bind_dn,
+                '--replica-bind-password-file', password_file
+            ]
 
-            if replica_replication_port:
-                cmd.extend(['--replica-replication-port', replica_replication_port])
-
-            if replication_security:
-                cmd.extend(['--replication-security', replication_security])
-
-            if master_config_file:
-                cmd.extend(['--master-config', master_config_file])
+            if replica_id:
+                cmd.extend(['--replica-id', replica_id])
 
             if logger.isEnabledFor(logging.DEBUG):
                 cmd.append('--debug')
@@ -1154,15 +1341,101 @@ class PKISubsystem(object):
             elif logger.isEnabledFor(logging.INFO):
                 cmd.append('--verbose')
 
-            # run as current user so it can read the input file
-            self.run(cmd, as_current_user=True)
+            logger.debug('Command: %s', ' '.join(cmd))
+            subprocess.check_call(cmd)
 
         finally:
             shutil.rmtree(tmpdir)
 
-    def find_vlv(self, as_current_user=False):
+    def add_replication_agreement(
+            self,
+            name,
+            ldap_config,
+            replica_url,
+            replica_bind_dn,
+            replica_bind_password,
+            replication_security=None):
 
-        cmd = [self.name + '-db-vlv-find']
+        tmpdir = tempfile.mkdtemp()
+        self.instance.chown(tmpdir)
+
+        try:
+            ldap_config_file = os.path.join(tmpdir, 'ldap.conf')
+            pki.util.store_properties(ldap_config_file, ldap_config)
+
+            password_file = os.path.join(tmpdir, 'password.txt')
+            with open(password_file, 'w', encoding='utf-8') as f:
+                f.write(replica_bind_password)
+
+            cmd = [
+                'pki-server',
+                '-i', self.instance.name,
+                self.name + '-db-repl-agmt-add',
+                '--ldap-config', ldap_config_file,
+                '--replica-url', replica_url,
+                '--replica-bind-dn', replica_bind_dn,
+                '--replica-bind-password-file', password_file
+            ]
+
+            if replication_security:
+                cmd.extend(['--replication-security', replication_security])
+
+            if logger.isEnabledFor(logging.DEBUG):
+                cmd.append('--debug')
+
+            elif logger.isEnabledFor(logging.INFO):
+                cmd.append('--verbose')
+
+            cmd.append(name)
+
+            logger.debug('Command: %s', ' '.join(cmd))
+            subprocess.check_call(cmd)
+
+        finally:
+            shutil.rmtree(tmpdir)
+
+    def init_replication_agreement(
+            self,
+            name,
+            ldap_config):
+
+        tmpdir = tempfile.mkdtemp()
+        self.instance.chown(tmpdir)
+
+        try:
+            ldap_config_file = os.path.join(tmpdir, 'ldap.conf')
+            pki.util.store_properties(ldap_config_file, ldap_config)
+
+            cmd = [
+                'pki-server',
+                '-i', self.instance.name,
+                self.name + '-db-repl-agmt-init'
+            ]
+
+            if ldap_config_file:
+                cmd.extend(['--ldap-config', ldap_config_file])
+
+            if logger.isEnabledFor(logging.DEBUG):
+                cmd.append('--debug')
+
+            elif logger.isEnabledFor(logging.INFO):
+                cmd.append('--verbose')
+
+            cmd.append(name)
+
+            logger.debug('Command: %s', ' '.join(cmd))
+            subprocess.check_call(cmd)
+
+        finally:
+            shutil.rmtree(tmpdir)
+
+    def find_acl(self, as_current_user=False):
+
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-acl-find'
+        ]
 
         if logger.isEnabledFor(logging.DEBUG):
             cmd.append('--debug')
@@ -1170,11 +1443,71 @@ class PKISubsystem(object):
         elif logger.isEnabledFor(logging.INFO):
             cmd.append('--verbose')
 
-        self.run(cmd, as_current_user=as_current_user)
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
+
+    def add_acl(self, acl, as_current_user=False):
+
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-acl-add'
+        ]
+
+        if logger.isEnabledFor(logging.DEBUG):
+            cmd.append('--debug')
+
+        elif logger.isEnabledFor(logging.INFO):
+            cmd.append('--verbose')
+
+        cmd.append(acl)
+
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
+
+    def delete_acl(self, acl, as_current_user=False):
+
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-acl-del'
+        ]
+
+        if logger.isEnabledFor(logging.DEBUG):
+            cmd.append('--debug')
+
+        elif logger.isEnabledFor(logging.INFO):
+            cmd.append('--verbose')
+
+        cmd.append(acl)
+
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
+
+    def find_vlv(self, as_current_user=False):
+
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-db-vlv-find'
+        ]
+
+        if logger.isEnabledFor(logging.DEBUG):
+            cmd.append('--debug')
+
+        elif logger.isEnabledFor(logging.INFO):
+            cmd.append('--verbose')
+
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
 
     def add_vlv(self, as_current_user=False):
 
-        cmd = [self.name + '-db-vlv-add']
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-db-vlv-add'
+        ]
 
         if logger.isEnabledFor(logging.DEBUG):
             cmd.append('--debug')
@@ -1182,11 +1515,16 @@ class PKISubsystem(object):
         elif logger.isEnabledFor(logging.INFO):
             cmd.append('--verbose')
 
-        self.run(cmd, as_current_user=as_current_user)
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
 
     def delete_vlv(self, as_current_user=False):
 
-        cmd = [self.name + '-db-vlv-del']
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-db-vlv-del'
+        ]
 
         if logger.isEnabledFor(logging.DEBUG):
             cmd.append('--debug')
@@ -1194,11 +1532,16 @@ class PKISubsystem(object):
         elif logger.isEnabledFor(logging.INFO):
             cmd.append('--verbose')
 
-        self.run(cmd, as_current_user=as_current_user)
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
 
     def reindex_vlv(self, as_current_user=False):
 
-        cmd = [self.name + '-db-vlv-reindex']
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-db-vlv-reindex'
+        ]
 
         if logger.isEnabledFor(logging.DEBUG):
             cmd.append('--debug')
@@ -1206,26 +1549,35 @@ class PKISubsystem(object):
         elif logger.isEnabledFor(logging.INFO):
             cmd.append('--verbose')
 
-        self.run(cmd, as_current_user=as_current_user)
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
 
     def request_range(self, master_url, range_type, session_id=None, install_token=None):
 
         tmpdir = tempfile.mkdtemp()
+        self.instance.chown(tmpdir)
+
         try:
             if not install_token:
                 install_token = os.path.join(tmpdir, 'install-token')
                 with open(install_token, 'w', encoding='utf-8') as f:
                     f.write(session_id)
+                self.instance.chown(install_token)
 
             cmd = [
+                'runuser',
+                '-u', self.instance.user,
+                '--',
                 'pki',
                 '-d', self.instance.nssdb_dir,
                 '-f', self.instance.password_conf,
-                '-U', master_url,
                 '%s-range-request' % self.name,
-                range_type,
+                '-U', master_url,
+                '--skip-revocation-check',
+                '--ignore-banner',
                 '--install-token', install_token,
-                '--output-format', 'json'
+                '--output-format', 'json',
+                range_type
             ]
 
             if logger.isEnabledFor(logging.DEBUG):
@@ -1246,45 +1598,49 @@ class PKISubsystem(object):
 
         # request cert/key request ID range if it uses legacy generator
         if self.type in ['CA', 'KRA'] and \
-                self.config.get('dbs.request.id.generator', 'legacy') == 'legacy':
+                self.config.get('dbs.request.id.generator', 'legacy') != 'random':
 
             logger.info('Requesting request ID range')
 
             request_range = self.request_range(
                 master_url, 'request', session_id=session_id, install_token=install_token)
 
-            self.config['dbs.beginRequestNumber'] = request_range['begin']
-            self.config['dbs.endRequestNumber'] = request_range['end']
+            self.set_config('dbs.beginRequestNumber', request_range['begin'])
+            self.set_config('dbs.endRequestNumber', request_range['end'])
 
         # request cert/key ID range if it uses legacy generator
         if self.type == 'CA' and \
-                self.config.get('dbs.cert.id.generator', 'legacy') == 'legacy' or \
+                self.config.get('dbs.cert.id.generator', 'legacy') != 'random' or \
                 self.type == 'KRA' \
-                and self.config.get('dbs.key.id.generator', 'legacy') == 'legacy':
+                and self.config.get('dbs.key.id.generator', 'legacy') != 'random':
 
             logger.info('Requesting serial number range')
 
             serial_range = self.request_range(
                 master_url, 'serialNo', session_id=session_id, install_token=install_token)
 
-            self.config['dbs.beginSerialNumber'] = serial_range['begin']
-            self.config['dbs.endSerialNumber'] = serial_range['end']
+            self.set_config('dbs.beginSerialNumber', serial_range['begin'])
+            self.set_config('dbs.endSerialNumber', serial_range['end'])
 
         # always request replica ID range since it doesn't support random generator
         logger.info('Requesting replica ID range')
 
         replica_range = self.request_range(
             master_url, 'replicaId', session_id=session_id, install_token=install_token)
-        self.config['dbs.beginReplicaNumber'] = replica_range['begin']
-        self.config['dbs.endReplicaNumber'] = replica_range['end']
+        self.set_config('dbs.beginReplicaNumber', replica_range['begin'])
+        self.set_config('dbs.endReplicaNumber', replica_range['end'])
 
-        self.config['dbs.enableSerialManagement'] = 'true'
+        self.set_config('dbs.enableSerialManagement', 'true')
 
         self.save()
 
     def update_ranges(self, as_current_user=False):
 
-        cmd = [self.name + '-range-update']
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-range-update'
+        ]
 
         if logger.isEnabledFor(logging.DEBUG):
             cmd.append('--debug')
@@ -1292,23 +1648,59 @@ class PKISubsystem(object):
         elif logger.isEnabledFor(logging.INFO):
             cmd.append('--verbose')
 
-        self.run(cmd, as_current_user=as_current_user)
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
+
+    def update_id_generator(
+            self, generator, generator_object,
+            range_object=None, as_current_user=False):
+
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-id-generator-update'
+        ]
+
+        if logger.isEnabledFor(logging.DEBUG):
+            cmd.append('--debug')
+
+        elif logger.isEnabledFor(logging.INFO):
+            cmd.append('--verbose')
+
+        if range_object:
+            cmd.append('--range')
+            cmd.append(range_object)
+
+        cmd.append('--type')
+        cmd.append(generator)
+        cmd.append(generator_object)
+
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
 
     def retrieve_config(self, master_url, names, substores, session_id=None, install_token=None):
 
         tmpdir = tempfile.mkdtemp()
+        self.instance.chown(tmpdir)
+
         try:
             if not install_token:
                 install_token = os.path.join(tmpdir, 'install-token')
                 with open(install_token, 'w', encoding='utf-8') as f:
                     f.write(session_id)
+                self.instance.chown(install_token)
 
             cmd = [
+                'runuser',
+                '-u', self.instance.user,
+                '--',
                 'pki',
                 '-d', self.instance.nssdb_dir,
                 '-f', self.instance.password_conf,
-                '-U', master_url,
                 '%s-config-export' % self.name,
+                '-U', master_url,
+                '--skip-revocation-check',
+                '--ignore-banner',
                 '--names', ','.join(names),
                 '--substores', ','.join(substores),
                 '--install-token', install_token,
@@ -1347,31 +1739,19 @@ class PKISubsystem(object):
                 new_name = name
 
             value = properties.get(name)
-            self.config[new_name] = value
+            self.set_config(new_name, value)
 
-        self.config['preop.clone.configuration'] = 'true'
+        self.set_config('preop.clone.configuration', 'true')
 
         self.save()
 
-    def configure_security_domain(
-            self,
-            sd_type,
-            name,
-            hostname,
-            port,
-            secure_port):
+    def create_security_domain(self, name=None, as_current_user=False):
 
-        self.config['securitydomain.select'] = sd_type
-        self.config['securitydomain.name'] = name
-        self.config['securitydomain.host'] = hostname
-        self.config['securitydomain.httpport'] = port
-        self.config['securitydomain.httpsadminport'] = secure_port
-        self.config['securitydomain.httpsagentport'] = secure_port
-        self.config['securitydomain.httpseeport'] = secure_port
-
-    def create_security_domain(self, as_current_user=False):
-
-        cmd = [self.name + '-sd-create']
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-sd-create'
+        ]
 
         if logger.isEnabledFor(logging.DEBUG):
             cmd.append('--debug')
@@ -1379,20 +1759,70 @@ class PKISubsystem(object):
         elif logger.isEnabledFor(logging.INFO):
             cmd.append('--verbose')
 
-        self.run(cmd, as_current_user=as_current_user)
+        if name:
+            cmd.extend(['--name', name])
 
-    def add_security_domain_host(
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
+
+    def add_security_domain_type(self, subsystem_type=None, as_current_user=False):
+
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-sd-type-add'
+        ]
+
+        if logger.isEnabledFor(logging.DEBUG):
+            cmd.append('--debug')
+
+        elif logger.isEnabledFor(logging.INFO):
+            cmd.append('--verbose')
+
+        cmd.append(subsystem_type)
+
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
+
+    def display_security_domain_subsystems(self, as_current_user=False):
+        '''
+        Display security domain subsystems on standard output.
+
+        TODO: Convert this method into find_security_domain_subsystems()
+        which returns a JSON object containing the subsystem information.
+        '''
+
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-sd-subsystem-find'
+        ]
+
+        if logger.isEnabledFor(logging.DEBUG):
+            cmd.append('--debug')
+
+        elif logger.isEnabledFor(logging.INFO):
+            cmd.append('--verbose')
+
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
+
+    def add_security_domain_subsystem(
             self,
-            host_id,
+            subsystem_id,
+            subsystem_type,
             hostname,
-            unsecure_port='8080',
+            unsecure_port=None,
             secure_port='8443',
             domain_manager=False,
             clone=False,
             as_current_user=False):
 
         cmd = [
-            self.name + '-sd-host-add',
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-sd-subsystem-add',
+            '--subsystem', subsystem_type,
             '--hostname', hostname
         ]
 
@@ -1416,16 +1846,39 @@ class PKISubsystem(object):
         elif logger.isEnabledFor(logging.INFO):
             cmd.append('--verbose')
 
-        cmd.append(host_id)
+        cmd.append(subsystem_id)
 
-        self.run(cmd, as_current_user=as_current_user)
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
+
+    def remove_security_domain_subsystem(
+            self,
+            subsystem_id,
+            as_current_user=False):
+
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-sd-subsystem-del'
+        ]
+
+        if logger.isEnabledFor(logging.DEBUG):
+            cmd.append('--debug')
+
+        elif logger.isEnabledFor(logging.INFO):
+            cmd.append('--verbose')
+
+        cmd.append(subsystem_id)
+
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
 
     def join_security_domain(
             self,
             sd_url,
             host_id,
             hostname,
-            unsecure_port='8080',
+            unsecure_port=None,
             secure_port='8443',
             domain_manager=False,
             clone=False,
@@ -1433,25 +1886,34 @@ class PKISubsystem(object):
             install_token=None):
 
         tmpdir = tempfile.mkdtemp()
+        self.instance.chown(tmpdir)
+
         try:
             if not install_token:
                 install_token = os.path.join(tmpdir, 'install-token')
                 with open(install_token, 'w', encoding='utf-8') as f:
                     f.write(session_id)
+                self.instance.chown(install_token)
 
             cmd = [
+                'runuser',
+                '-u', self.instance.user,
+                '--',
                 'pki',
                 '-d', self.instance.nssdb_dir,
                 '-f', self.instance.password_conf,
+                'ca-sd-join',
                 '-U', sd_url,
+                '--skip-revocation-check',
                 '--ignore-banner',
-                'securitydomain-join',
                 '--install-token', install_token,
                 '--type', self.type,
                 '--hostname', hostname,
-                '--unsecure-port', unsecure_port,
-                '--secure-port', secure_port
+                '--secure-port', secure_port,
             ]
+
+            if unsecure_port is not None:
+                cmd.extend(['--unsecure-port', unsecure_port])
 
             if domain_manager:
                 cmd.append('--domain-manager')
@@ -1473,9 +1935,31 @@ class PKISubsystem(object):
         finally:
             shutil.rmtree(tmpdir)
 
-    def find_groups(self, as_current_user=False):
+    def leave_security_domain(
+            self,
+            sd_url,
+            host_id,
+            hostname,
+            secure_port):
 
-        cmd = [self.name + '-group-find']
+        nickname = self.config.get('%s.cert.subsystem.nickname' % self.name)
+
+        cmd = [
+            'runuser',
+            '-u', self.instance.user,
+            '--',
+            'pki',
+            '-d', self.instance.nssdb_dir,
+            '-f', self.instance.password_conf,
+            'ca-sd-leave',
+            '-U', sd_url,
+            '-n', nickname,
+            '--skip-revocation-check',
+            '--ignore-banner',
+            '--type', self.type,
+            '--hostname', hostname,
+            '--secure-port', secure_port
+        ]
 
         if logger.isEnabledFor(logging.DEBUG):
             cmd.append('--debug')
@@ -1483,11 +1967,60 @@ class PKISubsystem(object):
         elif logger.isEnabledFor(logging.INFO):
             cmd.append('--verbose')
 
-        self.run(cmd, as_current_user=as_current_user)
+        cmd.append(host_id)
+
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
+
+    def add_group(self, group_id=None, description=None, as_current_user=False):
+
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-group-add'
+        ]
+
+        if description is not None:
+            cmd.extend(['--description', description])
+
+        if logger.isEnabledFor(logging.DEBUG):
+            cmd.append('--debug')
+
+        elif logger.isEnabledFor(logging.INFO):
+            cmd.append('--verbose')
+
+        cmd.append(group_id)
+
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
+
+    def find_groups(self, member_id=None, as_current_user=False):
+
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-group-find'
+        ]
+
+        if member_id is not None:
+            cmd.extend(['--member', member_id])
+
+        if logger.isEnabledFor(logging.DEBUG):
+            cmd.append('--debug')
+
+        elif logger.isEnabledFor(logging.INFO):
+            cmd.append('--verbose')
+
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
 
     def find_group_members(self, group_id, as_current_user=False):
 
-        cmd = [self.name + '-group-member-find']
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-group-member-find'
+        ]
 
         if logger.isEnabledFor(logging.DEBUG):
             cmd.append('--debug')
@@ -1500,16 +2033,20 @@ class PKISubsystem(object):
 
         cmd.append(group_id)
 
-        result = self.run(
+        result = subprocess.run(
             cmd,
-            as_current_user=as_current_user,
-            capture_output=True)
+            stdout=subprocess.PIPE,
+            check=True)
 
         return json.loads(result.stdout.decode())
 
     def add_group_member(self, group_id, member_id, as_current_user=False):
 
-        cmd = [self.name + '-group-member-add']
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-group-member-add'
+        ]
 
         if logger.isEnabledFor(logging.DEBUG):
             cmd.append('--debug')
@@ -1520,11 +2057,36 @@ class PKISubsystem(object):
         cmd.append(group_id)
         cmd.append(member_id)
 
-        self.run(cmd, as_current_user=as_current_user)
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
+
+    def remove_group_member(self, group_id, member_id, as_current_user=False):
+
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-group-member-del'
+        ]
+
+        if logger.isEnabledFor(logging.DEBUG):
+            cmd.append('--debug')
+
+        elif logger.isEnabledFor(logging.INFO):
+            cmd.append('--verbose')
+
+        cmd.append(group_id)
+        cmd.append(member_id)
+
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
 
     def find_users(self, see_also=None, as_current_user=False):
 
-        cmd = [self.name + '-user-find']
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-user-find'
+        ]
 
         if see_also:
             cmd.append('--see-also')
@@ -1539,16 +2101,30 @@ class PKISubsystem(object):
         cmd.append('--output-format')
         cmd.append('json')
 
-        result = self.run(
+        logger.debug('Command: %s', ' '.join(cmd))
+        result = subprocess.run(
             cmd,
-            as_current_user=as_current_user,
-            capture_output=True)
+            stdout=subprocess.PIPE,
+            check=True)
 
         return json.loads(result.stdout.decode())
 
-    def get_user(self, user_id, as_current_user=False):
+    def get_user(
+            self,
+            user_id,
+            attrs=None,
+            as_current_user=False):
 
-        cmd = [self.name + '-user-show']
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-user-show'
+        ]
+
+        if attrs:
+            for name in attrs:
+                cmd.append('--attr')
+                cmd.append(name)
 
         if logger.isEnabledFor(logging.DEBUG):
             cmd.append('--debug')
@@ -1561,10 +2137,11 @@ class PKISubsystem(object):
 
         cmd.append(user_id)
 
-        result = self.run(
+        logger.debug('Command: %s', ' '.join(cmd))
+        result = subprocess.run(
             cmd,
-            as_current_user=as_current_user,
-            capture_output=True)
+            stdout=subprocess.PIPE,
+            check=True)
 
         return json.loads(result.stdout.decode())
 
@@ -1578,9 +2155,14 @@ class PKISubsystem(object):
                  user_type=None,
                  state=None,
                  tps_profiles=None,
+                 attributes=None,
+                 ignore_duplicate=False,
                  as_current_user=False):
 
+        logger.info('Adding %s user', user_id)
+
         tmpdir = tempfile.mkdtemp()
+        self.instance.chown(tmpdir)
 
         try:
             if password and not password_file:
@@ -1588,7 +2170,11 @@ class PKISubsystem(object):
                 with open(password_file, 'w', encoding='utf-8') as f:
                     f.write(password)
 
-            cmd = [self.name + '-user-add']
+            cmd = [
+                'pki-server',
+                '-i', self.instance.name,
+                self.name + '-user-add'
+            ]
 
             if full_name:
                 cmd.append('--full-name')
@@ -1618,6 +2204,17 @@ class PKISubsystem(object):
                 cmd.append('--tps-profiles')
                 cmd.append(','.join(tps_profiles))
 
+            if attributes:
+                cmd.append('--attributes')
+                attr_str = ''
+                for key in attributes:
+                    attr_str += key + ':' + attributes[key] + ','
+                attr_str = attr_str.strip(',')
+                cmd.append(attr_str)
+
+            if ignore_duplicate:
+                cmd.append('--ignore-duplicate')
+
             if logger.isEnabledFor(logging.DEBUG):
                 cmd.append('--debug')
 
@@ -1626,18 +2223,42 @@ class PKISubsystem(object):
 
             cmd.append(user_id)
 
-            self.run(
+            logger.debug('Command: %s', ' '.join(cmd))
+            subprocess.run(
                 cmd,
-                as_current_user=as_current_user,
-                capture_output=True)
+                stdout=subprocess.PIPE,
+                check=True)
 
         finally:
             shutil.rmtree(tmpdir)
 
-    def modify_user(self, user_id, add_see_also=None, del_see_also=None,
-                    as_current_user=False):
+    def modify_user(
+            self,
+            user_id,
+            password=None,
+            password_file=None,
+            attrs=None,
+            add_see_also=None,
+            del_see_also=None,
+            as_current_user=False):
 
-        cmd = [self.name + '-user-mod']
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-user-mod'
+        ]
+
+        if password is not None:
+            cmd.extend(['--password', password])
+
+        if password_file is not None:
+            cmd.extend(['--password-file', password_file])
+
+        if attrs:
+            for name in attrs:
+                value = attrs[name]
+                cmd.append('--attr')
+                cmd.append('{}={}'.format(name, value))
 
         if add_see_also:
             cmd.append('--add-see-also')
@@ -1655,14 +2276,19 @@ class PKISubsystem(object):
 
         cmd.append(user_id)
 
-        self.run(
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.run(
             cmd,
-            as_current_user=as_current_user,
-            capture_output=True)
+            stdout=subprocess.PIPE,
+            check=True)
 
     def remove_user(self, user_id, as_current_user=False):
 
-        cmd = [self.name + '-user-del']
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-user-del'
+        ]
 
         if logger.isEnabledFor(logging.DEBUG):
             cmd.append('--debug')
@@ -1672,18 +2298,46 @@ class PKISubsystem(object):
 
         cmd.append(user_id)
 
-        self.run(
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.run(
             cmd,
-            as_current_user=as_current_user,
-            capture_output=True)
+            stdout=subprocess.PIPE,
+            check=True)
+
+    def find_user_certs(
+            self,
+            user_id,
+            as_current_user=False):
+
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-user-cert-find'
+        ]
+
+        if logger.isEnabledFor(logging.DEBUG):
+            cmd.append('--debug')
+
+        elif logger.isEnabledFor(logging.INFO):
+            cmd.append('--verbose')
+
+        cmd.append(user_id)
+
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
 
     def add_user_cert(self, user_id,
                       cert_data=None,
                       cert_path=None,
                       cert_format='PEM',
+                      ignore_duplicate=False,
                       as_current_user=False):
 
-        cmd = [self.name + '-user-cert-add']
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-user-cert-add'
+        ]
 
         if cert_path:
             cmd.append('--cert')
@@ -1693,6 +2347,9 @@ class PKISubsystem(object):
             cmd.append('--format')
             cmd.append(cert_format)
 
+        if ignore_duplicate:
+            cmd.append('--ignore-duplicate')
+
         if logger.isEnabledFor(logging.DEBUG):
             cmd.append('--debug')
 
@@ -1701,24 +2358,118 @@ class PKISubsystem(object):
 
         cmd.append(user_id)
 
-        self.run(
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.run(
             cmd,
             input=cert_data,
-            as_current_user=as_current_user,
-            capture_output=True)
+            stdout=subprocess.PIPE,
+            check=True)
+
+    def remove_user_cert(self, user_id, cert_id):
+
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-user-cert-del'
+        ]
+
+        if logger.isEnabledFor(logging.DEBUG):
+            cmd.append('--debug')
+
+        elif logger.isEnabledFor(logging.INFO):
+            cmd.append('--verbose')
+
+        cmd.append(user_id)
+        cmd.append(cert_id)
+
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
+
+    def find_user_roles(
+            self,
+            user_id,
+            output_format=None):
+
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-user-role-find'
+        ]
+
+        if output_format:
+            cmd.append('--output-format')
+            cmd.append(output_format)
+
+        if logger.isEnabledFor(logging.DEBUG):
+            cmd.append('--debug')
+
+        elif logger.isEnabledFor(logging.INFO):
+            cmd.append('--verbose')
+
+        cmd.append(user_id)
+
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
+
+    def add_user_role(
+            self,
+            user_id,
+            role_id):
+
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-user-role-add'
+        ]
+
+        if logger.isEnabledFor(logging.DEBUG):
+            cmd.append('--debug')
+
+        elif logger.isEnabledFor(logging.INFO):
+            cmd.append('--verbose')
+
+        cmd.append(user_id)
+        cmd.append(role_id)
+
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
+
+    def remove_user_role(
+            self,
+            user_id,
+            role_id):
+
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-user-role-del'
+        ]
+
+        if logger.isEnabledFor(logging.DEBUG):
+            cmd.append('--debug')
+
+        elif logger.isEnabledFor(logging.INFO):
+            cmd.append('--verbose')
+
+        cmd.append(user_id)
+        cmd.append(role_id)
+
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
 
     def run(self,
             args,
             input=None,  # pylint: disable=W0622
+            stdout=None,
+            stderr=None,
             as_current_user=False,
             capture_output=False):
 
-        java_home = self.instance.config['JAVA_HOME']
-        java_opts = self.instance.config['JAVA_OPTS']
+        java_home = self.instance.config.get('JAVA_HOME')
+        java_opts = self.instance.config.get('JAVA_OPTS')
 
         classpath = [
-            pki.server.Tomcat.SHARE_DIR + '/bin/tomcat-juli.jar',
-            '/usr/share/java/tomcat-servlet-api.jar',
+            pki.server.Tomcat.LIB_DIR + '/*',
             pki.server.PKIServer.SHARE_DIR + '/' +
             self.name + '/webapps/' + self.name + '/WEB-INF/lib/*',
             self.instance.common_lib_dir + '/*',
@@ -1733,7 +2484,7 @@ class PKISubsystem(object):
             # switch to systemd user if different from current user
             username = pwd.getpwuid(os.getuid()).pw_name
             if username != self.instance.user:
-                cmd.extend(['/usr/sbin/runuser', '-u', self.instance.user, '--'])
+                cmd.extend(['runuser', '-u', self.instance.user, '--'])
 
         cmd.extend([java_home + '/bin/java'])
 
@@ -1754,22 +2505,21 @@ class PKISubsystem(object):
             cmd.extend(non_empty_opts)
 
         cmd.extend(['org.dogtagpki.server.cli.PKIServerCLI'])
-
         cmd.extend(args)
 
-        logger.debug('Command: %s', ' '.join(cmd))
+        logger.debug('Command: pki-server %s', ' '.join(args))
 
         # https://stackoverflow.com/questions/53209127/subprocess-unexpected-keyword-argument-capture-output/53209196
         if capture_output:
             stdout = subprocess.PIPE
-        else:
-            stdout = None
+            stderr = subprocess.PIPE
 
         try:
             return subprocess.run(
                 cmd,
                 input=input,
                 stdout=stdout,
+                stderr=stderr,
                 check=True)
 
         except KeyboardInterrupt:
@@ -1781,23 +2531,87 @@ class CASubsystem(PKISubsystem):
     def __init__(self, instance):
         super().__init__(instance, 'ca')
 
-    def get_profile_configs(self):
+    @property
+    def profiles_dir(self):
+        return os.path.join(self.conf_dir, 'profiles', 'ca')
 
-        profiles_dir = os.path.join(self.base_dir, 'profiles')
+    def get_profile(self, profile_id):
+        '''
+        Get a profile from profile database.
 
-        profile_configs = []
-        for root, _, files in os.walk(profiles_dir):
-            for filename in files:
-                profile_configs.append(os.path.join(root, filename))
+        Currently it only works with file-based profile database.
+        TODO: It should also work with LDAP-based profile database.
+        '''
 
-        return profile_configs
+        profile = {}
 
+        # load profile from file
+        profile_path = os.path.join(self.profiles_dir, profile_id + '.cfg')
+        pki.util.load_properties(profile_path, profile)
+
+        # add profile ID
+        profile['id'] = profile_id
+
+        return profile
+
+    def update_profile(self, profile_id, profile):
+        '''
+        Update a profile in profile database.
+
+        Currently it only works with file-based profile database.
+        TODO: It should also work with LDAP-based profile database.
+        '''
+
+        # remove profile ID
+        profile = profile.copy()
+        profile.pop('id', None)
+
+        # store profile into file
+        profile_path = os.path.join(self.profiles_dir, profile_id + '.cfg')
+        pki.util.store_properties(profile_path, profile)
+
+    def get_profiles(self):
+        '''
+        Get all profiles from profile database.
+
+        Currently it only works with file-based profile database.
+        TODO: It should also work with LDAP-based profile database.
+        '''
+
+        profiles = []
+
+        for filename in os.listdir(self.profiles_dir):
+
+            path = os.path.join(self.profiles_dir, filename)
+            if os.path.isfile(path):
+                continue
+
+            # remove .cfg extension
+            profile_id = os.path.splitext(filename)[0]
+
+            profile = self.get_profile(profile_id)
+
+            profiles.append(profile)
+
+        return profiles
+
+    # pylint: disable=W0613
     def import_profiles(
             self,
             input_folder=None,
             as_current_user=False):
+        '''
+        Import all profiles from a folder into profile database.
 
-        cmd = [self.name + '-profile-import']
+        Currently it only works with LDAP-based profile database.
+        TODO: It should also work with file-based profile database.
+        '''
+
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            self.name + '-profile-import'
+        ]
 
         if input_folder:
             cmd.extend(['--input-folder', input_folder])
@@ -1808,14 +2622,20 @@ class CASubsystem(PKISubsystem):
         elif logger.isEnabledFor(logging.INFO):
             cmd.append('--verbose')
 
-        self.run(cmd, as_current_user=as_current_user)
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
 
+    # pylint: disable=W0613
     def find_certs(
             self,
             status=None,
             as_current_user=False):
 
-        cmd = ['ca-cert-find']
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            'ca-cert-find'
+        ]
 
         if logger.isEnabledFor(logging.DEBUG):
             cmd.append('--debug')
@@ -1826,12 +2646,13 @@ class CASubsystem(PKISubsystem):
         if status:
             cmd.extend(['--status', status])
 
-        self.run(cmd, as_current_user=as_current_user)
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
 
     def create_cert(
             self,
             request_id=None,
-            profile_id=None,
+            profile_path=None,
             cert_type=None,
             key_id=None,
             key_token=None,
@@ -1840,50 +2661,50 @@ class CASubsystem(PKISubsystem):
             serial=None,
             cert_format=None):
 
-        tmpdir = tempfile.mkdtemp()
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            'ca-cert-create'
+        ]
 
-        try:
-            cmd = ['ca-cert-create']
+        if logger.isEnabledFor(logging.DEBUG):
+            cmd.append('--debug')
 
-            if logger.isEnabledFor(logging.DEBUG):
-                cmd.append('--debug')
+        elif logger.isEnabledFor(logging.INFO):
+            cmd.append('--verbose')
 
-            elif logger.isEnabledFor(logging.INFO):
-                cmd.append('--verbose')
+        if request_id:
+            cmd.extend(['--request', request_id])
 
-            if request_id:
-                cmd.extend(['--request', request_id])
+        if profile_path:
+            cmd.extend(['--profile', profile_path])
 
-            if profile_id:
-                cmd.extend(['--profile', profile_id])
+        if cert_type:
+            cmd.extend(['--type', cert_type])
 
-            if cert_type:
-                cmd.extend(['--type', cert_type])
+        if key_id:
+            cmd.extend(['--key-id', key_id])
 
-            if key_id:
-                cmd.extend(['--key-id', key_id])
+        if key_token:
+            cmd.extend(['--key-token', key_token])
 
-            if key_token:
-                cmd.extend(['--key-token', key_token])
+        if key_algorithm:
+            cmd.extend(['--key-algorithm', key_algorithm])
 
-            if key_algorithm:
-                cmd.extend(['--key-algorithm', key_algorithm])
+        if signing_algorithm:
+            cmd.extend(['--signing-algorithm', signing_algorithm])
 
-            if signing_algorithm:
-                cmd.extend(['--signing-algorithm', signing_algorithm])
+        if serial:
+            cmd.extend(['--serial', serial])
 
-            if serial:
-                cmd.extend(['--serial', serial])
+        if cert_format:
+            cmd.extend(['--format', cert_format])
 
-            if cert_format:
-                cmd.extend(['--format', cert_format])
-
-            result = self.run(
-                cmd,
-                capture_output=True)
-
-        finally:
-            shutil.rmtree(tmpdir)
+        logger.debug('Command: %s', ' '.join(cmd))
+        result = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            check=True)
 
         return result.stdout
 
@@ -1892,18 +2713,23 @@ class CASubsystem(PKISubsystem):
             cert_data=None,
             cert_path=None,
             cert_format=None,
-            request_id=None,
-            profile_id=None):
+            profile_path=None,
+            request_id=None):
 
         tmpdir = tempfile.mkdtemp()
+        self.instance.chown(tmpdir)
 
         try:
             if cert_data and not cert_path:
                 cert_path = os.path.join(tmpdir, 'cert.crt')
-                with open(cert_path, 'w', encoding='utf-8') as f:
+                with open(cert_path, 'wb') as f:
                     f.write(cert_data)
 
-            cmd = ['ca-cert-import']
+            cmd = [
+                'pki-server',
+                '-i', self.instance.name,
+                'ca-cert-import'
+            ]
 
             if logger.isEnabledFor(logging.DEBUG):
                 cmd.append('--debug')
@@ -1920,18 +2746,23 @@ class CASubsystem(PKISubsystem):
             if request_id:
                 cmd.extend(['--request', request_id])
 
-            if profile_id:
-                cmd.extend(['--profile', profile_id])
+            if profile_path:
+                cmd.extend(['--profile', profile_path])
 
-            # run as current user so it can read the input file
-            self.run(cmd, as_current_user=True)
+            logger.debug('Command: %s', ' '.join(cmd))
+            subprocess.check_call(cmd)
 
         finally:
             shutil.rmtree(tmpdir)
 
+    # pylint: disable=W0613
     def remove_cert(self, serial_number, as_current_user=False):
 
-        cmd = ['ca-cert-del']
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            'ca-cert-del'
+        ]
 
         if logger.isEnabledFor(logging.DEBUG):
             cmd.append('--debug')
@@ -1941,7 +2772,8 @@ class CASubsystem(PKISubsystem):
 
         cmd.append(serial_number)
 
-        self.run(cmd, as_current_user=as_current_user)
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
 
     def find_cert_requests(self, cert=None):
 
@@ -1977,60 +2809,55 @@ class CASubsystem(PKISubsystem):
             request_path=None,
             request_format=None,
             request_type=None,
-            profile_id=None,
+            profile_path=None,
             dns_names=None,
             adjust_validity=None):
 
-        tmpdir = tempfile.mkdtemp()
+        if request_path and not request_data:
+            with open(request_path, 'r', encoding='utf-8') as f:
+                request_data = f.read()
 
-        try:
-            if request_data and not request_path:
-                request_path = os.path.join(tmpdir, 'cert.csr')
-                with open(request_path, 'w', encoding='utf-8') as f:
-                    f.write(request_data)
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            'ca-cert-request-import'
+        ]
 
-            cmd = ['ca-cert-request-import']
+        if logger.isEnabledFor(logging.DEBUG):
+            cmd.append('--debug')
 
-            if logger.isEnabledFor(logging.DEBUG):
-                cmd.append('--debug')
+        elif logger.isEnabledFor(logging.INFO):
+            cmd.append('--verbose')
 
-            elif logger.isEnabledFor(logging.INFO):
-                cmd.append('--verbose')
+        if request_format:
+            cmd.extend(['--format', request_format])
 
-            if request_path:
-                cmd.extend(['--csr', request_path])
+        if request_type:
+            cmd.extend(['--type', request_type])
 
-            if request_format:
-                cmd.extend(['--format', request_format])
+        if profile_path:
+            cmd.extend(['--profile', profile_path])
 
-            if request_type:
-                cmd.extend(['--type', request_type])
+        if dns_names:
+            cmd.extend(['--dns-names', ','.join(dns_names)])
 
-            if profile_id:
-                cmd.extend(['--profile', profile_id])
+        if adjust_validity:
+            cmd.append('--adjust-validity')
 
-            if dns_names:
-                cmd.extend(['--dns-names', ','.join(dns_names)])
+        cmd.append('--output-format')
+        cmd.append('json')
 
-            if adjust_validity:
-                cmd.append('--adjust-validity')
+        if request_id:
+            cmd.append(request_id)
 
-            cmd.append('--output-format')
-            cmd.append('json')
+        logger.debug('Command: %s', ' '.join(cmd))
+        result = subprocess.run(
+            cmd,
+            input=request_data.encode('utf-8'),
+            stdout=subprocess.PIPE,
+            check=True)
 
-            if request_id:
-                cmd.append(request_id)
-
-            # run as current user so it can read the input file
-            result = self.run(
-                cmd,
-                as_current_user=True,
-                capture_output=True)
-
-            return json.loads(result.stdout.decode())
-
-        finally:
-            shutil.rmtree(tmpdir)
+        return json.loads(result.stdout.decode('utf-8'))
 
     def get_cert_requests(self, request_id):
 
@@ -2077,7 +2904,7 @@ class CASubsystem(PKISubsystem):
                 continue
 
             subsystem_number = m.group(1)
-            self.config['subsystem.%s.enabled' % subsystem_number] = 'true'
+            self.set_config('subsystem.%s.enabled' % subsystem_number, 'true')
 
     def disable_subsystem(self, subsystem_id):
 
@@ -2094,7 +2921,211 @@ class CASubsystem(PKISubsystem):
                 continue
 
             subsystem_number = m.group(1)
-            self.config['subsystem.%s.enabled' % subsystem_number] = 'false'
+            self.set_config('subsystem.%s.enabled' % subsystem_number, 'false')
+
+    def get_crl_config(self):
+
+        config = {}
+
+        # find ca.crl.* params
+        pattern = re.compile(r'^ca.crl\.([^\.]*)$')
+
+        for key, value in self.config.items():
+
+            m = pattern.match(key)
+            if not m:
+                continue
+
+            name = m.group(1)
+            if name.startswith('_'):
+                continue
+
+            config[name] = value
+
+        return config
+
+    def find_crl_issuing_point_ids(self):
+
+        ids = []
+
+        # find ca.crl.<id>.class params
+        pattern = re.compile(r'^ca.crl\.([^\.]*)\.class$')
+
+        for key in self.config.keys():
+
+            m = pattern.match(key)
+            if not m:
+                continue
+
+            ip_id = m.group(1)
+            ids.append(ip_id)
+
+        return ids
+
+    def get_crl_issuing_point_config(self, ip_id):
+
+        config = {}
+
+        # find ca.crl.<id>.* params
+        pattern = re.compile(r'^ca.crl\.%s\.([^\.]*)' % ip_id)
+
+        for key, value in self.config.items():
+
+            m = pattern.match(key)
+            if not m:
+                continue
+
+            name = m.group(1)
+            config[name] = value
+
+        return config
+
+    def update_crl_issuing_point_config(self, ip_id, config):
+
+        for key, value in config.items():
+            param = 'ca.crl.%s.%s' % (ip_id, key)
+            pki.util.set_property(self.config, param, value)
+
+    def show_crl_record(
+            self,
+            crl_record_id,
+            as_current_user=False):
+
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            'ca-crl-record-show'
+        ]
+
+        if logger.isEnabledFor(logging.DEBUG):
+            cmd.append('--debug')
+
+        elif logger.isEnabledFor(logging.INFO):
+            cmd.append('--verbose')
+
+        cmd.append(crl_record_id)
+
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
+
+    def find_crl_record_certs(
+            self,
+            crl_record_id,
+            as_current_user=False):
+
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            'ca-crl-record-cert-find'
+        ]
+
+        if logger.isEnabledFor(logging.DEBUG):
+            cmd.append('--debug')
+
+        elif logger.isEnabledFor(logging.INFO):
+            cmd.append('--verbose')
+
+        cmd.append(crl_record_id)
+
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
+
+    def get_connector_ids(self):
+
+        connector_ids = []
+        for key in self.config.keys():
+
+            match = re.search(r'ca\.connector\.([^\.]+)\.', key)
+            if not match:
+                continue
+
+            connector_id = match.group(1)
+            if connector_id not in connector_ids:
+                connector_ids.append(connector_id)
+
+        return sorted(connector_ids)
+
+    def get_connectors(self):
+
+        connectors = []
+
+        for connector_id in self.get_connector_ids():
+            connector = self.get_connector(connector_id)
+            connectors.append(connector)
+
+        return connectors
+
+    def get_connector(self, connector_id):
+
+        connector = {}
+
+        connector['id'] = connector_id
+
+        connector['enabled'] = self.config.get('ca.connector.%s.enable' % connector_id)
+        connector['local'] = self.config.get('ca.connector.%s.local' % connector_id)
+
+        hosts = self.config.get('ca.connector.%s.host' % connector_id).split(' ')
+
+        if len(hosts) == 1:
+            # if there's only one host, add the port number
+            port = self.config.get('ca.connector.%s.port' % connector_id)
+            connector['urls'] = ['https://%s:%s' % (hosts[0], port)]
+        else:
+            # if there are multiple hosts, each host already has the port number
+            urls = []
+            for host_port in hosts:
+                urls.append('https://%s' % host_port)
+            connector['urls'] = urls
+
+        connector['path'] = self.config.get('ca.connector.%s.uri' % connector_id)
+        connector['nickname'] = self.config.get('ca.connector.%s.nickName' % connector_id)
+
+        connector['minConns'] = self.config.get('ca.connector.%s.minHttpConns' % connector_id)
+        connector['maxConns'] = self.config.get('ca.connector.%s.maxHttpConns' % connector_id)
+        connector['timeout'] = self.config.get('ca.connector.%s.timeout' % connector_id)
+
+        connector['transportCert'] = \
+            self.config.get('ca.connector.%s.transportCert' % connector_id)
+
+        client_ciphers = self.config.get('ca.connector.%s.clientCiphers' % connector_id)
+        if client_ciphers:
+            connector['clientCiphers'] = client_ciphers.split(',')
+
+        connector['certRevocationCheck'] = \
+            self.config.get('ca.connector.%s.certRevocationCheck' % connector_id)
+
+        return connector
+
+    def add_connector(
+            self,
+            connector_id,
+            urls,
+            nickname,
+            transport_cert,
+            timeout=30):
+
+        self.set_config('ca.connector.%s.enable' % connector_id, 'true')
+        self.set_config('ca.connector.%s.local' % connector_id, 'false')
+
+        if len(urls) == 1:
+            # if there's only one URL, store <hostname> and <port> in separate params
+            url = urls[0]
+            self.set_config('ca.connector.%s.host' % connector_id, url.hostname)
+            self.set_config('ca.connector.%s.port' % connector_id, str(url.port))
+        else:
+            # if there are multiple URLs, store <hostname>:<port> in hosts param
+            hosts = []
+            for url in urls:
+                hosts.append('%s:%s' % (url.hostname, url.port))
+            self.set_config('ca.connector.%s.host' % connector_id, ' '.join(hosts))
+
+        self.set_config('ca.connector.%s.nickName' % connector_id, nickname)
+
+        b64_cert = pki.nssdb.convert_cert(transport_cert, 'PEM', 'BASE64')
+        self.set_config('ca.connector.%s.transportCert' % connector_id, b64_cert)
+
+        self.set_config('ca.connector.%s.uri' % connector_id, '/kra/agent/kra/connector')
+        self.set_config('ca.connector.%s.timeout' % connector_id, timeout)
 
 
 class KRASubsystem(PKISubsystem):
@@ -2108,12 +3139,17 @@ class OCSPSubsystem(PKISubsystem):
     def __init__(self, instance):
         super().__init__(instance, 'ocsp')
 
+    # pylint: disable=W0613
     def find_crl_issuing_point(
             self,
             size=None,
             as_current_user=False):
 
-        cmd = [self.name + '-crl-issuingpoint-find']
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            'ocsp-crl-issuingpoint-find'
+        ]
 
         if size:
             cmd.extend(['--size', size])
@@ -2124,16 +3160,23 @@ class OCSPSubsystem(PKISubsystem):
         elif logger.isEnabledFor(logging.INFO):
             cmd.append('--verbose')
 
-        self.run(cmd, as_current_user=as_current_user)
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.check_call(cmd)
 
+    # pylint: disable=W0613
     def add_crl_issuing_point(
             self,
             cert_chain=None,
             cert_chain_file=None,
             cert_format=None,
+            ignore_duplicate=False,
             as_current_user=False):
 
-        cmd = [self.name + '-crl-issuingpoint-add']
+        cmd = [
+            'pki-server',
+            '-i', self.instance.name,
+            'ocsp-crl-issuingpoint-add'
+        ]
 
         if cert_chain_file:
             cmd.extend(['--cert-chain', cert_chain_file])
@@ -2141,16 +3184,20 @@ class OCSPSubsystem(PKISubsystem):
         if cert_format:
             cmd.extend(['--cert-format', cert_format])
 
+        if ignore_duplicate:
+            cmd.append('--ignore-duplicate')
+
         if logger.isEnabledFor(logging.DEBUG):
             cmd.append('--debug')
 
         elif logger.isEnabledFor(logging.INFO):
             cmd.append('--verbose')
 
-        self.run(
+        logger.debug('Command: %s', ' '.join(cmd))
+        subprocess.run(
             cmd,
             input=cert_chain,
-            as_current_user=as_current_user)
+            check=True)
 
 
 class TKSSubsystem(PKISubsystem):
@@ -2158,11 +3205,630 @@ class TKSSubsystem(PKISubsystem):
     def __init__(self, instance):
         super().__init__(instance, 'tks')
 
+    def get_connector_ids(self):
+
+        connector_ids = self.config.get('tps.list', '').split(',')
+
+        # if first ID is not empty, return all IDs
+        if len(connector_ids) > 0 and connector_ids[0]:
+            return sorted(connector_ids)
+
+        # otherwise, return empty list
+        return []
+
+    def get_connectors(self):
+
+        connectors = []
+
+        for connector_id in self.get_connector_ids():
+            connector = self.get_connector(connector_id)
+            connectors.append(connector)
+
+        return connectors
+
+    def get_connector(self, connector_id):
+
+        connector = {}
+
+        connector['id'] = connector_id
+
+        host = self.config.get('tps.%s.host' % connector_id)
+        port = self.config.get('tps.%s.port' % connector_id)
+        connector['url'] = 'https://{}:{}'.format(host, port)
+
+        connector['nickname'] = self.config.get('tps.%s.nickname' % connector_id)
+        connector['uid'] = self.config.get('tps.%s.userid' % connector_id)
+
+        return connector
+
+    def add_connector(
+            self,
+            connector_id,
+            url,
+            nickname,
+            uid):
+
+        self.set_config('tps.%s.host' % connector_id, url.hostname)
+        self.set_config('tps.%s.port' % connector_id, str(url.port))
+        self.set_config('tps.%s.nickname' % connector_id, nickname)
+        self.set_config('tps.%s.userid' % connector_id, uid)
+
+        cons = self.config.get('tps.list', '').split(',')
+
+        if len(cons) == 1 and not cons[0]:
+            # drop default blank value
+            cons = [connector_id]
+
+        elif connector_id not in cons:
+            # add new connector
+            cons.append(connector_id)
+
+        else:
+            raise Exception('Connector already exists: {}'.format(connector_id))
+
+        self.set_config('tps.list', ','.join(cons))
+
 
 class TPSSubsystem(PKISubsystem):
 
     def __init__(self, instance):
         super().__init__(instance, 'tps')
+
+    def get_connector_ids(self):
+
+        connector_ids = self.config.get('target.Subsystem_Connections.list', '').split(',')
+
+        # if first ID is not empty, return all IDs
+        if len(connector_ids) > 0 and connector_ids[0]:
+            return sorted(connector_ids)
+
+        # otherwise, return empty list
+        return []
+
+    def get_connectors(self):
+
+        connectors = []
+
+        for connector_id in self.get_connector_ids():
+            connector = self.get_connector(connector_id)
+            connectors.append(connector)
+
+        return connectors
+
+    def get_connector(self, connector_id):
+
+        connector = {}
+
+        connector['id'] = connector_id
+
+        # determine connector type based on URI params
+        if self.config.get('tps.connector.%s.uri.enrollment' % connector_id):
+            connector['type'] = 'CA'
+
+        elif self.config.get('tps.connector.%s.uri.GenerateKeyPair' % connector_id):
+            connector['type'] = 'KRA'
+
+        elif self.config.get('tps.connector.%s.uri.computeRandomData' % connector_id):
+            connector['type'] = 'TKS'
+
+        else:
+            # connector doesn't exist
+            return None
+
+        connector['enabled'] = self.config.get('tps.connector.%s.enable' % connector_id)
+
+        host = self.config.get('tps.connector.%s.host' % connector_id)
+        port = self.config.get('tps.connector.%s.port' % connector_id)
+        connector['url'] = 'https://{}:{}'.format(host, port)
+
+        connector['minConns'] = self.config.get('tps.connector.%s.minHttpConns' % connector_id)
+        connector['maxConns'] = self.config.get('tps.connector.%s.maxHttpConns' % connector_id)
+        connector['nickname'] = self.config.get('tps.connector.%s.nickName' % connector_id)
+        connector['timeout'] = self.config.get('tps.connector.%s.timeout' % connector_id)
+
+        return connector
+
+    def add_connector(
+            self,
+            connector_id,
+            connector_type,
+            url,
+            nickname,
+            minConns=1,
+            maxConns=15,
+            timeout=30,
+            keygen=False):
+
+        self.set_config('tps.connector.%s.enable' % connector_id, 'true')
+        self.set_config('tps.connector.%s.host' % connector_id, url.hostname)
+        self.set_config('tps.connector.%s.port' % connector_id, str(url.port))
+        self.set_config('tps.connector.%s.nickName' % connector_id, nickname)
+
+        self.set_config('tps.connector.%s.minHttpConns' % connector_id, minConns)
+        self.set_config('tps.connector.%s.maxHttpConns' % connector_id, maxConns)
+        self.set_config('tps.connector.%s.timeout' % connector_id, timeout)
+
+        if connector_type == 'CA':
+
+            self.set_config(
+                'tps.connector.%s.uri.enrollment' % connector_id,
+                '/ca/ee/ca/profileSubmitSSLClient')
+            self.set_config(
+                'tps.connector.%s.uri.getcert' % connector_id,
+                '/ca/ee/ca/displayBySerial')
+            self.set_config(
+                'tps.connector.%s.uri.renewal' % connector_id,
+                '/ca/ee/ca/profileSubmitSSLClient')
+            self.set_config(
+                'tps.connector.%s.uri.revoke' % connector_id,
+                '/ca/ee/subsystem/ca/doRevoke')
+            self.set_config(
+                'tps.connector.%s.uri.unrevoke' % connector_id,
+                '/ca/ee/subsystem/ca/doUnrevoke')
+
+        elif connector_type == 'KRA':
+
+            self.set_config(
+                'tps.connector.%s.uri.GenerateKeyPair' % connector_id,
+                '/kra/agent/kra/GenerateKeyPair')
+            self.set_config(
+                'tps.connector.%s.uri.TokenKeyRecovery' % connector_id,
+                '/kra/agent/kra/TokenKeyRecovery')
+
+        elif connector_type == 'TKS':
+
+            self.set_config('tps.connector.%s.generateHostChallenge' % connector_id, 'true')
+            self.set_config('tps.connector.%s.serverKeygen' % connector_id, str(keygen).lower())
+            self.set_config('tps.connector.%s.keySet' % connector_id, 'defKeySet')
+            self.set_config('tps.connector.%s.tksSharedSymKeyName' % connector_id, 'sharedSecret')
+
+            self.set_config(
+                'tps.connector.%s.uri.computeRandomData' % connector_id,
+                '/tks/agent/tks/computeRandomData')
+            self.set_config(
+                'tps.connector.%s.uri.computeSessionKey' % connector_id,
+                '/tks/agent/tks/computeSessionKey')
+            self.set_config(
+                'tps.connector.%s.uri.createKeySetData' % connector_id,
+                '/tks/agent/tks/createKeySetData')
+            self.set_config(
+                'tps.connector.%s.uri.encryptData' % connector_id,
+                '/tks/agent/tks/encryptData')
+
+        else:
+            raise Exception('Invalid connector type: {}'.format(connector_type))
+
+        self.set_config('config.Subsystem_Connections.%s.state' % connector_id, 'Enabled')
+
+        timestamp = round(time.time() * 1000 * 1000)
+        self.set_config('config.Subsystem_Connections.%s.timestamp' % connector_id, timestamp)
+
+        cons = self.config.get('target.Subsystem_Connections.list', '').split(',')
+
+        if len(cons) == 1 and not cons[0]:
+            # drop default blank value
+            cons = [connector_id]
+
+        elif connector_id not in cons:
+            # add new connector
+            cons.append(connector_id)
+
+        else:
+            raise Exception('Connector already exists: {}'.format(connector_id))
+
+        self.set_config('target.Subsystem_Connections.list', ','.join(cons))
+
+    def update_profiles(self, keygen):
+
+        if keygen:
+            enable = 'true'
+            scheme = 'RecoverLast'
+        else:
+            enable = 'false'
+            scheme = 'GenerateNewKey'
+
+        # TODO: see if there are other profiles to configure
+
+        self.set_config(
+            'op.enroll.delegateIEtoken.keyGen.encryption.serverKeygen.enable',
+            enable)
+
+        self.set_config(
+            'op.enroll.delegateISEtoken.keyGen.encryption.serverKeygen.enable',
+            enable)
+
+        self.set_config(
+            'op.enroll.externalRegAddToToken.keyGen.encryption.serverKeygen.enable',
+            enable)
+
+        self.set_config(
+            'op.enroll.soKey.keyGen.encryption.serverKeygen.enable',
+            enable)
+        self.set_config(
+            'op.enroll.soKey.keyGen.encryption.recovery.destroyed.scheme',
+            scheme)
+
+        self.set_config(
+            'op.enroll.soKeyTemporary.keyGen.encryption.serverKeygen.enable',
+            enable)
+        self.set_config(
+            'op.enroll.soKeyTemporary.keyGen.encryption.recovery.onHold.scheme',
+            scheme)
+
+        self.set_config(
+            'op.enroll.userKey.keyGen.encryption.serverKeygen.enable',
+            enable)
+        self.set_config(
+            'op.enroll.userKey.keyGen.encryption.recovery.destroyed.scheme',
+            scheme)
+
+        self.set_config(
+            'op.enroll.userKeyTemporary.keyGen.encryption.serverKeygen.enable',
+            enable)
+        self.set_config(
+            'op.enroll.userKeyTemporary.keyGen.encryption.recovery.onHold.scheme',
+            scheme)
+
+
+class ACMESubsystem(PKISubsystem):
+
+    def __init__(self, instance):
+        super().__init__(instance, 'acme')
+
+    @property
+    def database_conf(self):
+        return os.path.join(self.conf_dir, 'database.conf')
+
+    @property
+    def issuer_conf(self):
+        return os.path.join(self.conf_dir, 'issuer.conf')
+
+    @property
+    def realm_conf(self):
+        return os.path.join(self.conf_dir, 'realm.conf')
+
+    def create(self, exist_ok=False, force=False):
+
+        # Create /var/lib/pki/<instance>/<subsystem>
+        self.instance.makedirs(self.base_dir, exist_ok=exist_ok, force=force)
+
+    def create_conf(self, exist_ok=False, force=False):
+
+        # Create /etc/pki/<instance>/<subsystem>
+        self.instance.makedirs(self.conf_dir, exist_ok=exist_ok, force=force)
+
+        # Link /var/lib/pki/<instance>/<subsystem>/conf
+        # to /etc/pki/<instance>/<subsystem>
+
+        conf_link = os.path.join(self.base_dir, 'conf')
+        self.instance.symlink(
+            self.conf_dir,
+            conf_link,
+            exist_ok=exist_ok)
+
+        default_conf_dir = os.path.join(pki.server.PKIServer.SHARE_DIR, 'acme', 'conf')
+
+        # Copy /usr/share/pki/acme/conf/database.conf
+        # to /etc/pki/<instance>/<subsystem>/database.conf
+        self.instance.copy(
+            os.path.join(default_conf_dir, 'database.conf'),
+            self.database_conf,
+            exist_ok=exist_ok,
+            force=force)
+
+        # Copy /usr/share/pki/acme/conf/issuer.conf
+        # to /etc/pki/<instance>/<subsystem>/issuer.conf
+        self.instance.copy(
+            os.path.join(default_conf_dir, 'issuer.conf'),
+            self.issuer_conf,
+            exist_ok=exist_ok,
+            force=force)
+
+        # Copy /usr/share/pki/acme/conf/realm.conf
+        # to /etc/pki/<instance>/<subsystem>/realm.conf
+        self.instance.copy(
+            os.path.join(default_conf_dir, 'realm.conf'),
+            self.realm_conf,
+            exist_ok=exist_ok,
+            force=force)
+
+    def create_logs(self, exist_ok=False, force=False):
+
+        # Create /var/log/pki/<instance>/<subsystem>
+        self.instance.makedirs(self.logs_dir, exist_ok=exist_ok, force=force)
+
+        # Link /var/lib/pki/<instance>/<subsystem>/logs
+        # to /var/log/pki/<instance>/<subsystem>
+
+        logs_link = os.path.join(self.base_dir, 'logs')
+        self.instance.symlink(
+            self.logs_dir,
+            logs_link,
+            exist_ok=exist_ok)
+
+    def get_database_config(self, database_type=None):
+
+        template_dir = os.path.join(pki.server.PKIServer.SHARE_DIR, 'acme', 'database')
+
+        if database_type:
+            # if database type is specified, load the database.conf template
+            database_conf = os.path.join(template_dir, database_type, 'database.conf')
+        else:
+            # otherwise, load the current database.conf in the instance
+            database_conf = self.database_conf
+
+        logger.info('Loading %s', database_conf)
+        config = {}
+        pki.util.load_properties(database_conf, config)
+
+        return config
+
+    def update_database_config(self, config):
+
+        logger.info('Updating %s', self.database_conf)
+        self.instance.store_properties(self.database_conf, config)
+
+    def get_issuer_config(self, issuer_type=None):
+
+        template_dir = os.path.join(pki.server.PKIServer.SHARE_DIR, 'acme', 'issuer')
+
+        if issuer_type:
+            # if issuer type is specified, load the issuer.conf template
+            issuer_conf = os.path.join(template_dir, issuer_type, 'issuer.conf')
+        else:
+            # otherwise, load the current issuer.conf in the instance
+            issuer_conf = self.issuer_conf
+
+        logger.info('Loading %s', issuer_conf)
+        config = {}
+        pki.util.load_properties(issuer_conf, config)
+
+        return config
+
+    def update_issuer_config(self, config):
+
+        logger.info('Updating %s', self.issuer_conf)
+        self.instance.store_properties(self.issuer_conf, config)
+
+    def get_realm_config(self, realm_type=None):
+
+        template_dir = os.path.join(pki.server.PKIServer.SHARE_DIR, 'acme', 'realm')
+
+        if realm_type:
+            # if realm type is specified, load the realm.conf template
+            realm_conf = os.path.join(template_dir, realm_type, 'realm.conf')
+        else:
+            # otherwise, load the current realm.conf in the instance
+            realm_conf = self.realm_conf
+
+        logger.info('Loading %s', realm_conf)
+        config = {}
+        pki.util.load_properties(realm_conf, config)
+
+        return config
+
+    def update_realm_config(self, config):
+
+        logger.info('Updating %s', self.realm_conf)
+        self.instance.store_properties(self.realm_conf, config)
+
+    def save(self):
+
+        # override PKISubsystem.save() since ACME does not use CS.cfg
+        # and registry.cfg
+
+        pass
+
+    def init_database(
+            self,
+            ds_backend=None,
+            skip_config=False,
+            skip_schema=False,
+            skip_base=False,
+            skip_containers=False,
+            skip_reindex=False,
+            as_current_user=False):
+
+        cmd = [self.name + '-database-init']
+
+        if ds_backend:
+            cmd.extend(['--ds-backend', ds_backend])
+
+        if skip_reindex:
+            cmd.append('--skip-reindex')
+
+        if logger.isEnabledFor(logging.DEBUG):
+            cmd.append('--debug')
+
+        elif logger.isEnabledFor(logging.INFO):
+            cmd.append('--verbose')
+
+        self.run(cmd)
+
+    def rebuild_indexes(self, ds_backend=None):
+
+        cmd = [self.name + '-database-index-rebuild']
+
+        if ds_backend:
+            cmd.extend(['--ds-backend', ds_backend])
+
+        if logger.isEnabledFor(logging.DEBUG):
+            cmd.append('--debug')
+
+        elif logger.isEnabledFor(logging.INFO):
+            cmd.append('--verbose')
+
+        self.run(cmd)
+
+    def init_realm(self):
+
+        cmd = [self.name + '-realm-init']
+
+        if logger.isEnabledFor(logging.DEBUG):
+            cmd.append('--debug')
+
+        elif logger.isEnabledFor(logging.INFO):
+            cmd.append('--verbose')
+
+        self.run(cmd)
+
+
+class ESTSubsystem(PKISubsystem):
+
+    def __init__(self, instance):
+        super().__init__(instance, 'est')
+
+    @property
+    def backend_conf(self):
+        return os.path.join(self.conf_dir, 'backend.conf')
+
+    @property
+    def authorizer_conf(self):
+        return os.path.join(self.conf_dir, 'authorizer.conf')
+
+    @property
+    def realm_conf(self):
+        return os.path.join(self.conf_dir, 'realm.conf')
+
+    def create(self, exist_ok=False):
+        self.instance.makedirs(self.base_dir, exist_ok=exist_ok)
+
+    def add_est_config(self, exist_ok=False, force=False):
+
+        default_conf_dir = os.path.join(pki.server.PKIServer.SHARE_DIR, 'est', 'conf')
+
+        self.instance.copy(
+            os.path.join(default_conf_dir, 'backend.conf'),
+            self.backend_conf,
+            exist_ok=exist_ok,
+            force=force)
+
+        self.instance.copy(
+            os.path.join(default_conf_dir, 'authorizer.conf'),
+            self.authorizer_conf,
+            exist_ok=exist_ok,
+            force=force)
+
+    def get_backend_config(self, default=False):
+
+        if default:
+            backend_conf = os.path.join(
+                pki.server.PKIServer.SHARE_DIR,
+                'est',
+                'conf',
+                'backend.conf')
+        else:
+            backend_conf = self.backend_conf
+
+        logger.info('Loading %s', backend_conf)
+        config = {}
+        pki.util.load_properties(backend_conf, config)
+        return config
+
+    def update_backend_config(self, config):
+
+        logger.info('Updating %s', self.backend_conf)
+        self.instance.store_properties(self.backend_conf, config)
+
+    def get_authorizer_config(self, default=False):
+
+        if default:
+            authorizer_conf = os.path.join(
+                pki.server.PKIServer.SHARE_DIR,
+                'est',
+                'conf',
+                'authorizer.conf')
+        else:
+            authorizer_conf = self.authorizer_conf
+
+        logger.info('Loading %s', authorizer_conf)
+        config = {}
+        pki.util.load_properties(authorizer_conf, config)
+
+        return config
+
+    def update_authorizer_config(self, config):
+
+        logger.info('Updating %s', self.authorizer_conf)
+        self.instance.store_properties(self.authorizer_conf, config)
+
+    def get_realm_config(self, realm_type=None):
+
+        template_dir = os.path.join(pki.server.PKIServer.SHARE_DIR, 'est', 'conf', 'realm')
+
+        if realm_type:
+            # if realm type is specified, load the realm.conf template
+            realm_conf = os.path.join(template_dir, realm_type, '%s.conf' % realm_type)
+        else:
+            # otherwise, load the current realm.conf in the instance
+            realm_conf = self.realm_conf
+
+        logger.info('Loading %s', realm_conf)
+        config = {}
+        pki.util.load_properties(realm_conf, config)
+
+        return config
+
+    def update_realm_config(self, config):
+
+        logger.info('Updating %s', self.realm_conf)
+        self.instance.store_properties(self.realm_conf, config)
+
+    def replace_realm_config(self, realm_path):
+
+        logger.info('Replace %s', self.realm_conf)
+        self.instance.copy(
+            realm_path,
+            self.realm_conf,
+            exist_ok=False,
+            force=True)
+
+    def validate_system_cert(self, tag):
+        """
+        EST subsystem does not keep certificate information in its configuration file so
+        the validation cannot be performed like for other subsystems
+        """
+
+    def is_ready(self, secure_connection=True, timeout=None):
+        """
+        Wait for EST subsystem to become ready to serve requests.
+        Since EST do not implement yet status API the check is done agaist the web app
+
+        :param startup_timeout: Total timeout. Unsuccessful status requests will
+            be retried until this timeout is exceeded. Default: None.
+        :param request_timeout: Connect/receive timeout for each individual
+            status request. Default: None.
+        """
+
+        server_config = self.instance.get_server_config()
+
+        if secure_connection:
+            protocol = 'https'
+            port = server_config.get_https_port()
+
+        else:
+            protocol = 'http'
+            port = server_config.get_http_port()
+
+        # When waiting for a connection to come alive, don't bother verifying
+        # the certificate at this stage.
+        connection = pki.client.PKIConnection(
+            protocol=protocol,
+            hostname=socket.getfqdn(),
+            port=port,
+            accept='application/json',
+            trust_env=False,
+            verify=False)
+
+        response = connection.get(
+            '/est/',
+            timeout=timeout
+        )
+        if response.status_code == 200:
+            logger.info('Subsystem status: running')
+        else:
+            logger.info('Subsystem status: error')
+        return response.status_code == 200
 
 
 class PKISubsystemFactory(object):
@@ -2184,5 +3850,11 @@ class PKISubsystemFactory(object):
 
         if name == 'tps':
             return TPSSubsystem(instance)
+
+        if name == 'acme':
+            return ACMESubsystem(instance)
+
+        if name == 'est':
+            return ESTSubsystem(instance)
 
         return PKISubsystem(instance, name)

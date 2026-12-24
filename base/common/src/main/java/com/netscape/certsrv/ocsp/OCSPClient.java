@@ -19,20 +19,10 @@ package com.netscape.certsrv.ocsp;
 
 import com.netscape.certsrv.client.PKIClient;
 import com.netscape.certsrv.client.SubsystemClient;
-import com.netscape.certsrv.group.GroupClient;
-import com.netscape.certsrv.selftests.SelfTestClient;
-import com.netscape.certsrv.user.UserClient;
 
 public class OCSPClient extends SubsystemClient {
 
     public OCSPClient(PKIClient client) throws Exception {
         super(client, "ocsp");
-        init();
-    }
-
-    public void init() throws Exception {
-        addClient(new GroupClient(this));
-        addClient(new SelfTestClient(client, name));
-        addClient(new UserClient(this));
     }
 }

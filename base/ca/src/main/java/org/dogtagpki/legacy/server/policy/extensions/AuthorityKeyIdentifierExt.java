@@ -21,9 +21,8 @@ import java.io.IOException;
 import java.security.cert.CertificateException;
 import java.util.Vector;
 
-import org.dogtagpki.legacy.policy.IEnrollmentPolicy;
-import org.dogtagpki.legacy.policy.IPolicyProcessor;
-import org.dogtagpki.legacy.server.policy.APolicyRule;
+import org.dogtagpki.legacy.policy.EnrollmentPolicy;
+import org.dogtagpki.legacy.policy.PolicyProcessor;
 import org.dogtagpki.server.ca.CAEngine;
 import org.mozilla.jss.netscape.security.x509.AuthorityKeyIdentifierExtension;
 import org.mozilla.jss.netscape.security.x509.CertificateExtensions;
@@ -53,8 +52,7 @@ import com.netscape.cmscore.request.Request;
  *
  * @version $Revision$, $Date$
  */
-public class AuthorityKeyIdentifierExt extends APolicyRule
-        implements IEnrollmentPolicy, IExtendedPluginInfo {
+public class AuthorityKeyIdentifierExt extends EnrollmentPolicy implements IExtendedPluginInfo {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(AuthorityKeyIdentifierExt.class);
 
@@ -114,11 +112,11 @@ public class AuthorityKeyIdentifierExt extends APolicyRule
      * @param config The config store reference
      */
     @Override
-    public void init(IPolicyProcessor owner, ConfigStore config) throws EBaseException {
+    public void init(PolicyProcessor owner, ConfigStore config) throws EBaseException {
         mConfig = config;
 
         mEnabled = mConfig.getBoolean(
-                    IPolicyProcessor.PROP_ENABLE, false);
+                    PolicyProcessor.PROP_ENABLE, false);
         mCritical = mConfig.getBoolean(PROP_CRITICAL, DEF_CRITICAL);
 
         mAltKeyIdType = mConfig.getString(
@@ -230,11 +228,10 @@ public class AuthorityKeyIdentifierExt extends APolicyRule
                                     " already has authority key id extension with value " +
                                     authorityKeyIdExt);
                     return PolicyResult.ACCEPTED;
-                } else {
-                    logger.debug("AuthorityKeyIdentifierKeyExt: request id from user " + req.getRequestId() +
-                                    " had authority key identifier - deleted");
-                    extensions.delete(AuthorityKeyIdentifierExtension.NAME);
                 }
+                logger.debug("AuthorityKeyIdentifierKeyExt: request id from user " + req.getRequestId() +
+                                " had authority key identifier - deleted");
+                extensions.delete(AuthorityKeyIdentifierExtension.NAME);
             }
 
             // if no authority key identifier should be set b/c CA does not

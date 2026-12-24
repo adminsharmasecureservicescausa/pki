@@ -1,12 +1,12 @@
 package com.netscape.cmstools.authority;
 
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.security.PublicKey;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
-import org.dogtagpki.cli.CommandCLI;
 import org.mozilla.jss.CryptoManager;
 import org.mozilla.jss.asn1.OBJECT_IDENTIFIER;
 import org.mozilla.jss.asn1.OCTET_STRING;
@@ -22,9 +22,10 @@ import org.mozilla.jss.netscape.security.util.WrappingParams;
 import org.mozilla.jss.pkix.primitive.AlgorithmIdentifier;
 
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 import com.netscape.cmsutil.crypto.CryptoUtil;
 
-public class AuthorityKeyExportCLI extends CommandCLI {
+public class AuthorityKeyExportCLI extends SubsystemCommandCLI {
 
     public AuthorityCLI authorityCLI;
 
@@ -40,6 +41,8 @@ public class AuthorityKeyExportCLI extends CommandCLI {
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
 
         Option option = new Option("o", "output", true, "Output file");
         option.setArgName("filename");
@@ -159,6 +162,8 @@ public class AuthorityKeyExportCLI extends CommandCLI {
                 params,
                 aid);
 
-        Files.newOutputStream(Paths.get(filename)).write(data);
+        try (OutputStream os = Files.newOutputStream(Paths.get(filename))) {
+            os.write(data);
+        }
     }
 }

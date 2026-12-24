@@ -31,11 +31,14 @@ import java.util.StringTokenizer;
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
 import javax.servlet.ServletOutputStream;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
 import org.dogtagpki.server.authentication.AuthToken;
 import org.dogtagpki.server.authorization.AuthzToken;
+import org.dogtagpki.server.ca.CAEngine;
 import org.mozilla.jss.CryptoManager;
 import org.mozilla.jss.asn1.ASN1Util;
 import org.mozilla.jss.asn1.INTEGER;
@@ -63,10 +66,11 @@ import org.mozilla.jss.pkix.primitive.Name;
 import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.authorization.EAuthzAccessDenied;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
 import com.netscape.certsrv.request.RequestId;
 import com.netscape.certsrv.request.RequestStatus;
 import com.netscape.cms.servlet.base.CMSServlet;
+import com.netscape.cms.servlet.common.CAGenPendingTemplateFiller;
+import com.netscape.cms.servlet.common.CMSLoadTemplate;
 import com.netscape.cms.servlet.common.CMSRequest;
 import com.netscape.cms.servlet.common.CMSTemplate;
 import com.netscape.cms.servlet.common.CMSTemplateParams;
@@ -74,12 +78,24 @@ import com.netscape.cms.servlet.common.ECMSGWException;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ArgBlock;
 import com.netscape.cmscore.request.Request;
+import com.netscape.cmscore.security.JssSubsystem;
 
 /**
  * Check the status of a certificate request
- *
- * @version $Revision$, $Date$
  */
+@WebServlet(
+        name = "caCheckRequest",
+        urlPatterns = "/ee/ca/checkRequest",
+        initParams = {
+                @WebInitParam(name="GetClientCert", value="false"),
+                @WebInitParam(name="AuthzMgr",      value="BasicAclAuthz"),
+                @WebInitParam(name="authority",     value="ca"),
+                @WebInitParam(name="interface",     value="ee"),
+                @WebInitParam(name="templatePath",  value="/ee/ca/requestStatus.template"),
+                @WebInitParam(name="ID",            value="caCheckRequest"),
+                @WebInitParam(name="resourceID",    value="certServer.ee.requestStatus")
+        }
+)
 public class CheckRequest extends CMSServlet {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CheckRequest.class);
@@ -96,7 +112,6 @@ public class CheckRequest extends CMSServlet {
 
     // variables
     private String mFormPath = null;
-    private String mAuthorityId = null;
 
     @Override
     public CMSRequest newCMSRequest() {
@@ -122,10 +137,17 @@ public class CheckRequest extends CMSServlet {
 
         super.init(sc);
 
-        mAuthorityId = mAuthority.getId();
-        mFormPath = "/" + mAuthorityId + "/" + TPL_FILE;
+        mFormPath = "/ca/" + TPL_FILE;
 
         mTemplates.remove(CMSRequest.SUCCESS);
+
+        // replace GenPendingTemplateFiller with CAGenPendingTemplateFiller
+        CMSLoadTemplate pendingLoadTemplate = mTemplates.get(CMSRequest.PENDING);
+        mTemplates.put(CMSRequest.PENDING, new CMSLoadTemplate(
+                PROP_PENDING_TEMPLATE,
+                PROP_PENDING_TEMPLATE_FILLER,
+                pendingLoadTemplate.getTemplateName(),
+                new CAGenPendingTemplateFiller()));
     }
 
     /**
@@ -252,14 +274,18 @@ public class CheckRequest extends CMSServlet {
             }
         }
 
-        IArgBlock httpParams = cmsReq.getHttpParams();
+        ArgBlock httpParams = cmsReq.getHttpParams();
         boolean importCert = httpParams.getValueAsBoolean("importCert",
                 false);
         // xxx need to check why this is not available at startup
         X509Certificate mCACerts[] = null;
 
+        CAEngine engine = CAEngine.getInstance();
+        JssSubsystem jssSubsystem = engine.getJSSSubsystem();
+        CertificateAuthority ca = engine.getCA();
+
         try {
-            mCACerts = ((CertificateAuthority) mAuthority).getCACertChain().getChain();
+            mCACerts = ca.getCACertChain().getChain();
         } catch (Exception e) {
             throw new ECMSGWException(
                     CMS.getUserMessage("CMS_GW_CA_CHAIN_NOT_AVAILABLE"));
@@ -306,7 +332,7 @@ public class CheckRequest extends CMSServlet {
         RequestStatus status = r.getRequestStatus();
         String note = r.getExtDataInString("requestNotes");
 
-        header.addStringValue("authority", mAuthorityId);
+        header.addStringValue("authority", "ca");
         header.addStringValue(REQ_ID, r.getRequestId().toString());
         header.addStringValue(STATUS, status.toString());
         header.addLongValue(CREATE_ON, r.getCreationTime().getTime() / 1000);
@@ -446,7 +472,7 @@ public class CheckRequest extends CMSServlet {
                                             controlSeq.addElement(ta);
                                         }
 
-                                        String salt = CMSServlet.generateSalt();
+                                        String salt = jssSubsystem.generateSalt();
                                         byte[] dig;
 
                                         try {
@@ -472,11 +498,7 @@ public class CheckRequest extends CMSServlet {
                                                 EncapsulatedContentInfo(OBJECT_IDENTIFIER.id_cct_PKIResponse,
                                                         rb);
 
-                                        org.mozilla.jss.crypto.X509Certificate x509cert = null;
-
-                                        if (mAuthority instanceof CertificateAuthority) {
-                                            x509cert = ((CertificateAuthority) mAuthority).getCaX509Cert();
-                                        }
+                                        org.mozilla.jss.crypto.X509Certificate x509cert = ca.getCaX509Cert();
                                         if (x509cert == null)
                                             throw new ECMSGWException(CMS.getUserMessage("CMS_GW_CMC_ERROR",
                                                     "No signing cert found."));

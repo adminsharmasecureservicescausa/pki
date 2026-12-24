@@ -23,17 +23,18 @@ import java.io.PrintWriter;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
-import org.dogtagpki.cli.CommandCLI;
 import org.dogtagpki.common.ConfigClient;
 import org.dogtagpki.common.ConfigData;
 
+import com.netscape.certsrv.client.PKIClient;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 import com.netscape.cmstools.config.ConfigCLI;
 
 /**
  * @author Endi S. Dewata
  */
-public class ConfigShowCLI extends CommandCLI {
+public class ConfigShowCLI extends SubsystemCommandCLI {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(ConfigShowCLI.class);
 
@@ -51,6 +52,9 @@ public class ConfigShowCLI extends CommandCLI {
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
+
         Option option = new Option(null, "output", true, "Output file to store general properties.");
         option.setArgName("file");
         options.addOption(option);
@@ -70,7 +74,8 @@ public class ConfigShowCLI extends CommandCLI {
         MainCLI mainCLI = (MainCLI) getRoot();
         mainCLI.init();
 
-        ConfigClient configClient = configCLI.getConfigClient();
+        PKIClient client = getPKIClient();
+        ConfigClient configClient = configCLI.getConfigClient(client);
         ConfigData configData = configClient.getConfig();
 
         if (output == null) {

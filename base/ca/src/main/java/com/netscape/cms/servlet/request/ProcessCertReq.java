@@ -32,6 +32,8 @@ import java.util.Vector;
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
 import javax.servlet.ServletOutputStream;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
@@ -58,10 +60,8 @@ import com.netscape.ca.CertificateAuthority;
 import com.netscape.certsrv.authority.IAuthority;
 import com.netscape.certsrv.authorization.EAuthzAccessDenied;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
 import com.netscape.certsrv.base.SessionContext;
 import com.netscape.certsrv.common.Constants;
-import com.netscape.certsrv.kra.IKeyRecoveryAuthority;
 import com.netscape.certsrv.logging.AuditEvent;
 import com.netscape.certsrv.logging.AuditFormat;
 import com.netscape.certsrv.logging.ILogger;
@@ -77,6 +77,7 @@ import com.netscape.cms.servlet.common.ECMSGWException;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ArgBlock;
 import com.netscape.cmscore.ldap.CAPublisherProcessor;
+import com.netscape.cmscore.logging.Auditor;
 import com.netscape.cmscore.request.Request;
 import com.netscape.cmscore.request.RequestQueue;
 import com.netscape.cmscore.usrgrp.Group;
@@ -87,9 +88,20 @@ import com.netscape.cmscore.usrgrp.User;
  * Agent operations on Certificate requests. This servlet is used
  * by an Agent to approve, reject, reassign, or change a certificate
  * request.
- *
- * @version $Revision$, $Date$
  */
+@WebServlet(
+        name = "caProcessCertReq",
+        urlPatterns = "/agent/ca/processCertReq",
+        initParams = {
+                @WebInitParam(name="GetClientCert", value="true"),
+                @WebInitParam(name="AuthzMgr",      value="BasicAclAuthz"),
+                @WebInitParam(name="authority",     value="ca"),
+                @WebInitParam(name="interface",     value="agent"),
+                @WebInitParam(name="ID",            value="caProcessCertReq"),
+                @WebInitParam(name="resourceID",    value="param-name"),
+                @WebInitParam(name="AuthMgr",       value="certUserDBAuthMgr")
+        }
+)
 public class ProcessCertReq extends CMSServlet {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(ProcessCertReq.class);
@@ -209,7 +221,7 @@ public class ProcessCertReq extends CMSServlet {
             mQueue = engine.getRequestQueue();
             mPublisherProcessor = engine.getPublisherProcessor();
 
-            mFormPath = "/" + mAuthority.getId() + "/" + TPL_FILE;
+            mFormPath = "/ca/" + TPL_FILE;
 
             mParser = CertReqParser.DETAIL_PARSER;
 
@@ -388,7 +400,7 @@ public class ProcessCertReq extends CMSServlet {
      * @exception EBaseException an error has occurred
      */
     private void processX509(CMSRequest cmsReq,
-            CMSTemplateParams argSet, IArgBlock header,
+            CMSTemplateParams argSet, ArgBlock header,
             BigInteger seqNum, HttpServletRequest req,
             HttpServletResponse resp,
             String toDo, String signatureAlgorithm,
@@ -398,6 +410,8 @@ public class ProcessCertReq extends CMSServlet {
             throws EBaseException {
 
         CAEngine engine = CAEngine.getInstance();
+
+        Auditor auditor = engine.getAuditor();
         String auditMessage = null;
         String auditSubjectID = auditSubjectID();
         String auditRequesterID = ILogger.UNIDENTIFIED;
@@ -425,8 +439,7 @@ public class ProcessCertReq extends CMSServlet {
                 }
             }
 
-            if (mAuthority != null)
-                header.addStringValue("authorityid", mAuthority.getId());
+            header.addStringValue("authorityid", "ca");
 
             if (toDo != null) {
                 // for audit log
@@ -456,11 +469,11 @@ public class ProcessCertReq extends CMSServlet {
                                     auditServiceID,
                                     auditCertificateSubjectName);
 
-                        audit(auditMessage);
+                        auditor.log(auditMessage);
                     } else if (toDo.equals(SIGNED_AUDIT_ACCEPTANCE)) {
                         // (manual "agent" cert request processed - "accepted")
 
-                        audit(CertRequestProcessedEvent.createFailureEvent(
+                        auditor.log(CertRequestProcessedEvent.createFailureEvent(
                                     auditSubjectID,
                                     auditRequesterID,
                                     auditInfoName,
@@ -468,7 +481,7 @@ public class ProcessCertReq extends CMSServlet {
 
                     } else if (toDo.equals(SIGNED_AUDIT_CANCELLATION)) {
                         // (manual "agent" cert request processed - "cancelled")
-                        audit(CertRequestProcessedEvent.createFailureEvent(
+                        auditor.log(CertRequestProcessedEvent.createFailureEvent(
                                     auditSubjectID,
                                     auditRequesterID,
                                     auditInfoName,
@@ -476,7 +489,7 @@ public class ProcessCertReq extends CMSServlet {
 
                     } else if (toDo.equals(SIGNED_AUDIT_REJECTION)) {
                         // (manual "agent" cert request processed - "rejected")
-                        audit(CertRequestProcessedEvent.createFailureEvent(
+                        auditor.log(CertRequestProcessedEvent.createFailureEvent(
                                     auditSubjectID,
                                     auditRequesterID,
                                     auditInfoName,
@@ -541,34 +554,30 @@ public class ProcessCertReq extends CMSServlet {
 
                             // only override these values if agent specified them
                             if (notValidBefore > 0) {
-                                Date notBefore = (Date) certValidity.get(
-                                        CertificateValidity.NOT_BEFORE);
+                                Date notBefore = (Date) certValidity.get(CertificateValidity.NOT_BEFORE);
 
-                                if (notBefore.getTime() == 0 ||
-                                        notBefore.getTime() != notValidBefore) {
+                                if (notBefore.getTime() == 0 || notBefore.getTime() != notValidBefore) {
                                     Date validFrom = new Date(notValidBefore);
-
                                     notBefore = (notValidBefore == 0) ? currentTime : validFrom;
-                                    certValidity.set(CertificateValidity.NOT_BEFORE,
-                                            notBefore);
+                                    certValidity.set(CertificateValidity.NOT_BEFORE, notBefore);
                                     validityChanged = true;
                                 }
                             }
                             if (notValidAfter > 0) {
                                 Date validTo = new Date(notValidAfter);
-                                Date notAfter = (Date)
-                                        certValidity.get(CertificateValidity.NOT_AFTER);
+                                Date notAfter = (Date) certValidity.get(CertificateValidity.NOT_AFTER);
 
-                                if (notAfter.getTime() == 0 ||
-                                        notAfter.getTime() != notValidAfter) {
+                                if (notAfter.getTime() == 0 || notAfter.getTime() != notValidAfter) {
                                     notAfter = currentTime;
                                     notAfter = (notValidAfter == 0) ? currentTime : validTo;
-                                    certValidity.set(CertificateValidity.NOT_AFTER,
-                                            notAfter);
+                                    certValidity.set(CertificateValidity.NOT_AFTER, notAfter);
                                     validityChanged = true;
                                 }
                             }
                             if (validityChanged) {
+
+                                logger.info("ProcessCertReq: - not before: " + certValidity.get(CertificateValidity.NOT_BEFORE));
+                                logger.info("ProcessCertReq: - not after: " + certValidity.get(CertificateValidity.NOT_AFTER));
                                 // this set() trigger this rebuild of internal
                                 // raw der encoding cache of X509CertInfo.
                                 // Otherwise, the above change wont have effect.
@@ -896,7 +905,7 @@ public class ProcessCertReq extends CMSServlet {
                                 // store a message in the signed audit log file
                                 // (one for each manual "agent"
                                 //  cert request processed - "accepted")
-                                audit(CertRequestProcessedEvent.createSuccessEvent(
+                                auditor.log(CertRequestProcessedEvent.createSuccessEvent(
                                             auditSubjectID,
                                             auditRequesterID,
                                             auditInfoName,
@@ -930,7 +939,7 @@ public class ProcessCertReq extends CMSServlet {
                             // store a message in the signed audit log file
                             // (manual "agent" cert request processed
                             //  - "accepted")
-                            audit(CertRequestProcessedEvent.createFailureEvent(
+                            auditor.log(CertRequestProcessedEvent.createFailureEvent(
                                         auditSubjectID,
                                         auditRequesterID,
                                         auditInfoName,
@@ -1042,7 +1051,7 @@ public class ProcessCertReq extends CMSServlet {
 
                     // store a message in the signed audit log file
                     // (manual "agent" cert request processed - "rejected")
-                    audit(CertRequestProcessedEvent.createFailureEvent(
+                    auditor.log(CertRequestProcessedEvent.createFailureEvent(
                                 auditSubjectID,
                                 auditRequesterID,
                                 auditInfoName,
@@ -1091,7 +1100,7 @@ public class ProcessCertReq extends CMSServlet {
 
                     // store a message in the signed audit log file
                     // (manual "agent" cert request processed - "cancelled")
-                    audit(CertRequestProcessedEvent.createFailureEvent(
+                    auditor.log(CertRequestProcessedEvent.createFailureEvent(
                                 auditSubjectID,
                                 auditRequesterID,
                                 auditInfoName,
@@ -1153,13 +1162,11 @@ public class ProcessCertReq extends CMSServlet {
                                 auditServiceID,
                                 auditCertificateSubjectName);
 
-                    audit(auditMessage);
+                    auditor.log(auditMessage);
                 }
             }
 
             // add authority names to know what privileges can be requested.
-            if (engine.getSubsystem(IKeyRecoveryAuthority.ID) != null)
-                header.addStringValue("localkra", "yes");
             if (engine.getSubsystem(CertificateAuthority.ID) != null)
                 header.addStringValue("localca", "yes");
 
@@ -1184,10 +1191,10 @@ public class ProcessCertReq extends CMSServlet {
                                 auditServiceID,
                                 auditCertificateSubjectName);
 
-                    audit(auditMessage);
+                    auditor.log(auditMessage);
                 } else if (toDo.equals(SIGNED_AUDIT_ACCEPTANCE)) {
                     // (manual "agent" cert request processed - "accepted")
-                    audit(CertRequestProcessedEvent.createFailureEvent(
+                    auditor.log(CertRequestProcessedEvent.createFailureEvent(
                                 auditSubjectID,
                                 auditRequesterID,
                                 auditInfoName,
@@ -1195,7 +1202,7 @@ public class ProcessCertReq extends CMSServlet {
 
                 } else if (toDo.equals(SIGNED_AUDIT_CANCELLATION)) {
                     // (manual "agent" cert request processed - "cancelled")
-                    audit(CertRequestProcessedEvent.createFailureEvent(
+                    auditor.log(CertRequestProcessedEvent.createFailureEvent(
                                 auditSubjectID,
                                 auditRequesterID,
                                 auditInfoName,
@@ -1203,7 +1210,7 @@ public class ProcessCertReq extends CMSServlet {
 
                 } else if (toDo.equals(SIGNED_AUDIT_REJECTION)) {
                     // (manual "agent" cert request processed - "rejected")
-                    audit(CertRequestProcessedEvent.createFailureEvent(
+                    auditor.log(CertRequestProcessedEvent.createFailureEvent(
                                 auditSubjectID,
                                 auditRequesterID,
                                 auditInfoName,
@@ -1228,10 +1235,10 @@ public class ProcessCertReq extends CMSServlet {
                                 auditServiceID,
                                 auditCertificateSubjectName);
 
-                    audit(auditMessage);
+                    auditor.log(auditMessage);
                 } else if (toDo.equals(SIGNED_AUDIT_ACCEPTANCE)) {
                     // (manual "agent" cert request processed - "accepted")
-                    audit(CertRequestProcessedEvent.createFailureEvent(
+                    auditor.log(CertRequestProcessedEvent.createFailureEvent(
                                 auditSubjectID,
                                 auditRequesterID,
                                 auditInfoName,
@@ -1239,7 +1246,7 @@ public class ProcessCertReq extends CMSServlet {
 
                 } else if (toDo.equals(SIGNED_AUDIT_CANCELLATION)) {
                     // (manual "agent" cert request processed - "cancelled")
-                    audit(CertRequestProcessedEvent.createFailureEvent(
+                    auditor.log(CertRequestProcessedEvent.createFailureEvent(
                                 auditSubjectID,
                                 auditRequesterID,
                                 auditInfoName,
@@ -1247,7 +1254,7 @@ public class ProcessCertReq extends CMSServlet {
 
                 } else if (toDo.equals(SIGNED_AUDIT_REJECTION)) {
                     // (manual "agent" cert request processed - "rejected")
-                    audit(CertRequestProcessedEvent.createFailureEvent(
+                    auditor.log(CertRequestProcessedEvent.createFailureEvent(
                                 auditSubjectID,
                                 auditRequesterID,
                                 auditInfoName,
@@ -1272,10 +1279,10 @@ public class ProcessCertReq extends CMSServlet {
                                 auditServiceID,
                                 auditCertificateSubjectName);
 
-                    audit(auditMessage);
+                    auditor.log(auditMessage);
                 } else if (toDo.equals(SIGNED_AUDIT_ACCEPTANCE)) {
                     // (manual "agent" cert request processed - "accepted")
-                    audit(CertRequestProcessedEvent.createFailureEvent(
+                    auditor.log(CertRequestProcessedEvent.createFailureEvent(
                                 auditSubjectID,
                                 auditRequesterID,
                                 auditInfoName,
@@ -1283,7 +1290,7 @@ public class ProcessCertReq extends CMSServlet {
 
                 } else if (toDo.equals(SIGNED_AUDIT_CANCELLATION)) {
                     // (manual "agent" cert request processed - "cancelled")
-                    audit(CertRequestProcessedEvent.createFailureEvent(
+                    auditor.log(CertRequestProcessedEvent.createFailureEvent(
                                 auditSubjectID,
                                 auditRequesterID,
                                 auditInfoName,
@@ -1291,7 +1298,7 @@ public class ProcessCertReq extends CMSServlet {
 
                 } else if (toDo.equals(SIGNED_AUDIT_REJECTION)) {
                     // (manual "agent" cert request processed - "rejected")
-                    audit(CertRequestProcessedEvent.createFailureEvent(
+                    auditor.log(CertRequestProcessedEvent.createFailureEvent(
                                 auditSubjectID,
                                 auditRequesterID,
                                 auditInfoName,
@@ -1316,10 +1323,10 @@ public class ProcessCertReq extends CMSServlet {
                                 auditServiceID,
                                 auditCertificateSubjectName);
 
-                    audit(auditMessage);
+                    auditor.log(auditMessage);
                 } else if (toDo.equals(SIGNED_AUDIT_ACCEPTANCE)) {
                     // (manual "agent" cert request processed - "accepted")
-                    audit(CertRequestProcessedEvent.createFailureEvent(
+                    auditor.log(CertRequestProcessedEvent.createFailureEvent(
                                 auditSubjectID,
                                 auditRequesterID,
                                 auditInfoName,
@@ -1327,7 +1334,7 @@ public class ProcessCertReq extends CMSServlet {
 
                 } else if (toDo.equals(SIGNED_AUDIT_CANCELLATION)) {
                     // (manual "agent" cert request processed - "cancelled")
-                    audit(CertRequestProcessedEvent.createFailureEvent(
+                    auditor.log(CertRequestProcessedEvent.createFailureEvent(
                                 auditSubjectID,
                                 auditRequesterID,
                                 auditInfoName,
@@ -1335,7 +1342,7 @@ public class ProcessCertReq extends CMSServlet {
 
                 } else if (toDo.equals(SIGNED_AUDIT_REJECTION)) {
                     // (manual "agent" cert request processed - "rejected")
-                    audit(CertRequestProcessedEvent.createFailureEvent(
+                    auditor.log(CertRequestProcessedEvent.createFailureEvent(
                                 auditSubjectID,
                                 auditRequesterID,
                                 auditInfoName,
@@ -1478,10 +1485,10 @@ public class ProcessCertReq extends CMSServlet {
     public static final String GRANT_PRIVILEGE = "grantPrivilege";
 
     protected int grant_privileges(
-            CMSRequest cmsReq, Request req, X509Certificate[] certs, IArgBlock header)
+            CMSRequest cmsReq, Request req, X509Certificate[] certs, ArgBlock header)
             throws EBaseException {
         // get privileges to grant
-        IArgBlock httpParams = cmsReq.getHttpParams();
+        ArgBlock httpParams = cmsReq.getHttpParams();
 
         boolean grantTrustedMgr =
                 httpParams.getValueAsBoolean(GRANT_TRUSTEDMGR_PRIVILEGE, false);
@@ -1492,37 +1499,35 @@ public class ProcessCertReq extends CMSServlet {
         boolean grantDRMAgent =
                 httpParams.getValueAsBoolean(GRANT_DRMAGENT_PRIVILEGE, false);
 
-        if (!grantTrustedMgr &&
-                !grantCMAgent && !grantRMAgent && !grantDRMAgent) {
+        if (!grantTrustedMgr && !grantCMAgent && !grantRMAgent && !grantDRMAgent) {
             return 0;
-        } else {
-            AuthToken authToken = getAuthToken(req);
-            AuthzToken authzToken = null;
-            String resourceName = "certServer." + mAuthority.getId() + ".group";
+        }
+        AuthToken authToken = getAuthToken(req);
+        AuthzToken authzToken = null;
+        String resourceName = "certServer.ca.group";
 
-            try {
-                authzToken = authorize(mAclMethod, authToken,
-                            resourceName, "add");
-            } catch (Exception e) {
-                // do nothing for now
-            }
+        try {
+            authzToken = authorize(mAclMethod, authToken,
+                        resourceName, "add");
+        } catch (Exception e) {
+            // do nothing for now
+        }
 
-            if (authzToken == null) {
-                String[] obj = new String[1];
+        if (authzToken == null) {
+            String[] obj = new String[1];
 
-                if (grantTrustedMgr)
-                    obj[0] = TRUSTED_RA_GROUP;
-                else if (grantRMAgent)
-                    obj[0] = RA_AGENT_GROUP;
-                else if (grantCMAgent)
-                    obj[0] = CA_AGENT_GROUP;
-                else if (grantDRMAgent)
-                    obj[0] = KRA_AGENT_GROUP;
-                else
-                    obj[0] = "unknown group";
+            if (grantTrustedMgr)
+                obj[0] = TRUSTED_RA_GROUP;
+            else if (grantRMAgent)
+                obj[0] = RA_AGENT_GROUP;
+            else if (grantCMAgent)
+                obj[0] = CA_AGENT_GROUP;
+            else if (grantDRMAgent)
+                obj[0] = KRA_AGENT_GROUP;
+            else
+                obj[0] = "unknown group";
 
-                throw new ECMSGWException(CMS.getUserMessage("CMS_GW_UNAUTHORIZED_CREATE_GROUP", obj[0]));
-            }
+            throw new ECMSGWException(CMS.getUserMessage("CMS_GW_UNAUTHORIZED_CREATE_GROUP", obj[0]));
         }
 
         String uid = httpParams.getValueAsString(GRANT_UID, null);
@@ -1629,8 +1634,7 @@ public class ProcessCertReq extends CMSServlet {
 
             if (group1 == null)
                 throw new ECMSGWException(CMS.getUserMessage("CMS_GW_ADDING_MEMBER", uid, groupname), e);
-            else
-                throw new ECMSGWException(CMS.getUserMessage("CMS_GW_ADDING_MEMBER_1", uid, groupname, groupname1), e);
+            throw new ECMSGWException(CMS.getUserMessage("CMS_GW_ADDING_MEMBER_1", uid, groupname, groupname1), e);
         }
         return 1;
     }
@@ -1688,7 +1692,7 @@ class RAReqCompletedFiller extends ImportCertsTemplateFiller {
                 super.getTemplateParams(cmsReq, authority, locale, e);
 
         if (grantError != null) {
-            IArgBlock header = params.getHeader();
+            ArgBlock header = params.getHeader();
 
             if (grantError instanceof String) {
                 header.addStringValue(
@@ -1699,7 +1703,7 @@ class RAReqCompletedFiller extends ImportCertsTemplateFiller {
                 header.addStringValue(
                         ProcessCertReq.GRANT_ERROR, ex.toString(locale));
             }
-            IArgBlock httpParams = cmsReq.getHttpParams();
+            ArgBlock httpParams = cmsReq.getHttpParams();
             String uid = httpParams.getValueAsString(
                     ProcessCertReq.GRANT_UID, null);
 

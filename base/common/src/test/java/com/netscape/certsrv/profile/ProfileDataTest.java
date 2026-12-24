@@ -1,19 +1,23 @@
 package com.netscape.certsrv.profile;
 
-import static org.junit.Assert.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Vector;
 
-import org.junit.BeforeClass;
-import org.junit.Test;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.netscape.certsrv.property.Descriptor;
 import com.netscape.certsrv.property.IDescriptor;
 import com.netscape.certsrv.util.JSONSerializer;
 
 public class ProfileDataTest {
+
+    public static Logger logger = LoggerFactory.getLogger(ProfileDataTest.class);
 
     private static ProfileData before = new ProfileData();
     private static List<ProfileInput> inputs = new ArrayList<>();
@@ -38,7 +42,7 @@ public class ProfileDataTest {
     private static List<PolicyConstraintValue> constraints = new ArrayList<>();
     private static Vector<ProfilePolicy> policySet = new Vector<>();
 
-    @BeforeClass
+    @BeforeAll
     public static void setUpBefore() {
         before.setClassId("com.netscape.cms.profile.common.CAEnrollProfile");
         before.setDescription("This certificate profile is for enrolling user certificates.");
@@ -129,10 +133,10 @@ public class ProfileDataTest {
     public void testXML() throws Exception {
         // Act
         String xml = before.toXML();
-        System.out.println("XML (before): " + xml);
+        logger.debug("XML (before): " + xml);
 
         ProfileData afterXML = ProfileData.fromXML(xml);
-        System.out.println("XML (after): " + afterXML.toXML());
+        logger.debug("XML (after): " + afterXML.toXML());
 
         // Assert
         assertEquals(before, afterXML);
@@ -142,10 +146,10 @@ public class ProfileDataTest {
     public void testJSON() throws Exception {
         // Act
         String json = before.toJSON();
-        System.out.println("JSON (before): " + json);
+        logger.debug("JSON (before): " + json);
 
         ProfileData afterJSON = JSONSerializer.fromJSON(json, ProfileData.class);
-        System.out.println("JSON (after): " + afterJSON.toJSON());
+        logger.debug("JSON (after): " + afterJSON.toJSON());
 
         // Assert
         assertEquals(before, afterJSON);

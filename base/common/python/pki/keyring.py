@@ -23,7 +23,10 @@
 """
 Module that provides interface to access Kernel Keyring
 """
+import logging
 import subprocess
+
+logger = logging.getLogger(__name__)
 
 
 class Keyring:
@@ -33,9 +36,10 @@ class Keyring:
     type `user`
     """
 
-    def __init__(self, keyring='@u', key_type='user'):
+    def __init__(self, keyring='@u', key_type='user', owner=None):
         self.keyring = keyring
         self.key_type = key_type
+        self.user = owner
 
     def put_password(self, key_name, password):
         """
@@ -48,8 +52,18 @@ class Keyring:
         :return: Key ID, Error (if any)
         :rtype: (bytearray, bytearray)
         """
+        cmd = []
+        if self.user:
+            cmd = ['runuser', '-u', self.user, '--']
 
-        cmd = ['keyctl', 'padd', self.key_type, key_name, self.keyring]
+        cmd = cmd + [
+            'keyctl',
+            'padd',
+            self.key_type,
+            key_name,
+            self.keyring
+        ]
+        logger.debug('Command: %s', ' '.join(cmd))
 
         p = subprocess.Popen(cmd,
                              stdin=subprocess.PIPE,
@@ -68,9 +82,24 @@ class Keyring:
         :rtype: int
         """
 
-        cmd = ['keyctl', 'search', self.keyring, self.key_type, key_name]
+        cmd = []
+        if self.user:
+            cmd = ['runuser', '-u', self.user, '--']
 
-        return subprocess.check_output(cmd).decode('utf-8').strip()
+        cmd = cmd + [
+            'keyctl',
+            'search',
+            self.keyring,
+            self.key_type,
+            key_name
+        ]
+        logger.debug('Command: %s', ' '.join(cmd))
+
+        result = subprocess.run(cmd, stdout=subprocess.PIPE, check=False)
+
+        if result.returncode == 0:
+            return result.stdout.decode().strip()
+        return None
 
     def get_password(self, key_name, output_format='raw'):
         """
@@ -93,7 +122,19 @@ class Keyring:
 
         key_id = self.get_key_id(key_name)
 
-        cmd = ['keyctl', mode, key_id]
+        if not key_id:
+            raise ValueError("No id for key %s in keyring" % key_name)
+
+        cmd = []
+        if self.user:
+            cmd = ['runuser', '-u', self.user, '--']
+
+        cmd = cmd + [
+            'keyctl',
+            mode,
+            key_id
+        ]
+        logger.debug('Command: %s', ' '.join(cmd))
 
         return subprocess.check_output(cmd).decode('utf-8')
 
@@ -104,5 +145,16 @@ class Keyring:
         :return: Return code
         :rtype: int
         """
-        cmd = ['keyctl', 'clear', self.keyring]
+
+        cmd = []
+        if self.user:
+            cmd = ['runuser', '-u', self.user, '--']
+
+        cmd = cmd + [
+            'keyctl',
+            'clear',
+            self.keyring
+        ]
+        logger.debug('Command: %s', ' '.join(cmd))
+
         return subprocess.check_call(cmd)

@@ -38,9 +38,9 @@ import com.netscape.certsrv.profile.EProfileException;
 import com.netscape.certsrv.property.Descriptor;
 import com.netscape.certsrv.property.EPropertyException;
 import com.netscape.certsrv.property.IDescriptor;
+import com.netscape.cms.profile.common.PolicyDefaultConfig;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.apps.ServerXml;
-import com.netscape.cmscore.base.ConfigStore;
+import com.netscape.cmscore.apps.ServerConfig;
 import com.netscape.cmscore.request.Request;
 
 /**
@@ -95,7 +95,7 @@ public class AuthInfoAccessExtDefault extends EnrollExtDefault {
     }
 
     @Override
-    public void init(CAEngineConfig engineConfig, ConfigStore config) throws EProfileException {
+    public void init(CAEngineConfig engineConfig, PolicyDefaultConfig config) throws EProfileException {
         super.init(engineConfig, config);
         refreshConfigAndValueNames();
     }
@@ -450,11 +450,11 @@ public class AuthInfoAccessExtDefault extends EnrollExtDefault {
         }
 
         // otherwise, get the port from server.xml
-        String instanceRoot = engineConfig.getInstanceDir();
-        String path = instanceRoot + File.separator + "conf" + File.separator + "server.xml";
+        String instanceDir = CMS.getInstanceDir();
+        String path = instanceDir + File.separator + "conf" + File.separator + "server.xml";
 
-        ServerXml serverXml = ServerXml.load(path);
-        port = serverXml.getUnsecurePort();
+        ServerConfig serverConfig = ServerConfig.load(path);
+        port = serverConfig.getUnsecurePort();
         logger.debug("AuthInfoAccessExtDefault: server.xml port: " + port);
 
         return port;
@@ -504,7 +504,7 @@ public class AuthInfoAccessExtDefault extends EnrollExtDefault {
                     String s = locationType + ":" + location;
                     GeneralNameInterface gn = parseGeneralName(s);
                     if (gn != null) {
-                        logger.info("AuthInfoAccessExtDefault: Adding " + s);
+                        logger.debug("AuthInfoAccessExtDefault: Adding " + s);
                         ext.addAccessDescription(new ObjectIdentifier(method),
                                 new GeneralName(gn));
                     }

@@ -17,9 +17,18 @@
 //--- END COPYRIGHT BLOCK ---
 package com.netscape.certsrv.logging;
 
-import javax.ws.rs.core.Response;
-import javax.ws.rs.core.StreamingOutput;
+import java.io.InputStream;
+import java.util.HashMap;
+import java.util.Map;
 
+import org.apache.http.HttpEntity;
+import org.apache.http.HttpHeaders;
+import org.apache.http.client.methods.CloseableHttpResponse;
+import org.apache.http.client.methods.HttpGet;
+import org.apache.http.client.utils.URIBuilder;
+
+import com.netscape.certsrv.base.ClientConnectionException;
+import com.netscape.certsrv.base.MimeType;
 import com.netscape.certsrv.client.Client;
 import com.netscape.certsrv.client.PKIClient;
 
@@ -28,39 +37,40 @@ import com.netscape.certsrv.client.PKIClient;
  */
 public class AuditClient extends Client {
 
-    public AuditResource resource;
-
     public AuditClient(PKIClient client, String subsystem) throws Exception {
         super(client, subsystem, "audit");
-        init();
-    }
-
-    public void init() throws Exception {
-        resource = createProxy(AuditResource.class);
     }
 
     public AuditConfig getAuditConfig() throws Exception {
-        Response response = resource.getAuditConfig();
-        return client.getEntity(response, AuditConfig.class);
+        return get(AuditConfig.class);
     }
 
     public AuditConfig updateAuditConfig(AuditConfig auditConfig) throws Exception {
-        Response response = resource.updateAuditConfig(auditConfig);
-        return client.getEntity(response, AuditConfig.class);
+        HttpEntity entity = client.entity(auditConfig);
+        return patch(null, null, entity, AuditConfig.class);
     }
 
     public AuditConfig changeAuditStatus(String action) throws Exception {
-        Response response = resource.changeAuditStatus(action);
-        return client.getEntity(response, AuditConfig.class);
+        Map<String, Object> params = new HashMap<>();
+        params.put("action", action);
+        return post(null, params, null, AuditConfig.class);
     }
 
     public AuditFileCollection findAuditFiles() throws Exception {
-        Response response = resource.findAuditFiles();
-        return client.getEntity(response, AuditFileCollection.class);
+        return get("files", AuditFileCollection.class);
     }
 
-    public StreamingOutput getAuditFile(String filename) throws Exception {
-        Response response = resource.getAuditFile(filename);
-        return client.getEntity(response, StreamingOutput.class);
+    public InputStream getAuditFile(String filename) throws Exception {
+        URIBuilder target = target("files/" + filename, null);
+        HttpGet httpGET = new HttpGet(target.build());
+        httpGET.addHeader(HttpHeaders.ACCEPT, MimeType.APPLICATION_OCTET_STREAM);
+        CloseableHttpResponse httpResp = null;
+        try {
+            httpResp = client.getConnection().getHttpClient().execute(httpGET);
+        } catch (Exception ex) {
+            throw new ClientConnectionException(ex);
+        }
+        HttpEntity entity = httpResp.getEntity();
+        return entity.getContent();
     }
 }

@@ -28,7 +28,7 @@ import org.mozilla.jss.netscape.security.x509.DirStrConverter;
 import org.mozilla.jss.netscape.security.x509.X500NameAttrMap;
 
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.ISubsystem;
+import com.netscape.certsrv.base.Subsystem;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ConfigStore;
 
@@ -43,7 +43,7 @@ import com.netscape.cmscore.base.ConfigStore;
  * @author lhsiao
  * @version $Revision$
  */
-public class X500NameSubsystem implements ISubsystem {
+public class X500NameSubsystem extends Subsystem {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(X500NameSubsystem.class);
 
@@ -57,9 +57,6 @@ public class X500NameSubsystem implements ISubsystem {
     private static final String PROP_OID = "oid";
     private static final String PROP_CLASS = "class";
 
-    private X500NameSubsystem() {
-    }
-
     /**
      * Retrieves subsystem identifier.
      */
@@ -71,14 +68,6 @@ public class X500NameSubsystem implements ISubsystem {
     @Override
     public void setId(String id) throws EBaseException {
         mId = id;
-    }
-
-    // singleton enforcement
-
-    private static X500NameSubsystem mInstance = new X500NameSubsystem();
-
-    public static X500NameSubsystem getInstance() {
-        return mInstance;
     }
 
     /**
@@ -128,11 +117,13 @@ public class X500NameSubsystem implements ISubsystem {
      * </pre>
      *
      * </ul>
-     * <P>
-     * @param config configuration store
+     *
+     * @param config Subsystem configuration
+     * @exception Exception Unable to initialize subsystem
      */
     @Override
-    public synchronized void init(ConfigStore config) throws EBaseException {
+    public synchronized void init(ConfigStore config) throws Exception {
+
         logger.trace(ID + " started");
         mConfig = config;
 
@@ -151,7 +142,7 @@ public class X500NameSubsystem implements ISubsystem {
             throws EBaseException {
         X500NameAttrMap globalMap = X500NameAttrMap.getDefault();
         ConfigStore attrSubStore = mConfig.getSubStore(PROP_ATTR, ConfigStore.class);
-        Enumeration<String> attrNames = attrSubStore.getSubStoreNames();
+        Enumeration<String> attrNames = attrSubStore.getSubStoreNames().elements();
 
         while (attrNames.hasMoreElements()) {
             String name = attrNames.nextElement();

@@ -51,6 +51,7 @@ class PKIInstance(pki.server.PKIServer):
 
     REGISTRY_FILE = pki.server.PKIServer.SHARE_DIR + '/setup/pkidaemon_registry'
     UNIT_FILE = pki.server.LIB_SYSTEMD_DIR + '/system/pki-tomcatd@.service'
+    TARGET_FILE = pki.server.LIB_SYSTEMD_DIR + '/system/pki-tomcatd.target'
     TARGET_WANTS = pki.server.ETC_SYSTEMD_DIR + '/system/pki-tomcatd.target.wants'
 
     def __init__(self,
@@ -65,6 +66,14 @@ class PKIInstance(pki.server.PKIServer):
         self.version = version
 
         self.external_certs = []
+
+        # The standard conf dir at /var/lib/pki/<instance>/conf
+        # will be a link to the actual folder at /etc/pki/<instance>.
+        self._conf_dir = os.path.join(pki.server.PKIServer.CONFIG_DIR, self.name)
+
+        # The standard conf dir at /var/lib/pki/<instance>/logs
+        # will be a link to the actual folder at /var/log/pki/<instance>.
+        self._logs_dir = os.path.join(pki.server.PKIServer.LOG_DIR, self.name)
 
         self.default_root_doc_base = os.path.join(
             pki.SHARE_DIR,
@@ -139,18 +148,6 @@ class PKIInstance(pki.server.PKIServer):
         return os.path.join(pki.server.PKIServer.BASE_DIR, self.name)
 
     @property
-    def conf_dir(self):
-        return os.path.join(pki.server.PKIServer.CONFIG_DIR, self.name)
-
-    @property
-    def logging_properties(self):
-        return os.path.join(self.base_dir, 'conf', 'logging.properties')
-
-    @property
-    def log_dir(self):
-        return os.path.join(pki.server.PKIServer.LOG_DIR, self.name)
-
-    @property
     def service_conf(self):
         return os.path.join(pki.server.SYSCONFIG_DIR, self.name)
 
@@ -188,9 +185,16 @@ class PKIInstance(pki.server.PKIServer):
             with_jdb=False,
             with_gdb=False,
             with_valgrind=False,
-            agentpath=None):
+            agentpath=None,
+            skip_upgrade=False,
+            skip_migration=False):
 
         if command == 'start':
+
+            if self.type == 'pki-tomcatd':
+                instance_id = self.name
+            else:
+                instance_id = '%s@%s' % (self.type, self.name)
 
             prefix = []
 
@@ -201,22 +205,40 @@ class PKIInstance(pki.server.PKIServer):
 
                 # switch to systemd user if different from current user
                 if current_user != self.user:
-                    prefix.extend(['/usr/sbin/runuser', '-u', self.user, '--'])
+                    prefix.extend(['runuser', '-u', self.user, '--'])
 
-            cmd = prefix + ['/usr/sbin/pki-server', 'upgrade']
+            if not skip_upgrade:
+                # run pki-server upgrade <instance>
+                cmd = prefix + ['/usr/sbin/pki-server', 'upgrade']
 
-            if logger.isEnabledFor(logging.DEBUG):
-                cmd.append('--debug')
+                if logger.isEnabledFor(logging.DEBUG):
+                    cmd.append('--debug')
 
-            elif logger.isEnabledFor(logging.INFO):
-                cmd.append('--verbose')
+                elif logger.isEnabledFor(logging.INFO):
+                    cmd.append('--verbose')
 
-            cmd.append(self.name)
+                cmd.append(instance_id)
 
-            logger.debug('Command: %s', ' '.join(cmd))
-            subprocess.run(cmd, env=self.config, check=True)
+                logger.debug('Command: %s', ' '.join(cmd))
+                subprocess.run(cmd, env=self.config, check=True)
 
-            cmd = prefix + ['/usr/bin/pkidaemon', 'start', self.name]
+            if not skip_migration:
+                # run pki-server migrate <instance>
+                cmd = prefix + ['/usr/sbin/pki-server', 'migrate']
+
+                if logger.isEnabledFor(logging.DEBUG):
+                    cmd.append('--debug')
+
+                elif logger.isEnabledFor(logging.INFO):
+                    cmd.append('--verbose')
+
+                cmd.append(instance_id)
+
+                logger.debug('Command: %s', ' '.join(cmd))
+                subprocess.run(cmd, env=self.config, check=True)
+
+            # run pkidaemon start <instance>
+            cmd = prefix + ['/usr/bin/pkidaemon', 'start', instance_id]
 
             logger.debug('Command: %s', ' '.join(cmd))
             subprocess.run(cmd, env=self.config, check=True)
@@ -233,37 +255,10 @@ class PKIInstance(pki.server.PKIServer):
 
         super().create(force=force)
 
-        logs_link = os.path.join(self.base_dir, 'logs')
-        self.symlink(self.log_dir, logs_link, force=force)
+        self.create_registry()
 
-        self.makedirs(self.registry_dir, force=force)
-
-        # Copy /usr/share/pki/setup/pkidaemon_registry
-        # to /etc/sysconfig/pki/tomcat/<instance>/<instance>
-        self.copyfile(
-            PKIInstance.REGISTRY_FILE,
-            self.registry_file,
-            params={
-                'pki_user': self.user,
-                'pki_group': self.group,
-                'PKI_INSTANCE_NAME': self.name,
-                'PKI_INSTANCE_PATH': self.base_dir
-            })
-
-        self.symlink(PKIInstance.UNIT_FILE, self.unit_file, force=force)
-
-    def create_conf_dir(self, force=False):
-
-        super().create_conf_dir(force=force)
-
-        conf_link = os.path.join(self.base_dir, 'conf')
-        self.symlink(self.conf_dir, conf_link, force=force)
-
-    def create_logging_properties(self, force=False):
-
-        logging_properties = os.path.join(
-            pki.server.PKIServer.SHARE_DIR, 'server', 'conf', 'logging.properties')
-        self.symlink(logging_properties, self.logging_properties, force=force)
+        # Create symlink to enable the instance
+        self.symlink(PKIInstance.UNIT_FILE, self.unit_file, exist_ok=True)
 
     def create_libs(self, force=False):
 
@@ -303,9 +298,9 @@ class PKIInstance(pki.server.PKIServer):
 
         dependencies = project.findall('{%s}dependencies/{%s}dependency' % (xmlns, xmlns))
 
-        self.makedirs(self.lib_dir, force=force)
-        self.makedirs(self.common_dir, force=force)
-        self.makedirs(self.common_lib_dir, force=force)
+        self.makedirs(self.lib_dir, exist_ok=True)
+        self.makedirs(self.common_dir, exist_ok=True)
+        self.makedirs(self.common_lib_dir, exist_ok=True)
 
         for dependency in dependencies:
 
@@ -326,24 +321,54 @@ class PKIInstance(pki.server.PKIServer):
                 dest = os.path.join(self.common_lib_dir, filename)
 
             logger.info('Copying %s to %s', source, dest)
-            self.copy(source, dest, force)
+            self.copy(source, dest, exist_ok=True, force=force)
 
         common_lib_dir = os.path.join(pki.server.PKIServer.SHARE_DIR, 'server', 'common', 'lib')
 
         # install PKI libraries in common/lib
         for filename in [
                 'jss.jar',
-                'jss-symkey.jar',
+                'jss-tomcat.jar',
+                'jss-tomcat-9.0.jar',
                 'ldapjdk.jar',
-                'pki-certsrv.jar',
+                'pki-common.jar',
                 'pki-tomcat.jar',
-                'tomcatjss.jar']:
+                'pki-tomcat-9.0.jar']:
 
             source = os.path.join(common_lib_dir, filename)
             dest = os.path.join(self.common_lib_dir, filename)
 
-            logger.info('Linking %s to %s', dest, source)
-            self.symlink(source, dest, force=force)
+            self.symlink(source, dest, exist_ok=True)
+
+    def create_logging_properties(self, exist_ok=False):
+
+        # Link /var/lib/pki/<instance>/conf/logging.properties
+        # to /usr/share/pki/server/conf/logging.properties.
+
+        logging_properties = os.path.join(
+            pki.server.PKIServer.SHARE_DIR, 'server', 'conf', 'logging.properties')
+        self.symlink(logging_properties, self.logging_properties, exist_ok=exist_ok)
+
+    def create_registry(self):
+
+        # Create instance registry folder at
+        # /etc/sysconfig/pki/tomcat/<instance>
+
+        self.makedirs(self.registry_dir, exist_ok=True)
+
+        # Copy /usr/share/pki/setup/pkidaemon_registry
+        # to /etc/sysconfig/pki/tomcat/<instance>/<instance>
+
+        self.copyfile(
+            PKIInstance.REGISTRY_FILE,
+            self.registry_file,
+            params={
+                'pki_user': self.user,
+                'pki_group': self.group,
+                'pki_instance_name': self.name,
+                'pki_instance_path': self.base_dir
+            },
+            exist_ok=True)
 
     def load(self):
 
@@ -368,28 +393,24 @@ class PKIInstance(pki.server.PKIServer):
                     self.group = m.group(1)
                     logger.debug('- group: %s', self.group)
 
-        self.load_external_certs(self.external_certs_conf)
+        self.load_external_certs()
 
-    def load_external_certs(self, conf_file):
-        for external_cert in PKIInstance.read_external_certs(conf_file):
-            self.external_certs.append(external_cert)
+    def load_external_certs(self):
+        for external_cert in PKIInstance.load_external_certs_conf(self.external_certs_conf):
+            self.add_external_cert(external_cert.nickname, external_cert.token)
 
-    def remove(self, force=False):
+    def remove(self, remove_conf=False, remove_logs=False, force=False):
 
-        logger.info('Removing %s', self.unit_file)
-        pki.util.unlink(self.unit_file, force=force)
+        if os.path.exists(self.unit_file):
+            logger.info('Removing %s', self.unit_file)
+            pki.util.unlink(self.unit_file, force=force)
 
-        logger.info('Removing %s', self.registry_file)
-        pki.util.remove(self.registry_file, force=force)
+        self.remove_registry(force=force)
 
-        logger.info('Removing %s', self.registry_dir)
-        pki.util.rmtree(self.registry_dir, force=force)
-
-        logs_link = os.path.join(self.base_dir, 'logs')
-        logger.info('Removing %s', logs_link)
-        pki.util.unlink(logs_link, force=force)
-
-        super().remove(force=force)
+        super().remove(
+            remove_conf=remove_conf,
+            remove_logs=remove_logs,
+            force=force)
 
     def remove_libs(self, force=False):
 
@@ -402,34 +423,63 @@ class PKIInstance(pki.server.PKIServer):
         else:
             pki.util.rmtree(self.lib_dir, force=force)
 
-    def remove_conf_dir(self, force=False):
+    def remove_registry(self, force=False):
 
-        conf_link = os.path.join(self.base_dir, 'conf')
-        logger.info('Removing %s', conf_link)
-        pki.util.unlink(conf_link, force=force)
+        # Remove /etc/sysconfig/pki/tomcat/<instance>/<instance>
 
-        super().remove_conf_dir(force=force)
+        logger.info('Removing %s', self.registry_file)
+        pki.util.remove(self.registry_file, force=force)
+
+        # Remove instance registry folder at
+        # /etc/sysconfig/pki/tomcat/<instance>
+
+        logger.info('Removing %s', self.registry_dir)
+        pki.util.rmtree(self.registry_dir, force=force)
 
     @staticmethod
-    def read_external_certs(conf_file):
-        external_certs = []
-        # load external certs data
-        if os.path.exists(conf_file) and os.stat(conf_file).st_size > 0:
-            tmp_certs = {}
-            lines = open(conf_file, encoding='utf-8').read().splitlines()
-            for line in lines:
-                m = re.search('(\\d+)\\.(\\w+)=(.*)', line)
-                if not m:
-                    raise pki.PKIException('Error parsing %s' % conf_file)
-                indx = m.group(1)
-                attr = m.group(2)
-                value = m.group(3)
-                if indx not in tmp_certs:
-                    tmp_certs[indx] = pki.server.ExternalCert()
+    def load_external_certs_conf(conf_file):
 
-                setattr(tmp_certs[indx], attr, value)
-            external_certs = tmp_certs.values()
-        return external_certs
+        if not os.path.exists(conf_file):
+            return []
+
+        logger.info('Loading external certs from %s', conf_file)
+        lines = open(conf_file, encoding='utf-8').read().splitlines()
+
+        tmp_certs = {}
+        for line in lines:
+
+            m = re.search('(\\d+)\\.(\\w+)=(.*)', line)
+            if not m:
+                raise pki.PKIException('Error parsing %s' % conf_file)
+
+            indx = m.group(1)
+            attr = m.group(2)
+            value = m.group(3)
+
+            if attr == 'nickname':
+                logger.debug('- %s', value)
+
+            if indx not in tmp_certs:
+                tmp_certs[indx] = pki.server.ExternalCert()
+
+            setattr(tmp_certs[indx], attr, value)
+
+        return tmp_certs.values()
+
+    @staticmethod
+    def store_external_certs_conf(conf_file, external_certs):
+
+        logger.info('Storing external certs into %s', conf_file)
+
+        with open(conf_file, 'w', encoding='utf-8') as f:
+            indx = 0
+            for cert in external_certs:
+
+                logger.debug('- %s', cert.nickname)
+
+                f.write('%s.nickname=%s\n' % (str(indx), cert.nickname))
+                f.write('%s.token=%s\n' % (str(indx), cert.token))
+                indx += 1
 
     def external_cert_exists(self, nickname, token):
         for cert in self.external_certs:
@@ -441,42 +491,50 @@ class PKIInstance(pki.server.PKIServer):
         if self.external_cert_exists(nickname, token):
             return
         self.external_certs.append(pki.server.ExternalCert(nickname, token))
-        self.save_external_cert_data()
 
     def delete_external_cert(self, nickname, token):
         for cert in self.external_certs:
             if cert.nickname == nickname and cert.token == token:
                 self.external_certs.remove(cert)
-        self.save_external_cert_data()
 
-    def save_external_cert_data(self):
-        with open(self.external_certs_conf, 'w', encoding='utf-8') as f:
-            indx = 0
-            for cert in self.external_certs:
-                f.write('%s.nickname=%s\n' % (str(indx), cert.nickname))
-                f.write('%s.token=%s\n' % (str(indx), cert.token))
-                indx += 1
+    def store_external_certs(self):
 
-    def export_external_certs(self, pkcs12_file, pkcs12_password_file,
-                              append=False):
+        if len(self.external_certs) == 0:
+            logger.info('Removing %s', self.external_certs_conf)
+            pki.util.remove(self.external_certs_conf)
+            return
+
+        PKIInstance.store_external_certs_conf(self.external_certs_conf, self.external_certs)
+
+    def export_external_certs(
+            self,
+            pkcs12_file,
+            pkcs12_password_file=None,
+            append=False,
+            pkcs12_password=None):
+
         for cert in self.external_certs:
             nickname = cert.nickname
             token = pki.nssdb.normalize_token(cert.token)
 
-            nssdb_password = self.get_token_password(token)
-
             tmpdir = tempfile.mkdtemp()
+            self.chown(tmpdir)
 
             try:
-                nssdb_password_file = os.path.join(tmpdir, 'password.txt')
-                with open(nssdb_password_file, 'w', encoding='utf-8') as f:
-                    f.write(nssdb_password)
+                if pkcs12_password and not pkcs12_password_file:
+                    pkcs12_password_file = os.path.join(tmpdir, 'password.txt')
+                    with open(pkcs12_password_file, 'w', encoding='utf-8') as f:
+                        f.write(pkcs12_password)
+                    self.chown(pkcs12_password_file)
 
                 # add the certificate, key, and chain
                 cmd = [
+                    'runuser',
+                    '-u', self.user,
+                    '--',
                     'pki',
                     '-d', self.nssdb_dir,
-                    '-C', nssdb_password_file
+                    '-f', self.password_conf
                 ]
 
                 if token:
@@ -538,10 +596,10 @@ class PKIInstance(pki.server.PKIServer):
 
         super().set_sslserver_cert_nickname(nickname, token)
 
-        if pki.nssdb.normalize_token(token):
-            fullname = token + ':' + nickname
-        else:
+        if pki.nssdb.internal_token(token):
             fullname = nickname
+        else:
+            fullname = token + ':' + nickname
 
         # Store SSL server cert nickname into serverCertNick.conf
         # TODO: Remove serverCertNick.conf
@@ -552,7 +610,7 @@ class PKIInstance(pki.server.PKIServer):
         with open(server_cert_nick_conf, 'w', encoding='utf-8') as f:
             f.write(fullname + '\n')
 
-        os.chown(server_cert_nick_conf, self.uid, self.gid)
+        self.chown(server_cert_nick_conf)
         os.chmod(server_cert_nick_conf, pki.server.DEFAULT_FILE_MODE)
 
         logger.info('Updating serverCertNickFile in server.xml')
@@ -610,151 +668,154 @@ class PKIInstance(pki.server.PKIServer):
 
         subsystem = self.get_subsystem(subsystem_name)
 
-        cert = subsystem.get_subsystem_cert(cert_tag)
+        cert_config = subsystem.get_system_cert_config(cert_tag)
         nssdb = self.open_nssdb()
 
         try:
             logger.debug('Removing %s certificate from NSS database from '
                          'subsystem %s in instance %s', cert_tag, subsystem.name, self.name)
             nssdb.remove_cert(
-                nickname=cert['nickname'],
-                token=cert['token'],
+                nickname=cert_config['nickname'],
+                token=cert_config['token'],
                 remove_key=remove_key)
         finally:
             nssdb.close()
 
-    def cert_update_config(self, cert_id, cert):
+    def cert_import(
+            self,
+            cert_id=None,
+            cert_file=None,
+            token=None,
+            nickname=None):
         """
-        Update corresponding subsystem's CS.cfg with the new cert details
-        passed.
-
-        **Note:**
-        *subsystem* param is ignored when `(cert_id == sslserver ||
-        cert_id == subsystem)` since these 2 certs are used by all subsystems
-
-        :param cert_id: Cert ID to update
-        :type cert_id: str
-        :param cert: Cert details to store in CS.cfg
-        :type cert: dict
-        :rtype: None
-        :raises pki.server.PKIServerException
-        """
-        # store cert data and request in CS.cfg
-        if cert_id == 'sslserver' or cert_id == 'subsystem':
-            # Update for all subsystems
-            for subsystem in self.get_subsystems():
-                subsystem.update_system_cert(cert)
-                subsystem.save()
-        else:
-            # Extract subsystem_name from cert_id
-            subsystem_name = cert_id.split('_', 1)[0]
-
-            # Load the corresponding subsystem
-            subsystem = self.get_subsystem(subsystem_name)
-
-            if subsystem:
-                subsystem.update_system_cert(cert)
-                subsystem.save()
-            else:
-                raise pki.server.PKIServerException(
-                    'No subsystem can be loaded for %s in instance %s.' % (cert_id, self.name))
-
-    @property
-    def cert_folder(self):
-        return os.path.join(pki.CONF_DIR, self.name, 'certs')
-
-    def cert_file(self, cert_id):
-        """Compute name of certificate under instance cert folder."""
-        return os.path.join(self.cert_folder, cert_id + '.crt')
-
-    def nssdb_import_cert(self, cert_id, cert_file=None):
-        """
-        Add cert from cert_file to NSS db with appropriate trust flags
+        Import cert from cert_file into NSS db with appropriate trust
 
         :param cert_id: Cert ID
         :type cert_id: str
         :param cert_file: Cert file to be imported into NSS db
         :type cert_file: str
-        :return: New cert data loaded into nssdb
-        :rtype: dict
-
-        :raises pki.server.PKIServerException
+        :param token: Token to store the certificate
+        :type token: str
+        :param nickname: Certificate nickname
+        :type nickname: str
+        :return: None
+        :rtype: None
         """
 
-        subsystem_name, cert_tag = pki.server.PKIServer.split_cert_id(cert_id)
+        if cert_id:
+            if not cert_file:
+                # If cert_file is not provided, load the cert from
+                # /var/lib/pki/<instance>/conf/certs/<cert_id>.crt
+                cert_file = self.cert_file(cert_id)
+            logger.debug('Importing cert %s from %s', cert_id, cert_file)
+        else:
+            if not cert_file:
+                raise pki.server.PKIServerException('Missing certificate ID or file')
+            logger.debug('Importing cert from %s', cert_file)
 
-        if not subsystem_name:
-            subsystem_name = self.get_subsystems()[0].name
+        if not os.path.isfile(cert_file):
+            raise pki.server.PKIServerException('File does not exist: %s' % cert_file)
 
-        subsystem = self.get_subsystem(subsystem_name)
+        if cert_id:
+            subsystem_name, cert_tag = pki.server.PKIServer.split_cert_id(cert_id)
+        else:
+            subsystem_name = None
+            cert_tag = None
+
+        logger.debug('- subsystem: %s', subsystem_name)
+        logger.debug('- cert tag: %s', cert_tag)
+
+        if subsystem_name:
+            # if cert ID contains subsystem name, get that subsystem
+            subsystem = self.get_subsystem(subsystem_name)
+        else:
+            # if cert ID does not contain subsystem name (i.e. sslserver, subsystem),
+            # get the first available subsystem
+            subsystems = self.get_subsystems()
+            if len(subsystems) > 0:
+                subsystem = subsystems[0]
+            else:
+                subsystem = None
+
+        if subsystem and cert_tag:
+            # if the subsystem exists, use the nickname and token
+            # specified in CS.cfg
+            cert_config = subsystem.get_system_cert_config(cert_tag)
+            nickname = cert_config['nickname']
+            token = cert_config['token']
+        else:
+            # if the subsystem does not exist, use the specified
+            # nickname and token
+            if not nickname and cert_id:
+                # if nickname not specified, use the cert ID
+                nickname = cert_id
 
         # audit and CA signing cert require special flags set in NSSDB
         trust_attributes = None
-        if subsystem_name == 'ca' and cert_tag == 'signing':
+        if cert_id == 'ca_signing':
             trust_attributes = 'CT,C,C'
         elif cert_tag == 'audit_signing':
             trust_attributes = ',,P'
 
+        logger.debug('- trust flags: %s', trust_attributes)
+
         nssdb = self.open_nssdb()
 
         try:
-            # If cert_file is not provided, load the cert from /etc/pki/certs/<cert_id>.crt
-            if not cert_file:
-                cert_file = self.cert_file(cert_id)
-
-            if not os.path.isfile(cert_file):
-                raise pki.server.PKIServerException('%s does not exist.' % cert_file)
-
-            cert = subsystem.get_subsystem_cert(cert_tag)
-
-            logger.debug('Checking existing %s certificate in NSS database'
-                         ' for subsystem: %s, instance: %s',
-                         cert_tag, subsystem_name, self.name)
+            logger.debug('Checking existing cert %s', nickname)
 
             if nssdb.get_cert(
-                    nickname=cert['nickname'],
-                    token=cert['token']):
+                    nickname=nickname,
+                    token=token):
                 raise pki.server.PKIServerException(
-                    'Certificate already exists: %s in subsystem %s' % (cert_tag, self.name))
+                    'Certificate already exists: %s' % nickname)
 
-            logger.debug('Importing new %s certificate into NSS database'
-                         ' for subsys %s, instance %s',
-                         cert_tag, subsystem_name, self.name)
+            logger.debug('Importing cert %s', nickname)
 
             nssdb.add_cert(
-                nickname=cert['nickname'],
-                token=cert['token'],
+                nickname=nickname,
+                token=token,
                 cert_file=cert_file,
                 trust_attributes=trust_attributes)
-
-            logger.info('Updating CS.cfg with the new certificate')
-            data = nssdb.get_cert(
-                nickname=cert['nickname'],
-                token=cert['token'],
-                output_format='base64')
-
-            # Store the cert data retrieved from NSS db
-            cert['data'] = data
-
-            return cert
 
         finally:
             nssdb.close()
 
-    def cert_import(self, cert_id, cert_file=None):
-        """
-        Import cert from cert_file into NSS db with appropriate trust flags and update
-        all corresponding subsystem's CS.cfg
+    def cert_request(self, cert_id, subject_dn, token=None, ext_conf=None):
 
-        :param cert_id: Cert ID
-        :type cert_id: str
-        :param cert_file: Cert file to be imported into NSS db
-        :type cert_file: str
-        :return: None
-        :rtype: None
-        """
-        updated_cert = self.nssdb_import_cert(cert_id, cert_file)
-        self.cert_update_config(cert_id, updated_cert)
+        token = pki.nssdb.normalize_token(token)
+        csr_file = self.csr_file(cert_id)
+
+        cmd = [
+            'runuser',
+            '-u', self.user,
+            '--',
+            'pki',
+            '-d', self.nssdb_dir,
+            '-f', self.password_conf
+        ]
+
+        if token:
+            cmd.extend(['--token', token])
+
+        cmd.extend([
+            'nss-cert-request',
+            '--subject', subject_dn,
+            '--csr', csr_file
+        ])
+
+        if ext_conf:
+            cmd.extend(['--ext', ext_conf])
+
+        if logger.isEnabledFor(logging.DEBUG):
+            cmd.append('--debug')
+
+        elif logger.isEnabledFor(logging.INFO):
+            cmd.append('--verbose')
+
+        logger.debug('Command: %s', ' '.join(cmd))
+
+        subprocess.check_call(cmd)
 
     def cert_create(
             self, cert_id=None,
@@ -762,7 +823,10 @@ class PKIInstance(pki.server.PKIServer):
             client_cert=None, client_nssdb=None,
             client_nssdb_pass=None, client_nssdb_pass_file=None,
             serial=None, temp_cert=False, renew=False, output=None,
-            secure_port='8443'):
+            secure_port='8443',
+            token=None,
+            issuer=None,
+            ext_conf=None):
         """
         Create a new cert for the cert_id provided
 
@@ -793,6 +857,12 @@ class PKIInstance(pki.server.PKIServer):
         :type output: str
         :param secure_port: Secure port number in case of renewing a certificate
         :type secure_port: str
+        :param token: Token that stores the signing key
+        :type token: str
+        :param issuer: Issuer certificate nickname
+        :type issuer: str
+        :param ext_conf: Configuration file for certificate extension
+        :type ext_conf: str
         :return: None
         :rtype: None
         :raises pki.server.PKIServerException
@@ -803,6 +873,55 @@ class PKIInstance(pki.server.PKIServer):
         Note that client_nssdb should be specified in either case, as it
         contains the CA Certificate.
         """
+
+        if not temp_cert and not renew:
+            # creating permanent cert
+
+            token = pki.nssdb.normalize_token(token)
+            csr_file = self.csr_file(cert_id)
+            cert_file = self.cert_file(cert_id)
+
+            cmd = [
+                'runuser',
+                '-u', self.user,
+                '--',
+                'pki',
+                '-d', self.nssdb_dir,
+                '-f', self.password_conf
+            ]
+
+            if token:
+                cmd.extend(['--token', token])
+
+            cmd.extend([
+                'nss-cert-issue',
+                '--csr', csr_file,
+                '--cert', cert_file
+            ])
+
+            if issuer:
+                cmd.extend(['--issuer', issuer])
+
+            if ext_conf:
+                cmd.extend(['--ext', ext_conf])
+
+            if logger.isEnabledFor(logging.DEBUG):
+                cmd.append('--debug')
+
+            elif logger.isEnabledFor(logging.INFO):
+                cmd.append('--verbose')
+
+            logger.debug('Command: %s', ' '.join(cmd))
+
+            subprocess.check_call(cmd)
+
+            return
+
+        if not temp_cert:
+            # For permanent certificate, password of either NSS DB OR agent is required.
+            if not client_nssdb_pass and not client_nssdb_pass_file and not password:
+                raise Exception('NSS database or agent password is required.')
+
         nssdb = self.open_nssdb()
         tmpdir = tempfile.mkdtemp()
         subsystem = None  # used for system certs
@@ -819,7 +938,8 @@ class PKIInstance(pki.server.PKIServer):
                 if serial is None:
                     # If admin doesn't provide a serial number, set the serial to
                     # the same serial number available in the nssdb
-                    serial = subsystem.get_subsystem_cert(cert_tag)["serial_number"]
+                    cert_info = subsystem.get_system_cert_info(cert_tag)
+                    serial = cert_info["serial_number"]
 
             else:
                 if serial is None:
@@ -833,18 +953,15 @@ class PKIInstance(pki.server.PKIServer):
                         "'temp_cert' must be used with 'cert_id'")
                 new_cert_file = output
 
-            if not os.path.exists(self.cert_folder):
-                os.makedirs(self.cert_folder)
-
             if temp_cert:
                 assert subsystem is not None  # temp_cert only supported with cert_id
 
-                logger.info('Trying to create a new temp cert for %s.', cert_id)
+                logger.info('Creating temp cert for %s', cert_id)
 
                 # Create Temp Cert and write it to new_cert_file
-                subsystem.temp_cert_create(nssdb, tmpdir, cert_tag, serial, new_cert_file)
+                subsystem.temp_cert_create(nssdb, cert_tag, serial, new_cert_file)
 
-                logger.info('Temp cert for %s is available at %s.', cert_id, new_cert_file)
+                logger.info('Storing temp cert into %s', new_cert_file)
 
             else:
                 # Create permanent certificate
@@ -852,7 +969,7 @@ class PKIInstance(pki.server.PKIServer):
                     # TODO: Support rekey
                     raise pki.server.PKIServerException('Rekey is not supported yet.')
 
-                logger.info('Trying to setup a secure connection to CA subsystem.')
+                logger.debug('Setting up secure connection to CA')
                 if username and password:
                     connection = pki.server.PKIServer.setup_password_authentication(
                         username, password, subsystem_name='ca', secure_port=secure_port,
@@ -870,15 +987,22 @@ class PKIInstance(pki.server.PKIServer):
                         tmpdir=tmpdir,
                         secure_port=secure_port
                     )
-                logger.info('Secure connection with CA is established.')
 
-                logger.info('Placing cert creation request for serial: %s', serial)
                 pki.server.PKIServer.renew_certificate(connection, new_cert_file, serial)
-                logger.info('New cert is available at: %s', new_cert_file)
 
         finally:
             nssdb.close()
             shutil.rmtree(tmpdir)
+
+    def verify_cert(self, cert_data):
+
+        nssdb = self.open_nssdb()
+
+        try:
+            nssdb.verify_cert(cert_data=cert_data)
+
+        finally:
+            nssdb.close()
 
     def configure_ajp_connectors_secret(self):
 
@@ -1016,50 +1140,3 @@ class PKIInstance(pki.server.PKIServer):
             instances.append(instance)
 
         return instances
-
-
-class PKIServerFactory(object):
-
-    @classmethod
-    def create(cls, name):
-        '''
-        This method creates PKIServer object based on the
-        optional service type specified in the service name.
-        The default type is 'pki-tomcatd'.
-
-        :param name: Server name in this format: [<type>@]<name>[.service]
-        '''
-
-        if name.endswith('.service'):
-            name = name[0:-8]
-
-        parts = name.split('@')
-
-        if len(parts) == 1:  # no type
-            instance_type = 'pki-tomcatd'
-            instance_name = name
-
-        else:  # with type
-            instance_type = parts[0]
-            instance_name = parts[1]
-
-        sysconfig_file = os.path.join('/etc/sysconfig', instance_name)
-
-        if os.path.isfile(sysconfig_file):
-
-            with open(sysconfig_file, encoding='utf-8') as f:
-                nuxwdog_status = re.search('^USE_NUXWDOG=\"(.*)\"', f.read(), re.MULTILINE)
-
-                # Check if the regex was matched and then check if nuxwdog is enabled.
-                if nuxwdog_status and nuxwdog_status.group(1) == "true":
-                    instance_type += '-nuxwdog'
-
-        logger.info("Loading instance type: %s", instance_type)
-
-        if instance_type == 'tomcat':
-            return pki.server.PKIServer(instance_name)
-
-        if instance_type.startswith('pki-tomcatd'):
-            return PKIInstance(instance_name, instance_type=instance_type)
-
-        raise Exception('Unsupported instance type: %s' % instance_type)

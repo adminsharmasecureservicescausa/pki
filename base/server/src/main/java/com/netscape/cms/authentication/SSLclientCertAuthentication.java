@@ -27,6 +27,7 @@ import java.util.StringTokenizer;
 import org.dogtagpki.server.authentication.AuthManager;
 import org.dogtagpki.server.authentication.AuthManagerConfig;
 import org.dogtagpki.server.authentication.AuthToken;
+import org.dogtagpki.server.authentication.AuthenticationConfig;
 import org.mozilla.jss.netscape.security.x509.BasicConstraintsExtension;
 import org.mozilla.jss.netscape.security.x509.X509CertImpl;
 
@@ -39,9 +40,7 @@ import com.netscape.certsrv.base.SessionContext;
 import com.netscape.certsrv.profile.EProfileException;
 import com.netscape.certsrv.property.IDescriptor;
 import com.netscape.certsrv.usrgrp.Certificates;
-import com.netscape.cms.profile.ProfileAuthenticator;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.base.ConfigStore;
 import com.netscape.cmscore.request.Request;
 
@@ -52,7 +51,7 @@ import com.netscape.cmscore.request.Request;
  *         <P>
  *
  */
-public class SSLclientCertAuthentication implements ProfileAuthenticator {
+public class SSLclientCertAuthentication extends AuthManager {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(SSLclientCertAuthentication.class);
 
@@ -65,13 +64,6 @@ public class SSLclientCertAuthentication implements ProfileAuthenticator {
     /* required credentials */
     public static final String CRED_CERT = AuthManager.CRED_SSL_CLIENT_CERT;
     protected String[] mRequiredCreds = { CRED_CERT };
-
-    /* config parameters to pass to console (none) */
-    protected static String[] mConfigParams = null;
-
-    private String mName = null;
-    private String mImplName = null;
-    private AuthManagerConfig mConfig;
 
     public SSLclientCertAuthentication() {
     }
@@ -86,27 +78,14 @@ public class SSLclientCertAuthentication implements ProfileAuthenticator {
      * @param config The configuration store for this authentication manager.
      */
     @Override
-    public void init(String name, String implName, AuthManagerConfig config)
+    public void init(
+            AuthenticationConfig authenticationConfig,
+            String name, String implName, AuthManagerConfig config)
             throws EBaseException {
+        this.authenticationConfig = authenticationConfig;
         mName = name;
         mImplName = implName;
         mConfig = config;
-    }
-
-    /**
-     * Gets the name of this authentication manager.
-     */
-    @Override
-    public String getName() {
-        return mName;
-    }
-
-    /**
-     * Gets the plugin name of authentication manager.
-     */
-    @Override
-    public String getImplName() {
-        return mImplName;
     }
 
     @Override
@@ -178,24 +157,23 @@ public class SSLclientCertAuthentication implements ProfileAuthenticator {
                     // found leaf cert
                     logger.debug("SSLclientCertAuthentication: authenticate: found leaf cert");
                     break;
-                } else {
-                    logger.debug("SSLclientCertAuthentication: authenticate: found cert having BasicConstraints ext");
-                    // it's got BasicConstraints extension
-                    // so it's not likely to be a leaf cert,
-                    // however, check the isCA field regardless
-                    try {
-                        BasicConstraintsExtension bce =
-                                new BasicConstraintsExtension(true, extBytes);
-                        if (bce != null) {
-                            if (!(Boolean) bce.get("is_ca")) {
-                                logger.debug("SSLclientCertAuthentication: authenticate: found CA cert in chain");
-                                break;
-                            } // else found a ca cert, continue
-                        }
-                    } catch (Exception e) {
-                        logger.error("SSLclientCertAuthentication: authenticate: exception: " + e.getMessage(), e);
-                        throw new EInvalidCredentials(CMS.getUserMessage("CMS_AUTHENTICATION_INVALID_CREDENTIAL"), e);
+                }
+                logger.debug("SSLclientCertAuthentication: authenticate: found cert having BasicConstraints ext");
+                // it's got BasicConstraints extension
+                // so it's not likely to be a leaf cert,
+                // however, check the isCA field regardless
+                try {
+                    BasicConstraintsExtension bce =
+                            new BasicConstraintsExtension(true, extBytes);
+                    if (bce != null) {
+                        if (!(Boolean) bce.get("is_ca")) {
+                            logger.debug("SSLclientCertAuthentication: authenticate: found CA cert in chain");
+                            break;
+                        } // else found a ca cert, continue
                     }
+                } catch (Exception e) {
+                    logger.error("SSLclientCertAuthentication: authenticate: exception: " + e.getMessage(), e);
+                    throw new EInvalidCredentials(CMS.getUserMessage("CMS_AUTHENTICATION_INVALID_CREDENTIAL"), e);
                 }
             }
             if (clientCert == null) {
@@ -215,7 +193,6 @@ public class SSLclientCertAuthentication implements ProfileAuthenticator {
             // do nothing; default to true
         }
         if (checkRevocation) {
-            CMSEngine engine = CMS.getCMSEngine();
             if (engine.isRevoked(ci)) {
                 logger.error("SSLclientCertAuthentication: certificate revoked");
                 throw new EInvalidCredentials(CMS.getUserMessage("CMS_AUTHENTICATION_INVALID_CREDENTIAL"));
@@ -257,8 +234,6 @@ public class SSLclientCertAuthentication implements ProfileAuthenticator {
                 String v = t.substring(i + 1);
                 logger.debug("SSLclientCertAuthentication: getUidFromDN(): uid found:" + v);
                 return v;
-            } else {
-                continue;
             }
         }
         return null;
@@ -279,38 +254,10 @@ public class SSLclientCertAuthentication implements ProfileAuthenticator {
     }
 
     /**
-     * get the list of configuration parameter names
-     * required by this authentication manager. Generally used by
-     * the Certificate Server Console to display the table for
-     * configuration purposes. CertUserDBAuthentication is currently not
-     * exposed in this case, so this method is not to be used.
-     *
-     * @return configuration parameter names in Hashtable of Vectors
-     *         where each hashtable entry's key is the substore name, value is a
-     *         Vector of parameter names. If no substore, the parameter name
-     *         is the Hashtable key itself, with value same as key.
-     */
-    @Override
-    public String[] getConfigParams() {
-        return (mConfigParams);
-    }
-
-    /**
      * prepare this authentication manager for shutdown.
      */
     @Override
     public void shutdown() {
-    }
-
-    /**
-     * gets the configuretion substore used by this authentication
-     * manager
-     *
-     * @return configuration store
-     */
-    @Override
-    public AuthManagerConfig getConfigStore() {
-        return mConfig;
     }
 
     // Profile-related methods
@@ -360,9 +307,9 @@ public class SSLclientCertAuthentication implements ProfileAuthenticator {
     @Override
     public void populate(AuthToken token, Request request)
             throws EProfileException {
-        request.setExtData(ProfileAuthenticator.AUTHENTICATED_NAME,
+        request.setExtData(AuthManager.AUTHENTICATED_NAME,
                 token.getInString(TOKEN_USERDN));
-        request.setExtData(ProfileAuthenticator.AUTHENTICATED_NAME,
+        request.setExtData(AuthManager.AUTHENTICATED_NAME,
                 token.getInString("userDN"));
     }
 }

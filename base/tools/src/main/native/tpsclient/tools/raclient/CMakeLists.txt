@@ -19,9 +19,7 @@ set(TPS_LINK_LIBRARIES
 )
 
 set(tpsclient_SRCS
-    RA_Client.cpp
-    RA_Conn.cpp
-    RA_Token.cpp
+    tpsclient.cpp
 )
 
 include_directories(${TPS_PRIVATE_INCLUDE_DIRS})
@@ -33,6 +31,6 @@ install(
     TARGETS
         ${TPS_EXECUTABLE}
     RUNTIME DESTINATION ${BIN_INSTALL_DIR}
-    LIBRARY DESTINATION ${LIB_INSTALL_DIR}/tps
-    ARCHIVE DESTINATION ${LIB_INSTALL_DIR}/tps
+    LIBRARY DESTINATION ${LIB_INSTALL_DIR}
+    ARCHIVE DESTINATION ${LIB_INSTALL_DIR}
 )

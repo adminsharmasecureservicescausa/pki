@@ -25,17 +25,19 @@ import java.io.StringWriter;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
-import org.dogtagpki.cli.CommandCLI;
 
+import com.netscape.certsrv.client.PKIClient;
+import com.netscape.certsrv.client.SubsystemClient;
 import com.netscape.certsrv.tps.profile.ProfileMappingClient;
 import com.netscape.certsrv.tps.profile.ProfileMappingData;
 import com.netscape.certsrv.util.JSONSerializer;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
 /**
  * @author Endi S. Dewata
  */
-public class ProfileMappingAddCLI extends CommandCLI {
+public class ProfileMappingAddCLI extends SubsystemCommandCLI {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(ProfileMappingAddCLI.class);
 
@@ -53,6 +55,9 @@ public class ProfileMappingAddCLI extends CommandCLI {
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
+
         Option option = new Option(null, "input", true, "Input file containing profile mapping properties.");
         option.setArgName("file");
         options.addOption(option);
@@ -87,7 +92,12 @@ public class ProfileMappingAddCLI extends CommandCLI {
             profileMappingData = JSONSerializer.fromJSON(sw.toString(), ProfileMappingData.class);
         }
 
-        ProfileMappingClient profileMappingClient = profileMappingCLI.getProfileMappingClient();
+        MainCLI mainCLI = (MainCLI) getRoot();
+        mainCLI.init();
+
+        PKIClient client = getPKIClient();
+        SubsystemClient subsystemClient = getSubsystemClient(client);
+        ProfileMappingClient profileMappingClient = new ProfileMappingClient(subsystemClient);
         profileMappingData = profileMappingClient.addProfileMapping(profileMappingData);
 
         MainCLI.printMessage("Added profile mapping \"" + profileMappingData.getID() + "\"");

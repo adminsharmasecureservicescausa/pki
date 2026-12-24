@@ -2,6 +2,7 @@ project(tests)
 
 install(
     FILES
+        pki-rpminspect.yaml
         pylintrc
         tests.yml
         tox.ini
@@ -40,13 +41,6 @@ install(
         OWNER_READ OWNER_WRITE OWNER_EXECUTE
         GROUP_READ GROUP_EXECUTE
         WORLD_READ WORLD_EXECUTE
-)
-
-install(
-    DIRECTORY
-        ipa/
-    DESTINATION
-        ${SHARE_INSTALL_PREFIX}/${APPLICATION_NAME}/tests/ipa
 )
 
 install(

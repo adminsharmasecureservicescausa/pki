@@ -20,9 +20,9 @@ package org.dogtagpki.legacy.server.policy.constraints;
 import java.util.Vector;
 
 import org.dogtagpki.legacy.policy.EPolicyException;
-import org.dogtagpki.legacy.policy.IEnrollmentPolicy;
-import org.dogtagpki.legacy.policy.IPolicyProcessor;
-import org.dogtagpki.legacy.server.policy.APolicyRule;
+import org.dogtagpki.legacy.policy.EnrollmentPolicy;
+import org.dogtagpki.legacy.policy.PolicyProcessor;
+import org.dogtagpki.legacy.server.policy.PolicyRule;
 
 import com.netscape.certsrv.request.AgentApprovals;
 import com.netscape.certsrv.request.PolicyResult;
@@ -45,8 +45,7 @@ import com.netscape.cmscore.request.Request;
  *
  * @version $Revision$, $Date$
  */
-public class AgentPolicy extends APolicyRule
-        implements IEnrollmentPolicy {
+public class AgentPolicy extends EnrollmentPolicy {
     public AgentPolicy() {
         NAME = "AgentPolicy";
         DESC = "Agent Approval Policy";
@@ -65,7 +64,7 @@ public class AgentPolicy extends APolicyRule
      * @param config The config store reference
      */
     @Override
-    public void init(IPolicyProcessor owner, ConfigStore config) throws EPolicyException {
+    public void init(PolicyProcessor owner, ConfigStore config) throws EPolicyException {
 
         // Create subordinate object
         String className = config.get("class");
@@ -76,17 +75,17 @@ public class AgentPolicy extends APolicyRule
 
             try {
                 @SuppressWarnings("unchecked")
-                Class<APolicyRule> c = (Class<APolicyRule>) Class.forName(className);
+                Class<PolicyRule> c = (Class<PolicyRule>) Class.forName(className);
 
                 Object o = c.getDeclaredConstructor().newInstance();
 
-                if (!(o instanceof APolicyRule)) {
+                if (!(o instanceof PolicyRule)) {
                     throw new EPolicyException(
                             CMS.getUserMessage("CMS_POLICY_INVALID_POLICY_CLASS",
                                     getInstanceName(), className));
                 }
 
-                APolicyRule pr = (APolicyRule) o;
+                PolicyRule pr = (PolicyRule) o;
 
                 pr.init(owner, substore);
                 mPolicy = pr;
@@ -160,5 +159,5 @@ public class AgentPolicy extends APolicyRule
         return null;
     }
 
-    APolicyRule mPolicy = null;
+    PolicyRule mPolicy = null;
 }

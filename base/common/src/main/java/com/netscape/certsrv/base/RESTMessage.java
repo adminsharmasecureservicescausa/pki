@@ -9,7 +9,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import javax.ws.rs.core.MultivaluedMap;
 import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
@@ -46,7 +45,7 @@ import com.netscape.certsrv.util.JSONSerializer;
  *
  * JSON mapping:
  *
- * <pre>{@Code
+ * <pre>{@code
  * {
  *     "Attributes": {
  *         "Attribute": [
@@ -63,7 +62,7 @@ import com.netscape.certsrv.util.JSONSerializer;
  *
  * XML mapping:
  *
- * <pre>{@Code
+ * <pre>{@code
  * <ResourceMessage>
  *     <Attributes>
  *         <Attribute name="...">...</Attribute>
@@ -85,9 +84,9 @@ public class RESTMessage implements JSONSerializer {
     public RESTMessage() {
     }
 
-    public RESTMessage(MultivaluedMap<String, String> form) {
-        for (Map.Entry<String, List<String>> entry : form.entrySet()) {
-            attributes.put(entry.getKey(), entry.getValue().get(0));
+    public RESTMessage(Map<String, String[]> parameterMap) {
+        for(String key: parameterMap.keySet()) {
+            attributes.put(key, parameterMap.get(key)[0]);
         }
     }
 
@@ -341,5 +340,17 @@ public class RESTMessage implements JSONSerializer {
 
         Element element = document.getDocumentElement();
         return fromDOM(element);
+    }
+
+    /**
+     * Returns a string representation of the object.
+     *
+     * Do not serialize the REST message by default to avoid exposing
+     * sensitive info. Subclasses can override this method if it's safe.
+     */
+    @Override
+    public String toString() {
+        // don't change this
+        return super.toString();
     }
 }

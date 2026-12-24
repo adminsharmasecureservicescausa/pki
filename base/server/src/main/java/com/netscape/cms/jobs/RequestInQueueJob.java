@@ -18,22 +18,20 @@
 package com.netscape.cms.jobs;
 
 import java.text.DateFormat;
+import java.util.Collection;
 import java.util.Date;
 
 import com.netscape.certsrv.authority.IAuthority;
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.certsrv.base.IExtendedPluginInfo;
-import com.netscape.certsrv.base.ISubsystem;
-import com.netscape.certsrv.notification.IEmailFormProcessor;
+import com.netscape.certsrv.request.RequestId;
 import com.netscape.certsrv.request.RequestStatus;
-import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.base.ConfigStore;
-import com.netscape.cmscore.jobs.JobCron;
+import com.netscape.cmscore.jobs.JobConfig;
 import com.netscape.cmscore.jobs.JobsScheduler;
 import com.netscape.cmscore.notification.EmailFormProcessor;
-import com.netscape.cmscore.request.RequestList;
 import com.netscape.cmscore.request.RequestQueue;
+import com.netscape.cmscore.request.RequestRecord;
 
 /**
  * A job for the Jobs Scheduler. This job checks in the internal ldap
@@ -111,13 +109,10 @@ public class RequestInQueueJob extends Job
      * @exception EBaseException
      */
     @Override
-    public void init(ISubsystem owner, String id, String implName, ConfigStore config) throws
+    public void init(JobsScheduler scheduler, String id, String implName, JobConfig config) throws
             EBaseException {
-        mConfig = config;
-        mId = id;
-        mImplName = implName;
 
-        CMSEngine engine = CMS.getCMSEngine();
+        super.init(scheduler, id, implName, config);
 
         // read from the configuration file
         String sub = mConfig.getString(PROP_SUBSYSTEM_ID);
@@ -131,26 +126,29 @@ public class RequestInQueueJob extends Job
 
         mReqQ = engine.getRequestQueue();
 
-        mCron = mConfig.getString(JobCron.PROP_CRON);
-        if (mCron == null) {
-            return;
-        }
-
-        // parse cron string into a JobCron class
-        JobsScheduler scheduler = (JobsScheduler) owner;
-
-        mJobCron = scheduler.createJobCron(mCron);
-
         // initialize the summary related config info
         ConfigStore sc = mConfig.getSubStore(PROP_SUMMARY, ConfigStore.class);
+        boolean enabled = sc.getBoolean(PROP_ENABLED, false);
+        logger.info("RequestInQueueJob: - enabled: " + enabled);
 
-        if (sc.getBoolean(PROP_ENABLED, false)) {
+        if (enabled) {
             mSummary = true;
+
             mSummaryMailSubject = sc.getString(PROP_EMAIL_SUBJECT);
+            logger.info("RequestInQueueJob: - subject: " + mSummaryMailSubject);
+
             mMailForm = sc.getString(PROP_EMAIL_TEMPLATE);
-            //		mItemForm = sc.getString(PROP_ITEM_TEMPLATE);
+            logger.info("RequestInQueueJob: - mail template: " + mMailForm);
+
+            // mItemForm = sc.getString(PROP_ITEM_TEMPLATE);
+            // logger.info("RequestInQueueJob: - item template: " + mItemForm);
+
             mSummarySenderEmail = sc.getString(PROP_SENDER_EMAIL);
+            logger.info("RequestInQueueJob: - sender email: " + mSummarySenderEmail);
+
             mSummaryReceiverEmail = sc.getString(PROP_RECEIVER_EMAIL);
+            logger.info("RequestInQueueJob: - receiver email: " + mSummaryReceiverEmail);
+
         } else {
             mSummary = false;
         }
@@ -161,6 +159,17 @@ public class RequestInQueueJob extends Job
      */
     @Override
     public void run() {
+        try {
+            runImpl();
+        } catch (Exception e) {
+            logger.error("RequestInQueue: " + e.getMessage(), e);
+        }
+    }
+
+    public void runImpl() throws Exception {
+
+        logger.info("RequestInQueueJob: Running job " + mId);
+
         if (mSummary == false)
             return;
 
@@ -168,12 +177,13 @@ public class RequestInQueueJob extends Job
         DateFormat dateFormat = DateFormat.getDateTimeInstance();
         String nowString = dateFormat.format(date);
 
+        logger.info("RequestInQueueJob: Searching for pending requests");
         int count = 0;
-        RequestList list =
-                mReqQ.listRequestsByStatus(RequestStatus.PENDING);
+        Collection<RequestRecord> records = mReqQ.listRequestsByStatus(RequestStatus.PENDING);
 
-        while (list != null && list.hasMoreElements()) {
-            list.nextRequestId();
+        for (RequestRecord record : records) {
+            RequestId requestID = record.getRequestId();
+            logger.info("RequestInQueueJob: - " + requestID.toHexString());
 
             /*  This is way too slow
              // get request from request id
@@ -193,11 +203,9 @@ public class RequestInQueueJob extends Job
 
         contentForm = getTemplateContent(mMailForm);
 
-        buildContentParams(IEmailFormProcessor.TOKEN_ID, mId);
-        buildContentParams(IEmailFormProcessor.TOKEN_SUMMARY_TOTAL_NUM,
-                String.valueOf(count));
-        buildContentParams(IEmailFormProcessor.TOKEN_EXECUTION_TIME,
-                nowString);
+        buildContentParams(EmailFormProcessor.TOKEN_ID, mId);
+        buildContentParams(EmailFormProcessor.TOKEN_SUMMARY_TOTAL_NUM, String.valueOf(count));
+        buildContentParams(EmailFormProcessor.TOKEN_EXECUTION_TIME, nowString);
 
         EmailFormProcessor emailFormProcessor = new EmailFormProcessor();
         String mailContent =

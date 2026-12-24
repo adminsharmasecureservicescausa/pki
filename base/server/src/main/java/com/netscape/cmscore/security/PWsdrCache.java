@@ -40,7 +40,6 @@ import org.mozilla.jss.util.Password;
 
 import com.netscape.certsrv.base.EBaseException;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.apps.EngineConfig;
 import com.netscape.cmsutil.crypto.CryptoUtil;
 
@@ -58,6 +57,7 @@ public class PWsdrCache {
     public static final String PROP_PWC_KEY_ID = "pwcKeyid";
     public static final String PROP_PWC_NICKNAME = "sso_key";
 
+    protected EngineConfig engineConfig;
     private String mPWcachedb = null;
     // mTool tells if this is called from the PasswordCache tool
     private boolean mIsTool = false;
@@ -66,30 +66,36 @@ public class PWsdrCache {
     private CryptoToken mToken = null;
 
     // for CMSEngine
-    public PWsdrCache() throws EBaseException {
+    public PWsdrCache() {
+    }
 
-        CMSEngine engine = CMS.getCMSEngine();
-        EngineConfig cs = engine.getConfig();
+    public EngineConfig getEngineConfig() {
+        return engineConfig;
+    }
+
+    public void setEngineConfig(EngineConfig engineConfig) {
+        this.engineConfig = engineConfig;
+    }
+
+    public void init() throws EBaseException {
 
         try {
-            mPWcachedb = cs.getString("pwCache");
+            mPWcachedb = engineConfig.getString("pwCache");
             logger.debug("PWsdrCache: got pwCache file path from configstore");
         } catch (Exception e) {
             logger.warn(CMS.getLogMessage("CMSCORE_SECURITY_GET_CONFIG"), e);
             // let it fall through
         }
+
         initToken();
         initKey();
     }
 
     private void initToken() throws EBaseException {
 
-        CMSEngine engine = CMS.getCMSEngine();
-        EngineConfig cs = engine.getConfig();
-
         if (mToken == null) {
             try {
-                mTokenName = cs.getString(PROP_PWC_TOKEN_NAME);
+                mTokenName = engineConfig.getString(PROP_PWC_TOKEN_NAME);
                 logger.debug("PWsdrCache: pwcTokenname specified.  Use token for SDR key. tokenname= " + mTokenName);
                 mToken = CryptoUtil.getKeyStorageToken(mTokenName);
             } catch (Exception e) {
@@ -102,12 +108,9 @@ public class PWsdrCache {
     // called from PWCBsdr or CMSEngine only
     private void initKey() throws EBaseException {
 
-        CMSEngine engine = CMS.getCMSEngine();
-        EngineConfig cs = engine.getConfig();
-
         if (mKeyID == null) {
             try {
-                String keyID = cs.getString(PROP_PWC_KEY_ID);
+                String keyID = engineConfig.getString(PROP_PWC_KEY_ID);
                 logger.debug("PWsdrCache: retrieved PWC SDR key");
                 mKeyID = base64Decode(keyID);
 
@@ -281,13 +284,12 @@ public class PWsdrCache {
             //                if tag doesn't exist
             Hashtable<String, String> ht = string2Hashtable(dcrypts);
 
-            if (ht.containsKey(tag) == false) {
+            if (!ht.containsKey(tag)) {
                 logger.debug("PWsdrCache: tag: " + tag + " does not exist");
                 return;
-            } else {
-                logger.debug("PWsdrCache: deleting tag: " + tag);
-                ht.remove(tag);
             }
+            logger.debug("PWsdrCache: deleting tag: " + tag);
+            ht.remove(tag);
             bufs = hashtable2String(ht);
         } else {
             logger.debug("PWsdrCache: password cache contains no tags");
@@ -528,13 +530,12 @@ public class PWsdrCache {
             pw = pwTable.get(tag);
         }
 
-        if (pw != null) {
-            logger.debug("PWsdrCache: getEntry gotten password for " + tag);
-            return new Password(pw.toCharArray());
-        } else {
+        if (pw == null) {
             logger.warn(CMS.getLogMessage("CMSCORE_SECURITY_PW_TAG", tag));
             return null;
         }
+        logger.debug("PWsdrCache: getEntry gotten password for " + tag);
+        return new Password(pw.toCharArray());
     }
 
     //copied from IOUtil.java
@@ -570,29 +571,7 @@ public class PWsdrCache {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
-
-        if (process != null && process.exitValue() == 0) {
-
-            /**
-             * pOut = new BufferedReader(
-             * new InputStreamReader(process.getInputStream()));
-             * while ((l = pOut.readLine()) != null) {
-             * System.out.println(l);
-             * }
-             **/
-            return true;
-        } else {
-
-            /**
-             * pOut = new BufferedReader(
-             * new InputStreamReader(process.getErrorStream()));
-             * l = null;
-             * while ((l = pOut.readLine()) != null) {
-             * System.out.println(l);
-             * }
-             **/
-            return false;
-        }
+        return process.exitValue() == 0;
     }
 
     /*

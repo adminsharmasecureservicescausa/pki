@@ -24,17 +24,19 @@ import java.util.Locale;
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
 import javax.servlet.ServletOutputStream;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
 import org.dogtagpki.server.authentication.AuthToken;
 import org.dogtagpki.server.authorization.AuthzToken;
+import org.dogtagpki.server.kra.KRAEngine;
 import org.mozilla.jss.netscape.security.x509.X500Name;
 
 import com.netscape.certsrv.authorization.EAuthzAccessDenied;
 import com.netscape.certsrv.authorization.EAuthzUnknownRealm;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
 import com.netscape.cms.servlet.base.CMSServlet;
 import com.netscape.cms.servlet.common.CMSRequest;
 import com.netscape.cms.servlet.common.CMSTemplate;
@@ -49,10 +51,20 @@ import com.netscape.kra.KeyRecoveryAuthority;
 
 /**
  * Retrieve archived keys matching given public key material
- *
- *
- * @version $Revision$, $Date$
  */
+@WebServlet(
+        name = "kraKRASrchKeyForRecovery",
+        urlPatterns = "/agent/kra/srchKeyForRecovery",
+        initParams = {
+                @WebInitParam(name="GetClientCert", value="true"),
+                @WebInitParam(name="AuthzMgr",      value="BasicAclAuthz"),
+                @WebInitParam(name="authority",     value="kra"),
+                @WebInitParam(name="templatePath",  value="/agent/kra/srchKeyForRecovery.template"),
+                @WebInitParam(name="ID",            value="kraKRASrchKeyForRecovery"),
+                @WebInitParam(name="AuthMgr",       value="certUserDBAuthMgr"),
+                @WebInitParam(name="resourceID",    value="certServer.kra.keys")
+        }
+)
 public class SrchKeyForRecovery extends CMSServlet {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(SrchKeyForRecovery.class);
@@ -99,7 +111,7 @@ public class SrchKeyForRecovery extends CMSServlet {
     @Override
     public void init(ServletConfig sc) throws ServletException {
         super.init(sc);
-        mFormPath = "/" + mAuthority.getId() + "/" + TPL_FILE;
+        mFormPath = "/kra/" + TPL_FILE;
 
         try {
             String tmp =
@@ -113,8 +125,10 @@ public class SrchKeyForRecovery extends CMSServlet {
             // do nothing
         }
 
-        mKeyDB = ((KeyRecoveryAuthority) mAuthority).getKeyRepository();
-        mAuthName = ((KeyRecoveryAuthority) mAuthority).getX500Name();
+        KRAEngine engine = KRAEngine.getInstance();
+        KeyRecoveryAuthority kra = engine.getKRA();
+        mKeyDB = engine.getKeyRepository();
+        mAuthName = kra.getX500Name();
 
         mTemplates.remove(CMSRequest.SUCCESS);
         if (mOutputTemplatePath != null)
@@ -265,7 +279,7 @@ public class SrchKeyForRecovery extends CMSServlet {
      * Process the key search.
      */
     private void process(CMSTemplateParams argSet,
-            IArgBlock header, IArgBlock ctx,
+            ArgBlock header, ArgBlock ctx,
             int maxCount, int maxResults, int timeLimit, int sentinel, String publicKeyData,
             String filter,
             HttpServletRequest req, HttpServletResponse resp, Locale locale, String realm)

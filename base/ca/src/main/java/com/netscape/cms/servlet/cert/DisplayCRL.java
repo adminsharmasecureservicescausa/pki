@@ -28,6 +28,8 @@ import java.util.Vector;
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
 import javax.servlet.ServletOutputStream;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
@@ -35,13 +37,12 @@ import org.dogtagpki.server.authentication.AuthToken;
 import org.dogtagpki.server.authorization.AuthzToken;
 import org.dogtagpki.server.ca.CAEngine;
 import org.dogtagpki.server.ca.CAEngineConfig;
+import org.mozilla.jss.netscape.security.util.CrlPrettyPrint;
 import org.mozilla.jss.netscape.security.util.Utils;
 import org.mozilla.jss.netscape.security.x509.X509CRLImpl;
 
 import com.netscape.ca.CRLIssuingPoint;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.IArgBlock;
-import com.netscape.certsrv.base.ICRLPrettyPrint;
 import com.netscape.cms.servlet.base.CMSServlet;
 import com.netscape.cms.servlet.common.CMSRequest;
 import com.netscape.cms.servlet.common.CMSTemplate;
@@ -50,15 +51,26 @@ import com.netscape.cms.servlet.common.ECMSGWException;
 import com.netscape.cmscore.apps.CMS;
 import com.netscape.cmscore.base.ArgBlock;
 import com.netscape.cmscore.cert.CrlCachePrettyPrint;
-import com.netscape.cmscore.cert.CrlPrettyPrint;
 import com.netscape.cmscore.dbs.CRLIssuingPointRecord;
 import com.netscape.cmscore.dbs.CRLRepository;
 
 /**
  * Decode the CRL and display it to the requester.
- *
- * @version $Revision$, $Date$
  */
+@WebServlet(
+        name = "camasterCADisplayCRL",
+        urlPatterns = "/agent/ca/displayCRL",
+        initParams = {
+                @WebInitParam(name="GetClientCert", value="true"),
+                @WebInitParam(name="AuthzMgr",      value="BasicAclAuthz"),
+                @WebInitParam(name="authority",     value="ca"),
+                @WebInitParam(name="templatePath",  value="/agent/ca/displayCRL.template"),
+                @WebInitParam(name="interface",     value="agent"),
+                @WebInitParam(name="ID",            value="camasterCADisplayCRL"),
+                @WebInitParam(name="resourceID",    value="certServer.ca.crl"),
+                @WebInitParam(name="AuthMgr",       value="certUserDBAuthMgr")
+        }
+)
 public class DisplayCRL extends CMSServlet {
 
     /**
@@ -87,7 +99,7 @@ public class DisplayCRL extends CMSServlet {
     @Override
     public void init(ServletConfig sc) throws ServletException {
         super.init(sc);
-        mFormPath = "/" + mAuthority.getId() + "/" + TPL_FILE;
+        mFormPath = "/ca/" + TPL_FILE;
 
         if (mOutputTemplatePath != null)
             mFormPath = mOutputTemplatePath;
@@ -168,7 +180,7 @@ public class DisplayCRL extends CMSServlet {
     /**
      * Display information about a particular CRL.
      */
-    private void process(CMSTemplateParams argSet, IArgBlock header,
+    private void process(CMSTemplateParams argSet, ArgBlock header,
                          HttpServletRequest req,
                          HttpServletResponse resp,
                          String crlIssuingPointId,
@@ -300,7 +312,7 @@ public class DisplayCRL extends CMSServlet {
 
         if (crl != null || (isCRLCacheEnabled && crlDisplayType.equals("cachedCRL"))) {
             if (crlDisplayType.equals("entireCRL") || crlDisplayType.equals("cachedCRL")) {
-                ICRLPrettyPrint crlDetails = null;
+                CrlPrettyPrint crlDetails = null;
                 if (crlDisplayType.equals("entireCRL")) {
                     crlDetails = new CrlPrettyPrint(crl);
                 } else {

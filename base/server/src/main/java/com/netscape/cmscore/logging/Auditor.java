@@ -18,16 +18,14 @@
 
 package com.netscape.cmscore.logging;
 
-import java.util.Enumeration;
 import java.util.Map;
 
 import com.netscape.certsrv.base.SessionContext;
 import com.netscape.certsrv.logging.ILogger;
+import com.netscape.certsrv.logging.LogEvent;
 import com.netscape.certsrv.logging.SignedAuditEvent;
-import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.apps.CMSEngine;
-import com.netscape.cmscore.usrgrp.Group;
-import com.netscape.cmscore.usrgrp.UGSubsystem;
+import com.netscape.cms.logging.Logger;
+import com.netscape.cms.logging.SignedAuditLogger;
 
 /**
  * @author Endi S. Dewata
@@ -39,10 +37,13 @@ public class Auditor {
     public final static String SIGNED_AUDIT_RESOURCE = "Resource";
     public final static String SIGNED_AUDIT_EMPTY_NAME_VALUE_PAIR = "Unknown";
 
-    public final static Auditor auditor = new Auditor();
+    protected Logger signedAuditLogger;
 
-    public static Auditor getAuditor() {
-        return auditor;
+    public Auditor() {
+    }
+
+    public void init() {
+        signedAuditLogger = new SignedAuditLogger();
     }
 
     /**
@@ -63,51 +64,6 @@ public class Auditor {
         if (subjectID == null) return ILogger.NONROLEUSER;
 
         return subjectID.trim();
-    }
-
-    /**
-     * Get signed audit groups
-     *
-     * This method is called to extract all "groups" associated
-     * with the "auditSubjectID()".
-     *
-     * @param subjectID string containing the signed audit log message SubjectID
-     * @return a delimited string of groups associated
-     *         with the "auditSubjectID()"
-     */
-    public String getGroups(String subjectID) {
-
-        if (subjectID == null || subjectID.equals(ILogger.UNIDENTIFIED)) {
-            return null;
-        }
-
-        CMSEngine engine = CMS.getCMSEngine();
-        Enumeration<Group> groups;
-
-        try {
-            UGSubsystem userGroupSubsystem = engine.getUGSubsystem();
-            groups = userGroupSubsystem.findGroups("*");
-
-        } catch (Exception e) {
-            return null;
-        }
-
-        StringBuilder sb = new StringBuilder();
-
-        while (groups.hasMoreElements()) {
-            Group group = groups.nextElement();
-
-            if (group.isMember(subjectID) == true) {
-                if (sb.length() != 0) sb.append(", ");
-                sb.append(group.getGroupID());
-            }
-        }
-
-        if (sb.length() == 0) {
-            return null;
-        }
-
-        return sb.toString();
     }
 
     /**
@@ -182,5 +138,17 @@ public class Auditor {
         SignedAuditEvent.encodeMap(parameters, params);
 
         return parameters.toString();
+    }
+
+    public LogEvent create(int level, String msg, Object[] params, boolean multiline) {
+        return signedAuditLogger.create(level, msg, params, multiline);
+    }
+
+    public void log(String message) {
+        signedAuditLogger.log(message);
+    }
+
+    public void log(LogEvent event) {
+        signedAuditLogger.log(event);
     }
 }

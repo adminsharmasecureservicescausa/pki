@@ -21,15 +21,16 @@ import java.util.Arrays;
 import java.util.Enumeration;
 import java.util.Hashtable;
 import java.util.List;
+import java.util.StringTokenizer;
 import java.util.Vector;
 
 import org.dogtagpki.server.authentication.AuthToken;
 import org.dogtagpki.server.authorization.AuthorizationConfig;
+import org.dogtagpki.server.authorization.AuthzManager;
 import org.dogtagpki.server.authorization.AuthzManagerConfig;
 import org.dogtagpki.server.authorization.AuthzManagerProxy;
 import org.dogtagpki.server.authorization.AuthzManagersConfig;
 import org.dogtagpki.server.authorization.AuthzToken;
-import org.dogtagpki.server.authorization.IAuthzManager;
 
 import com.netscape.certsrv.authorization.AuthzMgrPlugin;
 import com.netscape.certsrv.authorization.EAuthzAccessDenied;
@@ -38,9 +39,8 @@ import com.netscape.certsrv.authorization.EAuthzMgrNotFound;
 import com.netscape.certsrv.authorization.EAuthzMgrPluginNotFound;
 import com.netscape.certsrv.authorization.EAuthzUnknownRealm;
 import com.netscape.certsrv.base.EBaseException;
-import com.netscape.certsrv.base.ISubsystem;
+import com.netscape.certsrv.base.Subsystem;
 import com.netscape.cmscore.apps.CMS;
-import com.netscape.cmscore.apps.CMSEngine;
 import com.netscape.cmscore.apps.EngineConfig;
 import com.netscape.cmscore.base.ConfigStore;
 
@@ -51,7 +51,7 @@ import com.netscape.cmscore.base.ConfigStore;
  * @author cfu
  * @version $Revision$, $Date$
  */
-public class AuthzSubsystem implements ISubsystem {
+public class AuthzSubsystem extends Subsystem {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(AuthzSubsystem.class);
 
@@ -59,37 +59,23 @@ public class AuthzSubsystem implements ISubsystem {
 
     public final static String PROP_CLASS = "class";
     public final static String PROP_IMPL = "impl";
-    public final static String PROP_PLUGIN = "pluginName";
-    public final static String PROP_REALM = "realm";
 
     public Hashtable<String, AuthzMgrPlugin> mAuthzMgrPlugins = new Hashtable<>();
     public Hashtable<String, AuthzManagerProxy> mAuthzMgrInsts = new Hashtable<>();
     private String mId = "authz";
     private AuthorizationConfig mConfig;
 
-    // singleton enforcement
-
-    private static AuthzSubsystem mInstance = new AuthzSubsystem();
-
-    public static synchronized AuthzSubsystem getInstance() {
-        return mInstance;
-    }
-
-    // end singleton enforcement.
-
-    private AuthzSubsystem() {
-    }
-
     /**
      * Initializes the authorization subsystem from the config store.
      * Load Authorization manager plugins, create and initialize
      * initialize authorization manager instances.
-     * @param config The configuration store.
+     *
+     * @param config Subsystem configuration
+     * @exception Exception Unable to initialize subsystem
      */
     @Override
-    public void init(ConfigStore config) throws EBaseException {
+    public void init(ConfigStore config) throws Exception {
 
-        CMSEngine engine = CMS.getCMSEngine();
         EngineConfig engineConfig = engine.getConfig();
 
         try {
@@ -98,7 +84,7 @@ public class AuthzSubsystem implements ISubsystem {
             // get authz manager plugins.
 
             ConfigStore c = mConfig.getSubStore(PROP_IMPL, ConfigStore.class);
-            Enumeration<String> mImpls = c.getSubStoreNames();
+            Enumeration<String> mImpls = c.getSubStoreNames().elements();
 
             while (mImpls.hasMoreElements()) {
                 String id = mImpls.nextElement();
@@ -114,13 +100,13 @@ public class AuthzSubsystem implements ISubsystem {
             // get authz manager instances.
 
             AuthzManagersConfig instancesConfig = mConfig.getAuthzManagersConfig();
-            Enumeration<String> instances = instancesConfig.getSubStoreNames();
+            Enumeration<String> instances = instancesConfig.getSubStoreNames().elements();
 
             while (instances.hasMoreElements()) {
                 String insName = instances.nextElement();
 
                 AuthzManagerConfig authzMgrConfig = instancesConfig.getAuthzManagerConfig(insName);
-                String implName = authzMgrConfig.getString(PROP_PLUGIN);
+                String implName = authzMgrConfig.getPluginName();
                 AuthzMgrPlugin plugin =
                         mAuthzMgrPlugins.get(implName);
 
@@ -128,19 +114,18 @@ public class AuthzSubsystem implements ISubsystem {
                     logger.error("AuthzSubsystem: " + CMS.getLogMessage("CMSCORE_AUTHZ_PLUGIN_NOT_FOUND", implName));
                     throw new EAuthzMgrPluginNotFound(CMS.getUserMessage("CMS_AUTHORIZATION_AUTHZMGR_PLUGIN_NOT_FOUND",
                             implName));
-                } else {
-                    logger.debug(CMS.getLogMessage("CMSCORE_AUTHZ_PLUGIN_FOUND", implName));
                 }
+                logger.debug(CMS.getLogMessage("CMSCORE_AUTHZ_PLUGIN_FOUND", implName));
 
                 String className = plugin.getClassPath();
 
                 boolean isEnable = false;
                 // Instantiate and init the authorization manager.
-                IAuthzManager authzMgrInst = null;
+                AuthzManager authzMgrInst = null;
 
                 try {
-                    authzMgrInst = (IAuthzManager) Class.forName(className).getDeclaredConstructor().newInstance();
-
+                    authzMgrInst = (AuthzManager) Class.forName(className).getDeclaredConstructor().newInstance();
+                    authzMgrInst.setCMSEngine(engine);
                     authzMgrInst.init(insName, implName, authzMgrConfig);
                     isEnable = true;
 
@@ -204,13 +189,23 @@ public class AuthzSubsystem implements ISubsystem {
         if (!proxy.isEnable()) {
             throw new EAuthzMgrNotFound(CMS.getUserMessage("CMS_AUTHORIZATION_AUTHZMGR_NOT_FOUND", authzMgrInstName));
         }
-        IAuthzManager authzMgrInst = proxy.getAuthzManager();
+        AuthzManager authzMgrInst = proxy.getAuthzManager();
 
         if (authzMgrInst == null) {
             throw new EAuthzMgrNotFound(CMS.getUserMessage("CMS_AUTHORIZATION_AUTHZMGR_NOT_FOUND", authzMgrInstName));
         }
 
         authzMgrInst.accessInit(accessInfo);
+    }
+
+    public void addACLInfo(String aclMethod, String aclInfo) throws EBaseException {
+
+        StringTokenizer tokenizer = new StringTokenizer(aclInfo, "#");
+
+        while (tokenizer.hasMoreTokens()) {
+            String acl = tokenizer.nextToken();
+            authzMgrAccessInit(aclMethod, acl);
+        }
     }
 
     /**
@@ -237,7 +232,7 @@ public class AuthzSubsystem implements ISubsystem {
         if (!proxy.isEnable()) {
             throw new EAuthzMgrNotFound(CMS.getUserMessage("CMS_AUTHORIZATION_AUTHZMGR_NOT_FOUND", authzMgrInstName));
         }
-        IAuthzManager authzMgrInst = proxy.getAuthzManager();
+        AuthzManager authzMgrInst = proxy.getAuthzManager();
 
         if (authzMgrInst == null) {
             throw new EAuthzMgrNotFound(CMS.getUserMessage("CMS_AUTHORIZATION_AUTHZMGR_NOT_FOUND", authzMgrInstName));
@@ -266,7 +261,7 @@ public class AuthzSubsystem implements ISubsystem {
         if (!proxy.isEnable()) {
             throw new EAuthzMgrNotFound(CMS.getUserMessage("CMS_AUTHORIZATION_AUTHZMGR_NOT_FOUND", authzMgrInstName));
         }
-        IAuthzManager authzMgrInst = proxy.getAuthzManager();
+        AuthzManager authzMgrInst = proxy.getAuthzManager();
 
         if (authzMgrInst == null) {
             throw new EAuthzMgrNotFound(CMS.getUserMessage("CMS_AUTHORIZATION_AUTHZMGR_NOT_FOUND", authzMgrInstName));
@@ -293,11 +288,11 @@ public class AuthzSubsystem implements ISubsystem {
         }
 
         // a temporary instance
-        IAuthzManager authzMgrInst = null;
+        AuthzManager authzMgrInst = null;
         String className = plugin.getClassPath();
 
         try {
-            authzMgrInst = (IAuthzManager) Class.forName(className).getDeclaredConstructor().newInstance();
+            authzMgrInst = (AuthzManager) Class.forName(className).getDeclaredConstructor().newInstance();
             return (authzMgrInst.getConfigParams());
         } catch (Exception e) {
             logger.error("AuthzSubsystem: " + CMS.getLogMessage("CMSCORE_AUTHZ_PLUGIN_NOT_CREATED", e.toString()), e);
@@ -311,7 +306,7 @@ public class AuthzSubsystem implements ISubsystem {
      * @param name name of the authorization manager instance
      * @param authzMgrInst the authorization manager instance to be added
      */
-    public void add(String name, IAuthzManager authzMgrInst) {
+    public void add(String name, AuthzManager authzMgrInst) {
         mAuthzMgrInsts.put(name, new AuthzManagerProxy(true, authzMgrInst));
     }
 
@@ -329,7 +324,7 @@ public class AuthzSubsystem implements ISubsystem {
      * @param name name of the authorization manager instance
      * @return the named authorization manager instance
      */
-    public IAuthzManager get(String name) {
+    public AuthzManager get(String name) {
         AuthzManagerProxy proxy = mAuthzMgrInsts.get(name);
 
         if (proxy == null)
@@ -340,12 +335,12 @@ public class AuthzSubsystem implements ISubsystem {
     /**
      * Enumerate all authorization manager instances.
      */
-    public Enumeration<IAuthzManager> getAuthzManagers() {
-        Vector<IAuthzManager> inst = new Vector<>();
+    public Enumeration<AuthzManager> getAuthzManagers() {
+        Vector<AuthzManager> inst = new Vector<>();
         Enumeration<String> e = mAuthzMgrInsts.keys();
 
         while (e.hasMoreElements()) {
-            IAuthzManager p = get(e.nextElement());
+            AuthzManager p = get(e.nextElement());
 
             if (p != null) {
                 inst.addElement(p);
@@ -373,13 +368,13 @@ public class AuthzSubsystem implements ISubsystem {
      */
 
     /* getconfigparams above should be recoded to use this func */
-    public IAuthzManager getAuthzManagerPlugin(String name) {
+    public AuthzManager getAuthzManagerPlugin(String name) {
         AuthzMgrPlugin plugin = mAuthzMgrPlugins.get(name);
         String classpath = plugin.getClassPath();
-        IAuthzManager authzMgrInst = null;
+        AuthzManager authzMgrInst = null;
 
         try {
-            authzMgrInst = (IAuthzManager) Class.forName(classpath).getDeclaredConstructor().newInstance();
+            authzMgrInst = (AuthzManager) Class.forName(classpath).getDeclaredConstructor().newInstance();
             return (authzMgrInst);
         } catch (Exception e) {
             logger.warn("AuthzSubsystem: " + CMS.getLogMessage("CMSCORE_AUTHZ_PLUGIN_NOT_CREATED", e.toString()), e);
@@ -426,7 +421,7 @@ public class AuthzSubsystem implements ISubsystem {
     @Override
     public void shutdown() {
         for (AuthzManagerProxy proxy : mAuthzMgrInsts.values()) {
-            IAuthzManager mgr = proxy.getAuthzManager();
+            AuthzManager mgr = proxy.getAuthzManager();
 
             //String infoMsg =
             //        "Shutting down authz manager instance " + mgr.getName();
@@ -473,7 +468,7 @@ public class AuthzSubsystem implements ISubsystem {
      * @param name of the authorization manager
      * @return the named authorization manager
      */
-    public IAuthzManager getAuthzManager(String name) {
+    public AuthzManager getAuthzManager(String name) {
         return get(name);
     }
 
@@ -511,12 +506,12 @@ public class AuthzSubsystem implements ISubsystem {
      */
     public String getAuthzManagerNameByRealm(String realm) throws EAuthzUnknownRealm {
         for (AuthzManagerProxy proxy : mAuthzMgrInsts.values()) {
-            IAuthzManager mgr = proxy.getAuthzManager();
+            AuthzManager mgr = proxy.getAuthzManager();
             if (mgr != null) {
-                ConfigStore cfg = mgr.getConfigStore();
+                AuthzManagerConfig cfg = mgr.getConfigStore();
                 String mgrRealmString = null;
                 try {
-                    mgrRealmString = cfg.getString(PROP_REALM, null);
+                    mgrRealmString = cfg.getRealmName();
                 } catch (EBaseException e) {
                     // never mind
                 }

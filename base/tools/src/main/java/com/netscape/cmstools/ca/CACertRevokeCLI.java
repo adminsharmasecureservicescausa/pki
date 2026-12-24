@@ -23,21 +23,26 @@ import java.io.InputStreamReader;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
-import org.dogtagpki.cli.CommandCLI;
+import org.dogtagpki.cli.CLIException;
 import org.mozilla.jss.netscape.security.x509.RevocationReason;
 
 import com.netscape.certsrv.ca.CACertClient;
 import com.netscape.certsrv.cert.CertData;
 import com.netscape.certsrv.cert.CertRequestInfo;
 import com.netscape.certsrv.cert.CertRevokeRequest;
+import com.netscape.certsrv.client.PKIClient;
+import com.netscape.certsrv.client.SubsystemClient;
 import com.netscape.certsrv.dbs.certdb.CertId;
 import com.netscape.certsrv.request.RequestStatus;
 import com.netscape.cmstools.cli.MainCLI;
+import com.netscape.cmstools.cli.SubsystemCommandCLI;
 
 /**
  * @author Endi S. Dewata
+ *
+ * TODO: Add support for invalidity date
  */
-public class CACertRevokeCLI extends CommandCLI {
+public class CACertRevokeCLI extends SubsystemCommandCLI {
 
     public static org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(CACertRevokeCLI.class);
 
@@ -50,11 +55,14 @@ public class CACertRevokeCLI extends CommandCLI {
 
     @Override
     public void printHelp() {
-        formatter.printHelp(getFullName() + " <Serial Number> [OPTIONS...]", options);
+        formatter.printHelp(getFullName() + " [OPTIONS] <serial numbers>", options);
     }
 
     @Override
     public void createOptions() {
+
+        super.createOptions();
+
         StringBuilder sb = new StringBuilder();
 
         for (RevocationReason reason : RevocationReason.INSTANCES) {
@@ -79,31 +87,17 @@ public class CACertRevokeCLI extends CommandCLI {
         options.addOption(null, "force", false, "Force");
     }
 
-    @Override
-    public void execute(CommandLine cmd) throws Exception {
+    public void revokeCert(
+            CACertClient certClient,
+            CertId certID,
+            RevocationReason reason,
+            String comments,
+            boolean isCA,
+            boolean force) throws Exception {
 
-        String[] cmdArgs = cmd.getArgs();
-
-        if (cmdArgs.length != 1) {
-            throw new Exception("Missing Serial Number.");
-        }
-
-        CertId certID = new CertId(cmdArgs[0]);
-
-        String string = cmd.getOptionValue("reason", RevocationReason.UNSPECIFIED.toString());
-        RevocationReason reason = RevocationReason.valueOf(string);
-
-        if (reason == null) {
-            throw new Exception("Invalid revocation reason: " + string);
-        }
-
-        MainCLI mainCLI = (MainCLI) getRoot();
-        mainCLI.init();
-
-        CACertClient certClient = certCLI.getCertClient();
         CertData certData = certClient.reviewCert(certID);
 
-        if (!cmd.hasOption("force")) {
+        if (!force) {
 
             if (reason == RevocationReason.CERTIFICATE_HOLD) {
                 System.out.println("Placing certificate on-hold:");
@@ -128,12 +122,12 @@ public class CACertRevokeCLI extends CommandCLI {
 
         CertRevokeRequest request = new CertRevokeRequest();
         request.setReason(reason.getLabel());
-        request.setComments(cmd.getOptionValue("comments"));
+        request.setComments(comments);
         request.setNonce(certData.getNonce());
 
         CertRequestInfo certRequestInfo;
 
-        if (cmd.hasOption("ca")) {
+        if (isCA) {
             certRequestInfo = certClient.revokeCACert(certID, request);
         } else {
             certRequestInfo = certClient.revokeCert(certID, request);
@@ -163,8 +157,47 @@ public class CACertRevokeCLI extends CommandCLI {
                 CACertCLI.printCertData(certData, false, false);
             }
         } else {
-            MainCLI.printMessage("Request \"" + certRequestInfo.getRequestID() + "\": "
+            MainCLI.printMessage("Request \"" + certRequestInfo.getRequestID().toHexString() + "\": "
                     + certRequestInfo.getRequestStatus());
+        }
+    }
+
+    @Override
+    public void execute(CommandLine cmd) throws Exception {
+
+        String[] cmdArgs = cmd.getArgs();
+
+        if (cmdArgs.length == 0) {
+            throw new CLIException("Missing serial numbers");
+        }
+
+        String string = cmd.getOptionValue("reason", RevocationReason.UNSPECIFIED.toString());
+        RevocationReason reason = RevocationReason.valueOf(string);
+
+        if (reason == null) {
+            throw new CLIException("Invalid revocation reason: " + string);
+        }
+
+        String comments = cmd.getOptionValue("comments");
+        boolean isCA = cmd.hasOption("ca");
+        boolean force = cmd.hasOption("force");
+
+        MainCLI mainCLI = (MainCLI) getRoot();
+        mainCLI.init();
+
+        PKIClient client = getPKIClient();
+        SubsystemClient subsystemClient = getSubsystemClient(client);
+        CACertClient certClient = new CACertClient(subsystemClient);
+
+        for (String cmdArg : cmdArgs) {
+            CertId certID = null;
+            try {
+                certID = new CertId(cmdArg);
+                revokeCert(certClient, certID, reason, comments, isCA, force);
+            } catch (Exception e) {
+                mainCLI.handleException(new CLIException("Unable to revoke certificate " + cmdArg + ": " + e.getMessage(), e));
+                // continue to the next cert
+            }
         }
     }
 }

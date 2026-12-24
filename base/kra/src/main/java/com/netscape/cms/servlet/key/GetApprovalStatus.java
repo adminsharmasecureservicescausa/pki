@@ -27,11 +27,14 @@ import java.util.Vector;
 import javax.servlet.ServletConfig;
 import javax.servlet.ServletException;
 import javax.servlet.ServletOutputStream;
+import javax.servlet.annotation.WebInitParam;
+import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
 import org.dogtagpki.server.authentication.AuthToken;
 import org.dogtagpki.server.authorization.AuthzToken;
+import org.dogtagpki.server.kra.KRAEngine;
 
 import com.netscape.certsrv.authority.IAuthority;
 import com.netscape.certsrv.base.EBaseException;
@@ -47,9 +50,20 @@ import com.netscape.kra.KeyRecoveryAuthority;
 
 /**
  * Check to see if a Key Recovery Request has been approved
- *
- * @version $Revision$, $Date$
  */
+@WebServlet(
+        name = "kraKRAGetApprovalStatus",
+        urlPatterns = "/agent/kra/getApprovalStatus",
+        initParams = {
+                @WebInitParam(name="GetClientCert", value="true"),
+                @WebInitParam(name="AuthzMgr",      value="BasicAclAuthz"),
+                @WebInitParam(name="authority",     value="kra"),
+                @WebInitParam(name="templatePath",  value="/agent/kra/getApprovalStatus.template"),
+                @WebInitParam(name="ID",            value="kraKRAGetApprovalStatus"),
+                @WebInitParam(name="AuthMgr",       value="certUserDBAuthMgr"),
+                @WebInitParam(name="resourceID",    value="certServer.kra.request.status")
+        }
+)
 public class GetApprovalStatus extends CMSServlet {
 
     /**
@@ -84,7 +98,8 @@ public class GetApprovalStatus extends CMSServlet {
     public void init(ServletConfig sc) throws ServletException {
         super.init(sc);
         // mFormPath = "/"+authority.getId()+"/"+TPL_FILE;
-        mService = (KeyRecoveryAuthority) mAuthority;
+        KRAEngine engine = KRAEngine.getInstance();
+        mService = engine.getKRA();
 
         mTemplates.remove(CMSRequest.SUCCESS);
     }
