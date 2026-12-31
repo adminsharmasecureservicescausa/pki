@@ -1,12 +1,6 @@
 name: Basic Sub-CA
 
-on:
-  workflow_call:
-    inputs:
-      os:
-        required: true
-        type: string
-
+on: workflow_dispatch
 jobs:
   # docs/installation/ca/Installing_Subordinate_CA.md
   test:
