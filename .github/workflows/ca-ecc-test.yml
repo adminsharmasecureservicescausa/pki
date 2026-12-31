@@ -1,12 +1,6 @@
 name: CA with ECC
 
-on:
-  workflow_call:
-    inputs:
-      os:
-        required: true
-        type: string
-
+on: workflow_dispatch
 jobs:
   # docs/installation/ca/Installing_CA_with_ECC.md
   test:
