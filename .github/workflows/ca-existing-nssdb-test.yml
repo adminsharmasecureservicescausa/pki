@@ -1,12 +1,6 @@
 name: CA with existing NSS database
 
-on:
-  workflow_call:
-    inputs:
-      os:
-        required: true
-        type: string
-
+on: workflow_dispatch
 jobs:
   test:
     name: Test
