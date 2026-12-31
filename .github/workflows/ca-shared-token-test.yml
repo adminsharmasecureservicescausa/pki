@@ -1,12 +1,6 @@
 name: CA with shared token
 
-on:
-  workflow_call:
-    inputs:
-      os:
-        required: true
-        type: string
-
+on: workflow_dispatch
 jobs:
   # https://github.com/dogtagpki/pki/wiki/Issuing-User-Certificate-with-CMC-Shared-Token
   test:
