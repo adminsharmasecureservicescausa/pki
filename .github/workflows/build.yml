@@ -1,25 +1,5 @@
 name: Build PKI
-on:
-  workflow_call:
-    inputs:
-      key_container:
-        required: true
-        type: string
-    secrets:
-      BASE64_MATRIX:
-        required: false
-      BASE64_REPO:
-        required: false
-      BASE64_DATABASE:
-        required: false
-    outputs:
-      matrix:
-        value: ${{ jobs.init.outputs.matrix}}
-      repo:
-        value: ${{ jobs.init.outputs.repo}}
-      db-image:
-        value: ${{ jobs.init.outputs.db-image}}
-
+on: workflow_dispatch
 jobs:
   init:
     name: Initializing workflow
