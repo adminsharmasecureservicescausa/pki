@@ -1,10 +1,5 @@
 name: Sonarcloud-Pull
-on:
-  workflow_run:
-    workflows: ["Code Analysis"]
-    types:
-      - completed
-
+on: workflow_dispatch
 jobs:
   retrieve-pr:
     if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'
